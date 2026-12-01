@@ -1,0 +1,344 @@
+# NWN:EE DM Command Surface — Decompile Survey
+
+**Date:** 2026-12-01
+**Source:** static analysis of the GOG NWN:EE Linux client binary
+(`nwmain-linux`, build 8193.37.17, non-stripped, ~40,500 symbols).
+No server traffic was generated for this survey; everything below
+comes from the symbol table and disassembly of the client's
+message-send functions, cross-checked against the server-side
+handler and sender functions linked into the same binary
+(`CNWSMessage::*`). Constructions are described in our own words;
+no decompiled code is reproduced.
+
+## How to read this document
+
+Client→server messages in the `CNWCMessage` family are built with
+`CreateWriteMessage`, filled by ordered `Write*` calls, and sent
+through `CNWCMessage::SendPlayerToServerMessage` (@ 0x7f98d0),
+which stamps the header `'p'` (0x70) + **major** + **minor** and
+hands the body to the framed, encrypted session layer (framing:
+SPIKE.md §7; session: AUTH.md). Payload sketches below list the
+body fields in write order:
+
+- `OBJECTID` — u32 game object id (`WriteOBJECTIDClient`)
+- `FLOAT` — the client's compressed float write
+  (`CNWMessage::WriteFLOAT`); a `Vector` is 3 × FLOAT
+- `INT` / `DWORD` / `WORD` / `BYTE` / `BOOL` — the corresponding
+  `Write*` primitives (BOOL is a single bit in this write layer)
+- `CExoString` — u32 LE length + bytes
+- `CResRef` — 16-byte padded template name + u8 length
+
+Field order and types are as written by the client; bit-level
+packing of individual fields must be confirmed against the write
+helpers when implementing. Server→client messages mirror this
+with `'P'` (0x50) and the `Read*` primitives.
+
+**Already implemented in the MCP server** (for contrast): session
+login/presence, DM chat send (9, 14), a poll-based player count,
+and bridge-queue versions of jump/spawn/freeze/inspect. Everything
+below is **not** implemented yet. Roughly 100 distinct messages
+and commands were mapped.
+
+## 1. DM action family — major 31, dedicated senders
+
+Each of these is a dedicated `CNWCMessage::SendPlayerToServer
+DungeonMaster_*` function sending major **31** with a fixed minor.
+
+| Minor | Sender (@ address) | Payload (in order) | Action |
+|---|---|---|---|
+| 0x01 | `…_RequestObjectList` (0x7fc8c0) | OBJECTID area, INT type filter | Request the object list of an area (reply: §6) |
+| 0x03 | `…_SearchByTag` (0x7fca70) | CExoString tag, INT type | Find objects by tag (reply: §6) |
+| 0x08 | `…_AreaListSorted` (0x7fc970) | INT, OBJECTID | Request the sorted area list (reply: §6) |
+| 0x0a | `…_SpawnCreature` (0x7fdaa0) | OBJECTID area, Vector, CResRef | Spawn a creature from a template |
+| 0x0b | `…_SpawnItem` (0x7fdbc0) | OBJECTID area, Vector, CResRef | Spawn an item |
+| 0x0c | `…_SpawnTrigger` (0x7fddb0) | OBJECTID area, Vector, CResRef | Spawn a trigger |
+| 0x0d | `…_SpawnWaypoint` (0x7fded0) | OBJECTID area, Vector, CExoString tag | Spawn a waypoint |
+| 0x0e | `…_SpawnEncounter` (0x7fe020) | OBJECTID area, Vector, CResRef | Spawn an encounter |
+| 0x0f | `…_SpawnPortal` (0x7fe140) | OBJECTID area, Vector, CExoString | Spawn a portal |
+| 0x10 | `…_SpawnPlaceable` (0x7fe290) | OBJECTID area, Vector, Vector (facing), CResRef | Spawn a placeable (6 floats: position + facing) |
+| 0x11 | `…_Difficulty` (0x7fd230) | INT | Set game difficulty |
+| 0x13 | `…_SpawnTrapOnObject` (0x7fdce0) | OBJECTID, OBJECTID, CResRef | Place a trap on an object |
+| 0x14 | `…_Login` (0x7fc670) | CExoString password | In-session DM elevation (distinct from the BNCS login; our gate-verified flow did not need it on the test server) |
+| 0x15 | `…_Logout` (0x7fc870) | — (empty) | Leave DM mode (tail-call straight to the send helper) |
+| 0x50 | `…_GotoPoint` (0x7fe490) | OBJECTID area, Vector | Jump the DM to a point in an area |
+| 0x82 | `…_GotoPointTarget` (0x7fe670) | OBJECTID area, Vector, OBJECTID target | Jump the DM to a point near a target object |
+| 0x83 | `…_GotoPointAllPlayers` (0x7fe580) | OBJECTID area, Vector | Jump **all players** to a point |
+| 0x84 | `…_StatMod` (0x7fd090) | INT stat id, FLOAT amount, BOOL, OBJECTID target | Modify a creature stat (the `dm_modify*` console family: abilities, age, saves, …; the stat-id table was not enumerated) |
+| 0x85 | `…_GetVar` (0x7fea20) | BYTE type, OBJECTID, CExoString name | Read a local variable off an object |
+| 0x86 | `…_SetVar*` (0x7feb30…) | BYTE type, OBJECTID, CExoString name, value | Set a local variable; one sender per type, all on minor 0x86 — type tags: 0 INT, 1 FLOAT, 2 CExoString, 3 OBJECTID, 4 Vector |
+| 0x87 | `…_SetTime` (0x7ff170) | INT × 4 | Set the module clock (four time components) |
+| 0x89 | `…_SetFactionReputation` (0x7fd2c0) | CExoString, CExoString, INT | Set reputation between two factions |
+| 0x8a | `…_GetFactionReputation` (0x7fd6c0) | CExoString, CExoString | Query reputation between two factions |
+
+## 2. DM targeted verbs — major 31 via generic helpers
+
+Three generic helpers take the minor as a parameter, so their
+callers (DM chooser panel, radial menus, quickbar, console
+command handlers) define the verb set. All were recovered by
+scanning every call site for the constant minor argument.
+
+### 2a. `SendPlayerToServerDungeonMaster(minor, oid)` (0x7fcb70)
+
+Payload: `OBJECTID` only. Single-target creature/object verbs:
+
+| Minor | Verb | Source callers |
+|---|---|---|
+| 0x20 | Heal | chooser Heal button, radial, quickbar |
+| 0x21 | Kill | chooser Kill button, radial, quickbar |
+| 0x22 | Goto (DM jumps to the object) | chooser Goto, radial, quickbar |
+| 0x23 | Possess / unpossess (toggle) | chooser Possess, radial, quickbar |
+| 0x24 | Toggle invulnerable | chooser, radial, quickbar |
+| 0x25 | Force rest | chooser, radial, quickbar |
+| 0x26 | Limbo (remove creature from play) | chooser, radial, quickbar |
+| 0x27 | Search next | chooser search |
+| 0x28 | Select object | chooser selection |
+| 0x29 | Impersonate (speak/act as the creature) | chooser, radial |
+| 0x2b | Toggle AI | chooser, radial, quickbar |
+| 0x30 / 0x31 | Manifest off / on (DM avatar visibility; which is which not distinguished) | DM task bar |
+| 0x32 | Toggle immortal | chooser |
+
+### 2b. `SendPlayerToServerDungeonMaster_INT(minor, oid, value)` (0x7fcde0)
+
+Payload: `INT value, OBJECTID` (value first).
+
+| Minor | Verb | Source |
+|---|---|---|
+| 0x60 | Give XP (value = amount) | console action target |
+| 0x61 | Give level (value = levels) | console action target |
+| 0x62 | Give gold (value = amount) | console action target |
+| 0x63 | Set faction (value = faction id) | console action target |
+| 0x8b | Dump locals (value selects area vs module) | `dm_dumparealocals` / `dm_dumpmodulelocals` |
+
+### 2c. `SendPlayerToServerDungeonMaster_CResRef(minor, oid, resref)` (0x7fd170)
+
+Payload: `OBJECTID, CResRef`.
+
+| Minor | Verb |
+|---|---|
+| 0x80 | Create object from template / give item (creator panel and quickbar use it for create; the creature-menu give-item path uses the same minor with the target creature as the object) |
+| 0x81 | Take item (creature-menu take-item path) |
+
+A fourth helper, `…_String(minor, oid, CExoString)` (0x7fcf90,
+payload OBJECTID + CExoString), exists but no caller passing a
+constant minor was found.
+
+## 3. Group variants — major 39
+
+`SendPlayerToServerDungeonMasterGroup` (0x7fccd0 / 0x7fcc00)
+repeats the §2a targeted verbs against the DM's current selection
+group instead of a single object, on major **39** with the same
+minor values (observed: 0x20 heal, 0x21 kill, 0x24 invulnerable,
+0x25 rest, 0x26 limbo, 0x2b toggle AI). Body: the group object
+list — either serialized from the client's group state, or an
+explicit `DWORD count, OBJECTID × count`. The group jump is
+`…_GotoPointTargetGroup` = (39, 0x82): OBJECTID area, Vector,
+group list.
+
+## 4. Cheat family — major 15
+
+The `dm_*` console commands send on major **15**
+(`SendPlayerToServerCheat_*`). These are the legacy cheat
+transports; a server can gate them independently of DM login.
+
+| Minor | Sender | Payload | Action |
+|---|---|---|---|
+| 0x01 | Cheat_MoveToArea | CExoString area tag, Vector | Move self to an area |
+| 0x02 | Cheat_Resurrect | — | Resurrect self |
+| 0x03 | Cheat_CastSpell | DWORD spell, BYTE × 4, OBJECTID target, Vector | Cast a spell by id |
+| 0x04 | Cheat_Invulnerability | — | Toggle self invulnerability |
+| 0x07 | Cheat_Kill | OBJECTID, OBJECTID | Kill (target, source) |
+| 0x08 | Cheat_RunScript | CExoString script, OBJECTID target | Run a module script |
+| 0x09 | Cheat_ToggleCombatDebugging | BOOL | Debug toggle |
+| 0x0a | Cheat_PlayVisualEffect | OBJECTID, WORD effect, FLOAT duration, Vector | Play a visual effect |
+| 0x0c | Cheat_PonyRide | BOOL | Joke toggle (`dm_mylittlepony`) |
+| 0x0d | Cheat_RainOfCows | BOOL | Joke toggle (`dm_cowsfromhell`) |
+| 0x0f | Cheat_ToggleFloatyEffects | — | Debug toggle |
+| 0x10 | Cheat_ToggleNetworkProfiler | — | Debug toggle |
+| 0x11 | Cheat_ShowServerMem | — | Ask server for memory stats |
+| 0x12 | CheatLevelUp | — | Level up self |
+| 0x14 | Cheat_TimeStopTest | — | Debug |
+| 0x15 | Cheat_DebugMode | BOOL | Toggle debug mode |
+| 0x16 | Cheat_ToggleMovementSpeedDebugging | BOOL | Debug toggle |
+| 0x17 | Cheat_LoadQuickBar | CExoString | Quickbar persistence |
+| 0x18 | Cheat_SaveQuickBar | CExoString | Quickbar persistence |
+| 0x19 | Cheat_PlayerPathfindRule | BYTE | Pathfinding rule |
+| 0x1a | Cheat_ComputeSafeLocation | — | Debug |
+| 0x1b | Cheat_EnableScriptDebugger | BYTE | Script debugger |
+| 0x1c | Cheat_ToggleHitDieDebugging | BOOL | Debug toggle |
+| 0x1d | Cheat_RunScriptChunk | CExoString, OBJECTID, BOOL | Run a script chunk |
+
+Several cheat verbs duplicate §2 DM verbs (kill, invulnerability,
+level-up). The (31, x) forms are the DM client's primary path;
+the (15, x) forms are what the text console emits.
+
+## 5. Chat — major 9
+
+Send side (`SendPlayerToServerChat_*`), body is the string unless
+noted. Minor 14 is the already-implemented DM channel.
+
+| Minor | Channel | Payload |
+|---|---|---|
+| 1 | Talk | CExoString |
+| 2 | Shout | CExoString |
+| 3 | Whisper | CExoString |
+| 4 | Tell | BOOL by-name flag, then DWORD player id + CExoString — or (TellName form) CExoString target name + CExoString |
+| 6 | Party | CExoString |
+| 14 | Dungeon Master | CExoString (**implemented** as `dm_say`) |
+
+### SysAdmin channel — player administration
+
+Boot and ban do **not** ride the framed message layer at all.
+`CClientMsgSysAdmin::SendSysAdminToServerMessage` (0x667a20)
+prefixes a text command with `'s'` (0x73) and sends it unframed
+inside the encrypted session, the same stratum as the BN*
+login messages. Grammar: `Control.<Verb>. <arg>` —
+
+| Command | Arg | Action |
+|---|---|---|
+| `Control.Boot. %08i` | player id, zero-padded | Boot a player |
+| `Control.Ban. %08i` | player id | Ban by session |
+| `Control.BanName. %s` | account name | Ban by name |
+| `Control.BanCD. %s` | public key id | Ban by CD key |
+| `Control.BanIP. %s` | address | Ban by IP |
+| `Control.UnBanName. %s` / `UnBanCD` / `UnBanIP` | as above | Lift a ban |
+| `Control.GMPass. %s` | new password | Change the DM password |
+| `Control.SAPass. %s` | new password | Change the sysadmin password |
+| `ServerStatus.GetBannedList` | — | Request the ban list (note: `ServerStatus` prefix, not `Control`) |
+
+Replies arrive as `'s'` messages at
+`CClientMsgSysAdmin::HandleServerToSysAdminMessage` (0x668bb0).
+
+## 6. Server → client
+
+### DM messages (major 31) — client handler `HandleServerToPlayerDungeonMasterMessage` (0x76d930)
+
+The handler dispatches exactly the minors the server senders
+(`CNWSMessage::SendServerToPlayerDungeonMaster*`) emit:
+
+| Minor | Message | Payload sketch |
+|---|---|---|
+| 0x02 | Object list (reply to (31, 0x01)) | OBJECTID area, INT, INT, then per object: OBJECTID, LocString name, LocString, SHORT, SHORT, BOOL × 6 |
+| 0x04 | Search-by-id result | OBJECTID, OBJECTID, INT |
+| 0x05 | Search-by-tag result | OBJECTID, OBJECTID, INT |
+| 0x06 | Creator lists | BYTE list kind, then per entry DWORD + serialized blob — the DM creator palette data; bulky and version-sensitive |
+| 0x07 | Area list (reply to (31, 0x08)) | INT count, then per area: OBJECTID, BOOL, LocString name, CExoString tag, BOOL, CExoString |
+| 0x09 | Party list update | **empty body** — a nudge only (see roster note) |
+| 0x11 | Difficulty change | INT |
+| 0x16 | DM login state | BOOL, BOOL, INT |
+
+**Roster note.** The party-list message carries no data: the
+server sends (31, 9) empty and the client rebuilds its roster
+from the replicated game-object stream. A named player roster
+therefore rides the object-replication channel, not a
+request/response pair — this is why `dm_who` is still a
+poll-based count.
+
+### Chat (major 9) — client handler `HandleServerToPlayerChat` (0x75b280)
+
+Receive minors mirror the channels: 1 talk, 2 shout, 3 whisper,
+4 tell, 5 server tell, 6 party, 0x0e silent shout, 0x11 DM talk,
+0x13 DM whisper, 0x1e DM silent shout. (Minor 0x0e means
+*dungeon master* on the send side and *silent shout* on the
+receive side — direction-dependent.)
+
+Two payload shapes, from the server senders:
+
+- **Short form** (talk, whisper): OBJECTID speaker, CExoString text.
+- **Full form** (shout, tell, party, DM talk/whisper/shouts):
+  OBJECTID speaker, CExoString text, Vector speaker position,
+  BOOL, LocString, LocString, BOOL, CExoString. The two
+  LocStrings carry the speaker's name forms; the exact role of
+  the two BOOLs and the trailing string was not pinned down.
+- Server tell (5) is a bare CExoString (no speaker).
+
+## 7. Adjacent families (not DM-specific, listed for completeness)
+
+| Message | Sender | Payload | Notes |
+|---|---|---|---|
+| (6, 5) | `SendPlayerToServerInput_Examine` (0x7ffce0) | OBJECTID | The standard examine request, players and DMs alike; the reply rides the GUI/object update stream |
+| (14, 2/6–0x0d) | `SendPlayerToServerParty_Action` (0x802930) | OBJECTID | Party invite/accept/kick/leave family; the action argument selects the minor |
+| (41, 1/2) | `SendPlayerToServerPVP_UpdateList` (0x806970) | DWORD | PvP like/dislike list updates |
+| (22, 0) | `SendPlayerToServerQuickChat` (0x8038c0) | WORD | Voice-command emotes |
+| (47, 0) | `SendPlayerToServerShutDownServer` (0x806c50) | BOOL | Server shutdown request |
+
+## 8. Classification and recommended build order
+
+**Wire-implementable** = a single request message (plus at most
+a defined reply parse) on the existing session.
+**Wire-hard** = needs object-replication state or bulky
+version-sensitive payloads. **Bridge-better** = the server-side
+queue executes it more simply or more safely than the wire form.
+
+Top 10, in recommended order:
+
+1. **Incoming chat parser** (major 9 receive, short + full form).
+   Hearing is the largest functional gap; parse-only, no new
+   send risk. *Wire-implementable.*
+2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
+   extensions of the proven (9, 14) send path. *Wire-implementable.*
+3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
+   0x23 possess / 0x24 invulnerable / 0x25 rest / 0x26 limbo /
+   0x2b toggle AI). One OBJECTID body each; replaces most of
+   what the bridge verbs were faking. *Wire-implementable.*
+4. **Give XP / level / gold** (31, 0x60–0x62 via the INT helper).
+   *Wire-implementable.*
+5. **DM jump** (31, 0x50 GotoPoint; 0x82 GotoPointTarget;
+   0x83 all-players variant). Supersedes bridge `dm_jump`.
+   *Wire-implementable.*
+6. **Spawn pack** (31, 0x0a creature / 0x0b item / 0x10 placeable;
+   later 0x0c–0x0f, 0x13). Supersedes bridge `dm_spawn`.
+   *Wire-implementable.*
+7. **Boot + ban via the SysAdmin `'s'` channel**
+   (`Control.Boot. %08i` first). A different stratum than the
+   framed messages, but our session layer already speaks
+   unframed plaintext (the BN* login). *Wire-implementable.*
+8. **Area list + object list** (request (31, 0x08)/(31, 0x01),
+   replies (31, 0x07)/(31, 0x02)). Gives a real `dm_inspect`
+   and area/object discovery. *Wire-implementable* (reply parse
+   is the work).
+9. **Get/set local variables** (31, 0x85 / 0x86). High utility
+   for scripted scenes and quest state. *Wire-implementable.*
+10. **Set time + difficulty** (31, 0x87 / 0x11, with the (31, 0x11)
+    difficulty broadcast on receive). *Wire-implementable.*
+
+Classified but not in the top 10:
+
+- **Named player roster** — *wire-hard*: (31, 9) is an empty
+  nudge; the data rides object replication.
+- **Creator lists** (31, 0x06 reply) — *wire-hard*: serialized
+  palette blobs.
+- **Impersonate** (31, 0x29) — *wire-hard*: one OBJECTID to send,
+  but behaving as the creature needs the possession/replication
+  state behind it.
+- **Group verbs** (major 39) — *wire-hard*: needs the client's
+  group-selection state modelled.
+- **Freeze** — *bridge-better*: no wire verb exists; the
+  heartbeat-safe paralyze is module-side by design.
+- **RunScript / RunScriptChunk** (15, 0x08 / 0x1d) —
+  *bridge-better*: the queue gives the same execution with an
+  audit trail.
+- **Cheat debug toggles** (most of major 15) — low value;
+  *wire-implementable* but not worth early slots.
+- **StatMod** (31, 0x84) — *wire-implementable* once the stat-id
+  table is enumerated; blocked on that table, not the message.
+
+## 9. What stayed indeterminate
+
+- Server handler cases for (31, 0x2a), (31, 0x2c–0x2f): targeted
+  object verbs (the server reads an OBJECTID and fetches the
+  object, like §2a), but no client caller passes them as a
+  constant, so their semantics are unknown. Likewise (31, 0x64)
+  is an INT-helper verb with no constant caller found, and the
+  server accepts (31, 0x02), (31, 0x04), (31, 0x12) with no
+  client sender identified (possibly legacy).
+- The `…_String` DM helper (0x7fcf90): no constant-minor caller
+  found.
+- StatMod (31, 0x84) stat-id enumeration (which INT means which
+  ability/save/age).
+- Manifest pair (31, 0x30 / 0x31): which value is on vs off.
+- Full-form chat BOOLs and trailing CExoString: exact roles.
+- SetTime (31, 0x87): which of the four INTs is which clock
+  component.
+- Whether the (31, 0x14) DM Login elevation is required on
+  servers with a separate DM password when joining directly as
+  a DM (our test-server flow joined as DM without it).
