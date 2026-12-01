@@ -2,10 +2,12 @@
 
 Module-side consumer for the four DM verbs (`jump`, `spawn`, `freeze`,
 `inspect`) that the MCP server already queues into `bridge_action_queue`.
-Milestone 1 (design pass) of the DM-action consumer slice; build and test
-follow Saskia's reaction to this design in the #social thread
-(ts 1796140097.864069). Standing note from Tim: commit at milestones —
-this doc is milestone 1.
+Milestone 1 (design pass) of the DM-action consumer slice, approved by
+Saskia's design-pass reaction in the #social thread (ts 1796140097.864069):
+GO with two doc changes, both incorporated below, plus two recorded notes
+and the seven §7 decisions adopted as specced. Build follows: VM contract
+tests + compile gate first, then the §6 spike matrix on the spike module
+with Saskia. Standing note from Tim: commit at milestones.
 
 ## Context: the contract as it stands
 
@@ -50,6 +52,18 @@ this design:
   row, executes, then UPDATEs the verdict. The heartbeat chain
   (`rgx_hb`) is single-threaded, so no two pollers can race; the only
   hazard is a crash between execute and verdict write-back (§2).
+
+**Supersession — three of these four verbs are interim.** COMMANDS.md §8
+maps the wire-side DM verbs, and three of them retire bridge verbs built
+here: wire jump (item 5) supersedes bridge `dm_jump`, the wire spawn pack
+(item 6) supersedes bridge `dm_spawn`, and wire area/object lists (item 8)
+give a real `dm_inspect`. Only `freeze` stays on the bridge long-term —
+§8 has no wire verb for it. So `jump`/`spawn`/`inspect` in this design are
+interim bridge verbs, not permanent residents: keep them thin, and do not
+let their detail work grow past what the wire migration will replace.
+Milestone 2 effort belongs on the parts that survive the migration
+(claim semantics, freeze, the poller shape), not on gold-plating verbs
+the wire will retire.
 
 ## 1. Dispatch shape: extend `rgx_bridge_poll`, one poller
 
@@ -148,6 +162,12 @@ mid-action; requeueing it is the at-least-once baseline. Exactly-once
   tag exists with a *different* resref → refuse
   `tag already exists: <tag>`. Re-execution therefore converges to
   exactly one spawned creature and an honest verdict either way.
+  One assumption to state plainly: the guard assumes the effective tag is
+  unique in the module. `GetObjectByTag` returns the first object carrying
+  a tag and NWN tags are not unique, so a pre-existing unrelated object with
+  the same tag (and a matching resref) would be read as 'already spawned'.
+  Spike tags are fresh and unique (`spike_goblin`); production callers must
+  do the same.
 - Inhabitant verbs under the claim: behavior is unchanged except crash
   visibility. `speak` could repeat a line once after a crash — true
   today as well (status stays `pending` through execution), so the
@@ -181,7 +201,7 @@ with `GetIsDM()` (iterate `GetFirstPC`/`GetNextPC`). Justification:
 `dm_jump` is a DM tool ("jump the DM/actor"); the stand-in default is
 an inhabitant-verb convention, and moving Célie is what `move` is for.
 If no DM is in-world and no `actor_tag` was given, refuse rather than
-guess. (Open question 1, §7 — recommended default: DM avatar.)
+guess. (§7, decision 1.)
 
 **Destination.** `target_tag` non-empty wins (mirrors `move`):
 destination is that object; execute `JumpToObject`. Else `location`:
@@ -211,7 +231,7 @@ Spike-verified (§6).
 `param` carries the resref (confirmed in `tool_spawn`). **Creature
 only in v1** (`CreateObject(OBJECT_TYPE_CREATURE, ...)`); placeable /
 item spawn needs a type signal the row doesn't carry yet — later
-extension, not a silent guess (open question 3).
+extension, not a silent guess (§7, decision 3).
 
 **Location chain:** explicit `location` → else the actor's location
 (`actor_tag` creature if given; else DM avatar) → else refuse. An
@@ -260,10 +280,11 @@ validation is explicit (digits + optional `.`) because
 `StringToFloat("abc")` returns 0.0, which would silently mean
 "unfreeze" — a malformed duration must refuse, not unfreeze.
 
-Known v1 limitation: a module restart during a timed freeze loses the
-`DelayCommand`, leaving the creature frozen (inspect shows
-`frozen=1`; `param=0` unfreezes). A heartbeat expiry sweep is the
-robust fix and is deferred until it bites.
+Known leak — the one v1 leak, accepted: a module restart during a timed
+freeze loses the `DelayCommand`, leaving the creature frozen with no row
+left to reprocess. Manual escape exists (`inspect` shows `frozen=1`;
+`param=0` unfreezes), so this is acceptable for v1; the heartbeat expiry
+sweep is the fix when it bites.
 
 | Case | Verdict |
 |---|---|
@@ -292,7 +313,7 @@ positions are one-decimal floats. Field sets by type:
 Faction is deliberately absent in v1: NWScript has no clean
 faction-name read (`GetStandardFactionReputation` needs a faction id
 input), and a wrong faction string is worse than none. Effects list
-likewise deferred. (Open question 4.)
+likewise deferred. (§7, decision 4.)
 
 | Case | Verdict |
 |---|---|
@@ -404,35 +425,37 @@ refused per verb, plus the cross-cutting cases):
 | 11 | `dm_jump` location with garbage coords `area1:x:y:z` | refused: `bad location: area1:x:y:z` |
 | 12 | `dm_freeze` goblin permanent, then `dm_jump` goblin to a location | both done; goblin arrives still frozen (teleport bypasses immobilize) |
 | 13 | inhabitant regression: `move` to location + `speak` rows | unchanged behavior (area-resolver switch regression) |
-| 14 | crash recovery: queue a spawn, kill server mid-queue with the row claimed, restart | row completes exactly once; one goblin; verdict honest |
+| 14 | crash recovery (testable variant): queue a `dm_spawn` with fresh tag `spike_goblin2`, manually `UPDATE` its row to `processing`, restart the module, let the poller run | load-reset requeues the row; it completes exactly once — one `spike_goblin2`, honest `done` verdict. (The claim→execute→verdict window inside one heartbeat is milliseconds, so a timed kill cannot test this; the manual `processing` row exercises the same recovery path.) |
 
 **Split statement:** the build dispatch verifies VM items 1–4 and the
 compile gate (wherever §5 lands it). The spike matrix waits for
 Saskia's integration into the spike module; the slice is not "done"
 until the matrix passes there.
 
-## 7. Open questions for Saskia
+## 7. Decisions (Saskia's design-pass reaction, adopted)
 
-Each with the recommended default this design already assumes — a nod
-keeps it, a correction changes one paragraph:
+Saskia answered all seven in the #social thread; the design's assumed
+defaults stand, now as decisions:
 
-1. **Jump default actor** (actor_tag empty): DM avatar *(assumed)*,
-   stand-in, or refuse?
-2. **Freeze default**: permanent until `param=0` *(assumed)*, or a
-   default duration (e.g. 60 s)?
-3. **Spawn scope v1**: creature-only *(assumed)*, or placeable/item
-   now (needs a type signal in the row)?
-4. **Inspect field set**: as specced in §3 *(assumed)* — add faction
-   or effects despite the API awkwardness?
-5. **`processing` claim state**: adopt *(assumed)*? MCP side is
-   unaffected today; future verdict pollers treat it as in-flight.
-6. **Script home**: `nwn-dm-mcp/module-scripts/` for the spike
-   *(assumed)*, rougaroux adoption later — or straight into rougaroux
-   `module-scripts/`?
-7. **Area resolver**: `GetAreaByTag` *(assumed)* — spike matrix row
-   13 regression-tests the switch either way.
+1. **Jump default actor:** DM avatar.
+2. **Freeze default:** permanent until `param=0` — a silent default
+   duration would surprise a DM mid-scene.
+3. **Spawn scope v1:** creature-only — placeable/item needs a type signal
+   the row does not carry yet, and guessing is worse than refusing.
+4. **Inspect field set:** as specced in §3, no faction/effects.
+5. **`processing` claim state:** adopted — three lines of SQL, and it
+   makes the DB legible (pending/processing in-flight, done/refused
+   terminal).
+6. **Script home:** `nwn-dm-mcp/module-scripts/` for the spike,
+   rougaroux adoption later.
+7. **Area resolver:** `GetAreaByTag`, with spike matrix row 13 as the
+   regression test.
 
-## Build scope (next dispatch, after thread reaction)
+## Build scope (authorized — Saskia's go, 2026-12-01)
+
+Order per Saskia: VM contract tests + compile gate first, then the §6
+spike matrix on the spike module with her. The spike matrix is the
+definition of done for the slice.
 
 - `module-scripts/rgx_bridge_inc.nss`, `rgx_bridge_dm.nss` (new);
   `rgx_bridge_poll.nss`, `rgx_bridge_init.nss` (modified per §1/§2/§5).
