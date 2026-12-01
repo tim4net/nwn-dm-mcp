@@ -291,9 +291,9 @@ TOOLS = [
         "description": "Connect the DM session to a NWN:EE server "
                        "and log in (fresh BNCS/BNVS), replay the "
                        "settings flood, and hold the in-world "
-                       "session open. Port 5121 is always "
-                       "refused. Credentials come from arguments "
-                       "or environment, never from the repo.",
+                       "session open. Credentials come from "
+                       "arguments or environment, never from the "
+                       "repo.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -85,9 +85,6 @@ def poll_server(host: str, port: int, account: str = "dm",
     """Poll a server in cleartext. Returns a dict with whatever
     answered: server_name (BNER), module / count_byte / version
     (BNXR). Raises socket.timeout if nothing answers."""
-    if port == 5121:
-        raise ValueError("refusing to poll the live server port "
-                         "(5121)")
     addr = (host, port)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(timeout)

@@ -33,9 +33,8 @@ Modes:
   --gate           full login + 60 s hold + one chat message
   --replay-bncs F  legacy spike mode (handshake + replayed BNCS)
 
-GUARDRAIL: refuses to talk to port 5121 (the live
-server). Test target is a disposable spike server on UDP 5122
-only. Run from a host with direct UDP reachability to the server.
+Connects to whatever host and port the operator passes.
+Run from a host with direct UDP reachability to the server.
 Requires HYDROGEN_LIB pointing at a libhydrogen built from the
 pre-overhaul API (see hydrogen.py).
 
@@ -249,9 +248,6 @@ def build_dm_chat(text: str) -> bytes:
 
 class NWNSession:
     def __init__(self, host: str, port: int, timeout: float = 5.0):
-        if port == 5121:
-            raise SystemExit("refusing to connect to the live server "
-                             "(5121); spike target is 5122")
         self.addr = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", 0))

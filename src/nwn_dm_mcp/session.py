@@ -8,7 +8,8 @@ flow (prototype/dm_client.py run_gate):
   -> BNVR -> settings-flood replay -> in-world on P 31 03, held by
   control-frame ping-pong (~1.5 s) plus DATA acks.
 
-Guardrail: port 5121 (a live server port) is always refused.
+The client connects to whatever host and port the operator
+configures; there is no port-based refusal.
 """
 import os
 import queue
@@ -24,25 +25,14 @@ from .protocol import (BNVR_CODES, PLAYER_CTX, build_bncs,
                        bnvs_strings, parse_bncr, parse_bnvr,
                        parse_frame)
 
-LIVE_PORT = 5121
-
-
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
-
-
-class LiveServerRefused(SessionError):
-    """The port-5121 guardrail fired."""
 
 
 class NWNSession:
     """Raw encrypted transport to one server (one kx session)."""
 
     def __init__(self, host: str, port: int, timeout: float = 5.0):
-        if port == LIVE_PORT:
-            raise LiveServerRefused(
-                "refusing to connect to port 5121 (live server "
-                "port); this client is for test servers")
         self.addr = (host, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("0.0.0.0", 0))

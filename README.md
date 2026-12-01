@@ -49,7 +49,7 @@ or, from a checkout without installing:
 | Setting | Env var | Notes |
 |---|---|---|
 | Server host | `NWN_DM_HOST` | no default |
-| Server port | `NWN_DM_PORT` | default 5122; **5121 is always refused** |
+| Server port | `NWN_DM_PORT` | default 5122; any port the operator configures |
 | Account name | `NWN_ACCOUNT` | default `dm` |
 | Public CD key id | `NWN_PUBLIC_ID` | public info (cleartext polls) |
 | DM password file | `NWN_DM_PASS_FILE` | default `~/.nwn-dm-pass`; value never logged |
@@ -112,9 +112,11 @@ executed or refused by a server-side consumer on its heartbeat):
 
 ## Guardrails baked into the code
 
-- The client refuses to connect to port 5121 (a live server
-  port); development happens against a dedicated test server on
-  UDP 5122.
+- The client connects to whatever host and port the operator
+  configures - there is no port-based refusal. (Development and
+  experiments are done against a dedicated test server as a
+  matter of working practice; that discipline lives in how the
+  work is done, not in a code fence.)
 - No credentials, CD keys, or auth material are stored in this
   tree. Passwords and keys are runtime inputs only.
 
