@@ -1,0 +1,26 @@
+# Packet captures may contain account identifiers — never commit them
+captures/
+*.pcap
+
+# Python
+__pycache__/
+*.pyc
+
+# Work-in-progress RE scratch (lands in the repo once the login gate passes)
+prototype/frida_*
+prototype/*_probe*.py
+prototype/live_probe.py
+prototype/session_probe.py
+prototype/run_gate*.sh
+prototype/run_oracle.sh
+prototype/sb_det_test.py
+prototype/xtype.py
+prototype/chat_oracle.py
+prototype/dissect_pcap.py
+prototype/checksum_sweep.py
+prototype/flood_frames.txt
+
+# Local credential material for test runs
+*.key
+*cdkey*
+*password*
