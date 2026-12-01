@@ -12,14 +12,17 @@ Row contract (mirrors the in-module queue exactly):
     created_at  TEXT  'YYYY-MM-DD HH:MM:SS' (UTC, SQLite
                       CURRENT_TIMESTAMP format)
     actor_tag   TEXT  creature tag to drive; empty = the
-                      consumer's default actor
+                      consumer's default actor (the stand-in for
+                      inhabitant verbs; DM verbs default to the
+                      DM avatar)
     action      TEXT NOT NULL  the verb ('jump', 'spawn', ...)
     target_tag  TEXT  target creature/placeable/waypoint tag
     location    TEXT  point as "area_tag:x:y:z"
     message     TEXT  free text (e.g. a speak line)
     param       TEXT  verb-specific parameter
     status      TEXT NOT NULL  'pending' on insert; the consumer
-                      moves it to 'done' or 'refused'
+                      claims it ('processing') then moves it to
+                      'done' or 'refused'
     result      TEXT  outcome / refusal reason (consumer-written)
     sent_at     TEXT  completion time (consumer-written)
 """
