@@ -1,0 +1,505 @@
+"""MCP server (stdio) for the NWN:EE DM session core.
+
+Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout, the
+MCP stdio convention. The implementation is deliberately minimal
+and dependency-free (the official SDK's API churned under us; the
+protocol surface needed here - initialize, ping, tools/list,
+tools/call - is small and stable). stdout carries ONLY JSON-RPC
+messages; diagnostics go to stderr.
+
+Tools:
+  wire-side (session core): dm_connect, dm_disconnect, dm_status,
+                            dm_who, dm_say
+  bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
+                            dm_inspect
+
+Configuration is by tool argument or environment variable, never
+hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
+NWN_DM_PASS_FILE, NWN_CDKEY_INI, NWN_FLOOD_FILE, NWN_BRIDGE_DB,
+plus HYDROGEN_LIB for the pre-overhaul LibHydrogen build.
+"""
+import json
+import os
+import sys
+
+from . import __version__, hydrogen
+from .bridge import BridgeError, BridgeQueue
+from .poll import poll_server
+from .protocol import load_cdkey_token
+from .session import DMSession, SessionError
+
+PROTOCOL_VERSION = "2025-03-26"
+
+
+class ToolError(Exception):
+    """A tool failure whose message is shown to the caller."""
+
+
+class Context:
+    def __init__(self):
+        self.session = DMSession()
+        self.bridge_db = os.environ.get("NWN_BRIDGE_DB")
+
+
+CTX = Context()
+
+
+def _env(name):
+    v = os.environ.get(name)
+    return v if v else None
+
+
+def _text(s, is_error=False):
+    return {"content": [{"type": "text", "text": s}],
+            "isError": is_error}
+
+
+# ------------------------------------------------------------------ tools
+
+def tool_connect(args):
+    host = args.get("host") or _env("NWN_DM_HOST")
+    if not host:
+        raise ToolError("no server host: pass the 'host' argument "
+                        "or set NWN_DM_HOST")
+    port = int(args.get("port") or _env("NWN_DM_PORT") or 5122)
+    account = args.get("account") or _env("NWN_ACCOUNT") or "dm"
+    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    if not public_id:
+        raise ToolError("no public CD key id: pass 'public_id' or "
+                        "set NWN_PUBLIC_ID (it is public "
+                        "information, broadcast in cleartext polls)")
+    pass_file = os.path.expanduser(
+        args.get("password_file") or _env("NWN_DM_PASS_FILE")
+        or "~/.nwn-dm-pass")
+    try:
+        with open(pass_file) as f:
+            password = f.read().strip()
+    except OSError as e:
+        raise ToolError(f"cannot read DM password file "
+                        f"{pass_file}: {e.strerror or e}")
+    if not password:
+        raise ToolError(f"DM password file {pass_file} is empty; "
+                        "the server silently drops passwordless "
+                        "logins")
+    cdkey_ini = os.path.expanduser(
+        args.get("cdkey_ini") or _env("NWN_CDKEY_INI")
+        or "~/.local/share/Neverwinter Nights/cdkey.ini")
+    try:
+        cdkey = load_cdkey_token(cdkey_ini)
+    except (OSError, ValueError) as e:
+        raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
+    flood_file = args.get("flood_file") or _env("NWN_FLOOD_FILE")
+    if not flood_file:
+        raise ToolError(
+            "no settings-flood file: pass 'flood_file' or set "
+            "NWN_FLOOD_FILE. The flood replay is required - "
+            "without it the server never sends the character "
+            "message and the session never reaches in-world state "
+            "(AUTH.md SS6)")
+    try:
+        with open(os.path.expanduser(flood_file)) as f:
+            flood_frames = [bytes.fromhex(ln.strip()) for ln in f
+                            if ln.strip()]
+    except (OSError, ValueError) as e:
+        raise ToolError(f"cannot read flood file {flood_file}: {e}")
+    bridge_db = args.get("bridge_db") or _env("NWN_BRIDGE_DB")
+    if bridge_db:
+        CTX.bridge_db = bridge_db
+    try:
+        hydrogen.load()
+    except Exception as e:
+        raise ToolError(f"libhydrogen unavailable ({e}); set "
+                        "HYDROGEN_LIB to a pre-overhaul build "
+                        "(see hydrogen.py)")
+    try:
+        st = CTX.session.connect(host, port, account, public_id,
+                                 password, cdkey, flood_frames)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Connected and in-world as DM '{account}'.",
+        f"Server: {st['server_name'] or '(unnamed)'} "
+        f"(module: {st['module'] or '?'}) at {host}:{port}.",
+    ]
+    if CTX.bridge_db:
+        lines.append(f"Bridge DB: {CTX.bridge_db}")
+    else:
+        lines.append("Bridge DB: not configured (bridge tools "
+                     "will say so until NWN_BRIDGE_DB is set or "
+                     "bridge_db is passed here).")
+    return _text("\n".join(lines))
+
+
+def tool_disconnect(args):
+    if CTX.session.disconnect():
+        return _text("Disconnected. The server reaps the vanished "
+                     "session after ~75-95 s; an immediate "
+                     "reconnect with the same CD key may be "
+                     "refused until then.")
+    return _text("Not connected.")
+
+
+def tool_status(args):
+    st = CTX.session.status()
+    lines = [f"Session state: {st['state']}"]
+    if st["host"]:
+        lines.append(f"Target: {st['account']} @ "
+                     f"{st['host']}:{st['port']}")
+    if st["server_name"]:
+        lines.append(f"Server: {st['server_name']} "
+                     f"(module: {st['module'] or '?'})")
+    if st["connected_for_s"] is not None:
+        lines.append(f"Connected for: {st['connected_for_s']} s")
+    if st["in_world_for_s"] is not None:
+        lines.append(f"In-world for: {st['in_world_for_s']} s")
+    lines.append(f"Frames in/out: {st['frames_in']}/"
+                 f"{st['frames_out']}; chats sent: "
+                 f"{st['chats_sent']}")
+    lines.append(f"Bridge DB: "
+                 f"{CTX.bridge_db or 'not configured'}")
+    if st["last_error"]:
+        lines.append(f"Last error: {st['last_error']}")
+    return _text("\n".join(lines))
+
+
+def tool_who(args):
+    st = CTX.session.status()
+    host = args.get("host") or st["host"] or _env("NWN_DM_HOST")
+    port = int(args.get("port") or st["port"]
+               or _env("NWN_DM_PORT") or 5122)
+    account = args.get("account") or st["account"] \
+        or _env("NWN_ACCOUNT") or "dm"
+    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID") or ""
+    lines = []
+    polled = None
+    if host:
+        try:
+            polled = poll_server(host, port, account, public_id,
+                                 timeout=3.0)
+        except Exception:
+            polled = None
+    if polled:
+        lines.append(f"Server: {polled.get('server_name', '?')} "
+                     f"(module: {polled.get('module', '?')}, "
+                     f"build: {polled.get('version', '?')})")
+        lines.append(
+            f"BNXR poll count byte: {polled.get('count_byte')} "
+            "(raw value from the extended poll reply; verified "
+            "against controlled joins: 1 on an idle server, 2 "
+            "with one session in-world - an approximate "
+            "connection count, not a roster)")
+    elif host:
+        lines.append(f"No cleartext poll answer from "
+                     f"{host}:{port}.")
+    else:
+        lines.append("No server known (not connected, no host "
+                     "given).")
+    if st["state"] == "in-world":
+        lines.append(f"Present as DM: '{st['account']}' "
+                     f"(in-world for {st['in_world_for_s']} s)")
+    lines.append("Note: a named player roster is not exposed by "
+                 "the protocol surface reversed so far; only the "
+                 "poll count above and this session's own "
+                 "presence are known.")
+    return _text("\n".join(lines))
+
+
+def tool_say(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("dm_say needs a non-empty 'text'")
+    try:
+        CTX.session.say(text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "DM chat queued on the session (sent on the next hold-loop "
+        "tick). Caveat: server-side delivery of client chat is "
+        "not yet witness-verified (AUTH.md SS7) - the test "
+        "server logs no client chat and CD-key auth prevents a "
+        "fabricated witness client.")
+
+
+def _bridge_enqueue(action, fields):
+    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    if not db:
+        return _text(
+            "No bridge DB configured: set NWN_BRIDGE_DB or pass "
+            "bridge_db to dm_connect. Nothing was queued.",
+            is_error=True)
+    try:
+        q = BridgeQueue(db)
+        try:
+            row_id = q.enqueue(action, **fields)
+        finally:
+            q.close()
+    except BridgeError as e:
+        return _text(str(e), is_error=True)
+    return _text(
+        f"Queued bridge action '{action}' as row #{row_id} "
+        f"(status 'pending') in {db}. A server-side consumer "
+        "executes or refuses it on its heartbeat; the row's "
+        "status/result fields record the outcome.")
+
+
+def tool_jump(args):
+    if not args.get("target_tag") and not args.get("location"):
+        raise ToolError("dm_jump needs 'target_tag' (jump to an "
+                        "object) or 'location' (area_tag:x:y:z)")
+    return _bridge_enqueue("jump", {
+        "actor_tag": args.get("actor_tag", ""),
+        "target_tag": args.get("target_tag"),
+        "location": args.get("location"),
+    })
+
+
+def tool_spawn(args):
+    if not args.get("resref"):
+        raise ToolError("dm_spawn needs 'resref' (the template to "
+                        "spawn)")
+    return _bridge_enqueue("spawn", {
+        "actor_tag": args.get("actor_tag", ""),
+        "target_tag": args.get("target_tag"),
+        "location": args.get("location"),
+        "param": args["resref"],
+    })
+
+
+def tool_freeze(args):
+    if not args.get("target_tag"):
+        raise ToolError("dm_freeze needs 'target_tag'")
+    return _bridge_enqueue("freeze", {
+        "actor_tag": args.get("actor_tag", ""),
+        "target_tag": args["target_tag"],
+        "param": args.get("param"),
+    })
+
+
+def tool_inspect(args):
+    if not args.get("target_tag"):
+        raise ToolError("dm_inspect needs 'target_tag'")
+    return _bridge_enqueue("inspect", {
+        "actor_tag": args.get("actor_tag", ""),
+        "target_tag": args["target_tag"],
+    })
+
+
+_STR = {"type": "string"}
+TOOLS = [
+    {
+        "name": "dm_connect",
+        "description": "Connect the DM session to a NWN:EE server "
+                       "and log in (fresh BNCS/BNVS), replay the "
+                       "settings flood, and hold the in-world "
+                       "session open. Port 5121 is always "
+                       "refused. Credentials come from arguments "
+                       "or environment, never from the repo.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": _STR, "port": {"type": "integer"},
+                "account": _STR, "public_id": _STR,
+                "password_file": _STR, "cdkey_ini": _STR,
+                "flood_file": _STR, "bridge_db": _STR,
+            },
+        },
+        "handler": tool_connect,
+    },
+    {
+        "name": "dm_disconnect",
+        "description": "Disconnect the DM session. The server "
+                       "reaps the vanished session after ~75-95 s.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_disconnect,
+    },
+    {
+        "name": "dm_status",
+        "description": "Report session state, uptime, server "
+                       "name/module, frame counters, and bridge "
+                       "configuration.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_status,
+    },
+    {
+        "name": "dm_who",
+        "description": "Who is on the server: a fresh cleartext "
+                       "poll (server name, module, BNXR count "
+                       "byte) plus this DM session's own presence. "
+                       "A named player roster is not yet exposed "
+                       "by the reversed protocol surface.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": _STR, "port": {"type": "integer"},
+                "account": _STR, "public_id": _STR,
+            },
+        },
+        "handler": tool_who,
+    },
+    {
+        "name": "dm_say",
+        "description": "Send a DM chat message (wire message "
+                       "9/14, per AUTH.md SS7). Note: server-side "
+                       "delivery of client chat is not yet "
+                       "witness-verified - the test server logs no "
+                       "client chat and key auth prevents a "
+                       "fabricated witness.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": _STR},
+            "required": ["text"],
+        },
+        "handler": tool_say,
+    },
+    {
+        "name": "dm_jump",
+        "description": "Queue a server-side bridge action: jump "
+                       "the DM/actor to a target_tag or a "
+                       "location 'area_tag:x:y:z'. Writes one "
+                       "'pending' row to bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_tag": _STR, "location": _STR,
+                "actor_tag": _STR,
+            },
+        },
+        "handler": tool_jump,
+    },
+    {
+        "name": "dm_spawn",
+        "description": "Queue a server-side bridge action: spawn "
+                       "a template resref (optionally at a "
+                       "location, with a tag). Writes one "
+                       "'pending' row to bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "resref": _STR, "target_tag": _STR,
+                "location": _STR, "actor_tag": _STR,
+            },
+            "required": ["resref"],
+        },
+        "handler": tool_spawn,
+    },
+    {
+        "name": "dm_freeze",
+        "description": "Queue a server-side bridge action: freeze "
+                       "the creature with target_tag (param may "
+                       "carry a duration). Writes one 'pending' "
+                       "row to bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_tag": _STR, "param": _STR,
+                "actor_tag": _STR,
+            },
+            "required": ["target_tag"],
+        },
+        "handler": tool_freeze,
+    },
+    {
+        "name": "dm_inspect",
+        "description": "Queue a server-side bridge action: inspect "
+                       "the object with target_tag; the consumer "
+                       "records what it finds in the row's result. "
+                       "Writes one 'pending' row to "
+                       "bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_tag": _STR, "actor_tag": _STR,
+            },
+            "required": ["target_tag"],
+        },
+        "handler": tool_inspect,
+    },
+]
+
+_TOOL_MAP = {t["name"]: t for t in TOOLS}
+
+
+# ------------------------------------------------------------------ JSON-RPC
+
+def _handle(msg):
+    """Returns a response dict, or None for notifications."""
+    method = msg.get("method")
+    msg_id = msg.get("id")
+    params = msg.get("params") or {}
+
+    def result(value):
+        return {"jsonrpc": "2.0", "id": msg_id, "result": value}
+
+    def error(code, message):
+        return {"jsonrpc": "2.0", "id": msg_id,
+                "error": {"code": code, "message": message}}
+
+    if method == "initialize":
+        version = params.get("protocolVersion") or PROTOCOL_VERSION
+        return result({
+            "protocolVersion": version,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "nwn-dm-mcp",
+                           "version": __version__},
+        })
+    if method in ("notifications/initialized", "initialized"):
+        return None
+    if method == "ping":
+        return result({})
+    if method == "tools/list":
+        return result({"tools": [
+            {k: t[k] for k in ("name", "description", "inputSchema")}
+            for t in TOOLS]})
+    if method == "tools/call":
+        name = params.get("name")
+        tool = _TOOL_MAP.get(name)
+        if tool is None:
+            return error(-32602, f"unknown tool: {name}")
+        try:
+            return result(tool["handler"](params.get("arguments")
+                                          or {}))
+        except ToolError as e:
+            return result(_text(str(e), is_error=True))
+        except Exception as e:  # never take the server down
+            return result(_text(f"internal error: {type(e).__name__}"
+                                f": {e}", is_error=True))
+    if msg_id is None:
+        return None  # unknown notification: ignore
+    return error(-32601, f"method not found: {method}")
+
+
+def main():
+    print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
+    out = sys.stdout
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except json.JSONDecodeError:
+            resp = {"jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700,
+                              "message": "parse error"}}
+            out.write(json.dumps(resp) + "\n")
+            out.flush()
+            continue
+        try:
+            resp = _handle(msg)
+        except Exception as e:  # last-resort guard
+            resp = {"jsonrpc": "2.0", "id": msg.get("id"),
+                    "error": {"code": -32603,
+                              "message": f"internal error: {e}"}}
+        if resp is not None:
+            out.write(json.dumps(resp) + "\n")
+            out.flush()
+    # stdin closed: drop the session cleanly
+    try:
+        CTX.session.disconnect()
+    except Exception:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
