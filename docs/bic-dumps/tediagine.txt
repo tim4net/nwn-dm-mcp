@@ -1,0 +1,216 @@
+Character: tediagine — DM vault (NOT listed in the DM character list).
+GFF dump: tediagine.bic
+File type: 'BIC ' version: 'V3.2' size: 51027 bytes
+Structs: 390  Fields: 1828  Labels: 289  FieldData: 11639 bytes  FieldIndices: 6392  ListIndices: 1700
+DataMigration [INT] = 1
+FirstName [CExoLocString] strref=4294967295 (lang0='Tedia')
+LastName [CExoLocString] strref=4294967295 (lang0='Gine')
+Description [CExoLocString] strref=4294967295 (lang0="Wanderlust has recently lured you to enter human lands against your family's advice, and your own better judgment. You plan to show these short-lived humans and filthy dwarves what a real elf is made ")
+DescriptionOverr [CExoString] = ''
+IsPC [BYTE] = 1
+IsDM [BYTE] = 0
+Tag [CExoString] = ''
+Conversation [ResRef] = ''
+Interruptable [BYTE] = 1
+Age [INT] = 120
+Gender [BYTE] = 1
+Race [BYTE] = 1
+Subrace [CExoString] = ''
+StartingPackage [BYTE] = 0
+xStartingPackage [DWORD] = 0
+Deity [CExoString] = ''
+MClassLevUpIn [BYTE] = 0
+willbonus [SHORT] = 0
+fortbonus [SHORT] = 0
+refbonus [SHORT] = 0
+Gold [DWORD] = 1300
+BaseAttackBonus [BYTE] = 1
+RefSaveThrow [CHAR] = 3
+WillSaveThrow [CHAR] = 0
+FortSaveThrow [CHAR] = 3
+ArmorClass [SHORT] = 13
+OverrideBAB [BYTE] = 0
+Str [BYTE] = 16
+Dex [BYTE] = 15
+Con [BYTE] = 14
+Int [BYTE] = 10
+Wis [BYTE] = 10
+Cha [BYTE] = 10
+NaturalAC [BYTE] = 0
+SoundSetFile [WORD] = 220
+FootstepType [INT] = -1
+Plot [BYTE] = 0
+NoPermDeath [BYTE] = 0
+Disarmable [BYTE] = 1
+BodyBag [BYTE] = 0
+HitPoints [SHORT] = 12
+CurrentHitPoints [SHORT] = 5
+MaxHitPoints [SHORT] = 13
+PregameCurrent [SHORT] = 6
+Experience [DWORD] = 3001
+MovementRate [BYTE] = 0
+Portrait [ResRef] = 'po_el_f_01_'
+GoodEvil [BYTE] = 50
+LawfulChaotic [BYTE] = 15
+Color_Skin [BYTE] = 0
+Color_Hair [BYTE] = 0
+Color_Tattoo1 [BYTE] = 0
+Color_Tattoo2 [BYTE] = 0
+Phenotype [INT] = 0
+Appearance_Type [WORD] = 1
+Appearance_Head [BYTE] = 1
+xAppearance_Head [WORD] = 1
+Tail_New [DWORD] = 14
+Wings_New [DWORD] = 0
+FactionID [WORD] = 9
+ChallengeRating [FLOAT] = 0.0
+BodyPart_Neck [BYTE] = 1
+xBodyPart_Neck [WORD] = 1
+BodyPart_Torso [BYTE] = 1
+xBodyPart_Torso [WORD] = 1
+BodyPart_Belt [BYTE] = 0
+xBodyPart_Belt [WORD] = 0
+BodyPart_Pelvis [BYTE] = 1
+xBodyPart_Pelvis [WORD] = 1
+BodyPart_LShoul [BYTE] = 0
+xBodyPart_LShoul [WORD] = 0
+BodyPart_LBicep [BYTE] = 1
+xBodyPart_LBicep [WORD] = 1
+BodyPart_LFArm [BYTE] = 1
+xBodyPart_LFArm [WORD] = 1
+BodyPart_LHand [BYTE] = 1
+xBodyPart_LHand [WORD] = 1
+BodyPart_LThigh [BYTE] = 1
+xBodyPart_LThigh [WORD] = 1
+BodyPart_LShin [BYTE] = 1
+xBodyPart_LShin [WORD] = 1
+BodyPart_LFoot [BYTE] = 1
+xBodyPart_LFoot [WORD] = 1
+BodyPart_RShoul [BYTE] = 0
+xBodyPart_RShoul [WORD] = 0
+BodyPart_RBicep [BYTE] = 1
+xBodyPart_RBicep [WORD] = 1
+BodyPart_RFArm [BYTE] = 1
+xBodyPart_RFArm [WORD] = 1
+BodyPart_RHand [BYTE] = 1
+xBodyPart_RHand [WORD] = 1
+BodyPart_RThigh [BYTE] = 1
+xBodyPart_RThigh [WORD] = 1
+BodyPart_RShin [BYTE] = 1
+xBodyPart_RShin [WORD] = 1
+ArmorPart_RFoot [BYTE] = 1
+xArmorPart_RFoot [WORD] = 1
+ClassList [List] count=1
+  [0] Struct #1 type=2 fields=2 (Class, ClassLevel)
+LvlStatList [List] count=1
+  [0] Struct #2 type=0 fields=6 (LvlStatHitDie, LvlStatClass, EpicLevel, SkillPoints, SkillList, FeatList)
+SkillPoints [WORD] = 0
+SkillList [List] count=39
+  element fields: Rank
+FeatList [List] count=60
+  element fields: Feat
+CombatInfo [Struct] ->
+  Struct #201 type=51882 fields=29
+    NumAttacks [BYTE] = 1
+    OnHandAttackMod [CHAR] = 3
+    OnHandDamageMod [CHAR] = 3
+    OffHandAttackMod [CHAR] = 0
+    OffHandDamageMod [CHAR] = 0
+    SpellResistance [BYTE] = 0
+    ArcaneSpellFail [BYTE] = 0
+    ArmorCheckPen [BYTE] = 0
+    UnarmedDamDice [BYTE] = 1
+    UnarmedDamDie [BYTE] = 3
+    OnHandCritRng [BYTE] = 1
+    OnHandCritMult [BYTE] = 2
+    OffHandWeaponEq [BYTE] = 0
+    OffHandCritRng [BYTE] = 1
+    OffHandCritMult [BYTE] = 2
+    LeftEquip [DWORD] = 2130706432
+    RightEquip [DWORD] = 30748
+    CreatureDice0 [BYTE] = 0
+    CreatureDie0 [BYTE] = 0
+    CreatureDice1 [BYTE] = 0
+    CreatureDie1 [BYTE] = 0
+    CreatureDice2 [BYTE] = 0
+    CreatureDie2 [BYTE] = 0
+    LeftString [CExoString] = ''
+    RightString [CExoString] = 'Club'
+    DamageDice [BYTE] = 1
+    DamageDie [BYTE] = 6
+    AttackList [List] count=0
+    DamageList [List] count=0
+DetectMode [BYTE] = 0
+StealthMode [BYTE] = 0
+MasterID [DWORD] = 2130706432
+CreatureSize [INT] = 3
+IsDestroyable [BYTE] = 1
+IsRaiseable [BYTE] = 1
+DeadSelectable [BYTE] = 1
+IsCommandable [BYTE] = 1
+IsImmortal [BYTE] = 0
+Lootable [BYTE] = 0
+BodyBagId [DWORD] = 2130706432
+DecayTime [DWORD] = 5000
+Useable [BYTE] = 1
+TemplateResRef [ResRef] = ''
+ScriptHeartbeat [ResRef] = 'default'
+ScriptOnNotice [ResRef] = 'default'
+ScriptSpellAt [ResRef] = 'default'
+ScriptAttacked [ResRef] = 'default'
+ScriptDamaged [ResRef] = 'default'
+ScriptDisturbed [ResRef] = 'default'
+ScriptEndRound [ResRef] = 'default'
+ScriptDialogue [ResRef] = 'default'
+ScriptSpawn [ResRef] = 'default'
+ScriptRested [ResRef] = 'default'
+ScriptDeath [ResRef] = 'default'
+ScriptUserDefine [ResRef] = 'default'
+ScriptOnBlocked [ResRef] = 'default'
+Equip_ItemList [List] count=3
+  [0] Struct #202 type=2 fields=77 (ObjectId, VarTable, ActionList, Transition, BaseItem, Tag, TemplateResRef, Identified, Description, DescIdentified, DescriptionOverr, DescIdentifiedOv, LocalizedName, StackSize, Stolen, Hidden, Dropable, Pickpocketable, Leather1Color, Leather2Color, Cloth1Color, Cloth2Color, Metal1Color, Metal2Color, ArmorPart_Neck, xArmorPart_Neck, ArmorPart_Torso, xArmorPart_Torso, ArmorPart_Belt, xArmorPart_Belt, ArmorPart_Pelvis, xArmorPart_Pelvi, ArmorPart_LShoul, xArmorPart_LShou, ArmorPart_LBicep, xArmorPart_LBice, ArmorPart_LFArm, xArmorPart_LFArm, ArmorPart_LHand, xArmorPart_LHand, ArmorPart_LThigh, xArmorPart_LThig, ArmorPart_LShin, xArmorPart_LShin, ArmorPart_LFoot, xArmorPart_LFoot, ArmorPart_RShoul, xArmorPart_RShou, ArmorPart_RBicep, xArmorPart_RBice, ArmorPart_RFArm, xArmorPart_RFArm, ArmorPart_RHand, xArmorPart_RHand, ArmorPart_RThigh, xArmorPart_RThig, ArmorPart_RShin, xArmorPart_RShin, ArmorPart_RFoot, xArmorPart_RFoot, ArmorPart_Robe, xArmorPart_Robe, Charges, Cost, AddCost, Plot, Cursed, Useable, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation, MiscVisuals, NWNX_POS)
+  [1] Struct #209 type=16 fields=39 (ObjectId, VarTable, ActionList, Transition, BaseItem, Tag, TemplateResRef, Identified, Description, DescIdentified, DescriptionOverr, DescIdentifiedOv, LocalizedName, StackSize, Stolen, Hidden, Dropable, Pickpocketable, ModelPart1, xModelPart1, ModelPart2, xModelPart2, ModelPart3, xModelPart3, Charges, Cost, AddCost, Plot, Cursed, Useable, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation, MiscVisuals, NWNX_POS)
+  [2] Struct #216 type=131072 fields=37 (ObjectId, EffectList, VarTable, ActionList, Transition, BaseItem, Tag, TemplateResRef, Identified, Description, DescIdentified, DescriptionOverr, DescIdentifiedOv, LocalizedName, StackSize, Stolen, Hidden, Dropable, Pickpocketable, ModelPart1, xModelPart1, Charges, Cost, AddCost, Plot, Cursed, Useable, ItemList, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation, MiscVisuals, NWNX_POS)
+ItemList [List] count=14
+  element fields: ObjectId, VarTable, ActionList, Transition, BaseItem, Tag, TemplateResRef, Identified, Description, DescIdentified, DescriptionOverr, DescIdentifiedOv, LocalizedName, StackSize, Stolen, Hidden, Dropable, Pickpocketable, ModelPart1, xModelPart1, Charges, Cost, AddCost, Plot, Cursed, Useable, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation, MiscVisuals, NWNX_POS, Repos_PosX, Repos_Posy
+PerceptionRange [BYTE] = 11
+PerceptionList [List] count=5
+  [0] Struct #346 type=0 fields=2 (ObjectId, PerceptionData)
+  [1] Struct #347 type=0 fields=2 (ObjectId, PerceptionData)
+  [2] Struct #348 type=0 fields=2 (ObjectId, PerceptionData)
+  [3] Struct #349 type=0 fields=2 (ObjectId, PerceptionData)
+  [4] Struct #350 type=0 fields=2 (ObjectId, PerceptionData)
+CombatRoundData [Struct] ->
+  Struct #351 type=51930 fields=0
+AreaId [DWORD] = 19593
+SitObject [DWORD] = 2130706432
+AmbientAnimState [BYTE] = 0
+CreatnScrptFird [BYTE] = 1
+Listening [BYTE] = 0
+XPosition [FLOAT] = 56.955688
+YPosition [FLOAT] = 96.148186
+ZPosition [FLOAT] = 0.0
+XOrientation [FLOAT] = 0.999954
+YOrientation [FLOAT] = -0.009615
+ZOrientation [FLOAT] = 0.0
+AnimationDay [DWORD] = 461773
+AnimationTime [DWORD] = 3481258
+EncounterObject [DWORD] = 2130706432
+CommandingPlayer [DWORD] = 2130706432
+QBList [List] count=36
+  element fields: QBObjectType, QBINTParam1
+MiscVisuals [Struct] ->
+  Struct #388 type=8 fields=8
+    MouseCursor [INT] = -1
+    HiliteColorR [FLOAT] = -1.0
+    HiliteColorG [FLOAT] = -1.0
+    HiliteColorB [FLOAT] = -1.0
+    VisibleDistance [FLOAT] = 45.0
+    UiDiscoverMask [INT] = 15
+    TextBubbleType [INT] = 0
+    TextBubbleText [CExoString] = ''
+NWNX_POS [CExoString] = ''
+SQLite [Struct] ->
+  Struct #389 type=10 fields=2
+    Data [VOID] len=494 bytes (not dumped)
+    Size [DWORD] = 494

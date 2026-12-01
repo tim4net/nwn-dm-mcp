@@ -1,0 +1,154 @@
+Character: merrickdupelade — DM vault (NOT listed in the DM character list).
+GFF dump: merrickdupelade.bic
+File type: 'BIC ' version: 'V3.2' size: 14413 bytes
+Structs: 115  Fields: 544  Labels: 205  FieldData: 833 bytes  FieldIndices: 1808  ListIndices: 528
+FirstName [CExoLocString] strref=4294967295 (lang0='Merrick')
+LastName [CExoLocString] strref=4294967295 (lang0='du Pelades')
+Description [CExoLocString] strref=4294967295 (lang0='Your only hope for fame and fortune, and to escape the life of a commoner, was to become an adventurer. Guided by your goals and dreams, you have set off in search of excitement.')
+IsPC [BYTE] = 1
+IsDM [BYTE] = 0
+Tag [CExoString] = ''
+Conversation [ResRef] = ''
+Interruptable [BYTE] = 1
+Age [INT] = 18
+Gender [BYTE] = 0
+Race [BYTE] = 6
+Subrace [CExoString] = ''
+StartingPackage [BYTE] = 7
+Deity [CExoString] = ''
+MClassLevUpIn [BYTE] = 0
+willbonus [SHORT] = 0
+fortbonus [SHORT] = 0
+refbonus [SHORT] = 0
+Gold [DWORD] = 50
+RefSaveThrow [CHAR] = 3
+WillSaveThrow [CHAR] = 1
+FortSaveThrow [CHAR] = 3
+ArmorClass [SHORT] = 13
+Str [BYTE] = 14
+Dex [BYTE] = 16
+Int [BYTE] = 10
+Wis [BYTE] = 13
+Con [BYTE] = 13
+Cha [BYTE] = 10
+NaturalAC [BYTE] = 0
+SoundSetFile [WORD] = 229
+Plot [BYTE] = 0
+Disarmable [BYTE] = 1
+BodyBag [BYTE] = 0
+HitPoints [SHORT] = 10
+CurrentHitPoints [SHORT] = 10
+MaxHitPoints [SHORT] = 11
+PregameCurrent [SHORT] = 11
+Experience [DWORD] = 0
+MovementRate [BYTE] = 0
+Portrait [ResRef] = 'po_hu_m_14_'
+GoodEvil [BYTE] = 85
+LawfulChaotic [BYTE] = 15
+Color_Skin [BYTE] = 0
+Color_Hair [BYTE] = 2
+Color_Tattoo1 [BYTE] = 0
+Color_Tattoo2 [BYTE] = 0
+Phenotype [INT] = 0
+Appearance_Type [WORD] = 6
+Appearance_Head [BYTE] = 13
+Tail [BYTE] = 0
+Wings [BYTE] = 0
+FactionID [WORD] = 5
+ChallengeRating [FLOAT] = 0.0
+BodyPart_Neck [BYTE] = 1
+BodyPart_Torso [BYTE] = 1
+BodyPart_Belt [BYTE] = 0
+BodyPart_Pelvis [BYTE] = 1
+BodyPart_LShoul [BYTE] = 0
+BodyPart_LBicep [BYTE] = 1
+BodyPart_LFArm [BYTE] = 1
+BodyPart_LHand [BYTE] = 1
+BodyPart_LThigh [BYTE] = 1
+BodyPart_LShin [BYTE] = 1
+BodyPart_LFoot [BYTE] = 1
+BodyPart_RShoul [BYTE] = 0
+BodyPart_RBicep [BYTE] = 1
+BodyPart_RFArm [BYTE] = 1
+BodyPart_RHand [BYTE] = 1
+BodyPart_RThigh [BYTE] = 1
+BodyPart_RShin [BYTE] = 1
+ArmorPart_RFoot [BYTE] = 1
+ClassList [List] count=1
+  [0] Struct #1 type=2 fields=2 (Class, ClassLevel)
+LvlStatList [List] count=1
+  [0] Struct #2 type=0 fields=5 (LvlStatHitDie, LvlStatClass, SkillPoints, SkillList, FeatList)
+CompanionType [INT] = 0
+CompanionName [CExoString] = ''
+SkillPoints [WORD] = 0
+SkillList [List] count=20
+  element fields: Rank
+FeatList [List] count=11
+  element fields: Feat
+CombatInfo [Struct] ->
+  Struct #65 type=51882 fields=23
+    NumAttacks [BYTE] = 1
+    OnHandAttackMod [CHAR] = 2
+    OnHandDamageMod [CHAR] = 2
+    OffHandAttackMod [CHAR] = 0
+    OffHandDamageMod [CHAR] = 0
+    SpellResistance [BYTE] = 0
+    ArcaneSpellFail [BYTE] = 0
+    ArmorCheckPen [BYTE] = 0
+    UnarmedDamDice [BYTE] = 1
+    UnarmedDamDie [BYTE] = 3
+    OnHandCritRng [BYTE] = 1
+    OnHandCritMult [BYTE] = 2
+    OffHandWeaponEq [BYTE] = 0
+    OffHandCritRng [BYTE] = 1
+    OffHandCritMult [BYTE] = 2
+    LeftEquip [DWORD] = 2130706432
+    RightEquip [DWORD] = 2130706432
+    LeftString [CExoString] = ''
+    RightString [CExoString] = ''
+    DamageDice [BYTE] = 0
+    DamageDie [BYTE] = 0
+    AttackList [List] count=0
+    DamageList [List] count=0
+DetectMode [BYTE] = 0
+StealthMode [BYTE] = 0
+MasterID [DWORD] = 2130706432
+CreatureSize [INT] = 3
+IsDestroyable [BYTE] = 1
+IsRaiseable [BYTE] = 1
+DeadSelectable [BYTE] = 0
+ScriptHeartbeat [ResRef] = 'default'
+ScriptOnNotice [ResRef] = 'default'
+ScriptSpellAt [ResRef] = 'default'
+ScriptAttacked [ResRef] = 'default'
+ScriptDamaged [ResRef] = 'default'
+ScriptDisturbed [ResRef] = 'default'
+ScriptEndRound [ResRef] = 'default'
+ScriptDialogue [ResRef] = 'default'
+ScriptSpawn [ResRef] = 'default'
+ScriptRested [ResRef] = 'default'
+ScriptDeath [ResRef] = 'default'
+ScriptUserDefine [ResRef] = 'default'
+ScriptOnBlocked [ResRef] = 'default'
+Equip_ItemList [List] count=1
+  [0] Struct #66 type=2 fields=46 (ObjectId, BaseItem, Tag, Identified, Description, DescIdentified, LocalizedName, StackSize, Stolen, Dropable, Pickpocketable, Leather1Color, Leather2Color, Cloth1Color, Cloth2Color, Metal1Color, Metal2Color, ArmorPart_Neck, ArmorPart_Torso, ArmorPart_Belt, ArmorPart_Pelvis, ArmorPart_LShoul, ArmorPart_LBicep, ArmorPart_LFArm, ArmorPart_LHand, ArmorPart_LThigh, ArmorPart_LShin, ArmorPart_LFoot, ArmorPart_RShoul, ArmorPart_RBicep, ArmorPart_RFArm, ArmorPart_RHand, ArmorPart_RThigh, ArmorPart_RShin, ArmorPart_RFoot, Charges, Cost, AddCost, Plot, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation)
+ItemList [List] count=7
+  element fields: ObjectId, BaseItem, Tag, Identified, Description, DescIdentified, LocalizedName, StackSize, Stolen, Dropable, Pickpocketable, Leather1Color, Leather2Color, Cloth1Color, Cloth2Color, Metal1Color, Metal2Color, ArmorPart_Neck, ArmorPart_Torso, ArmorPart_Belt, ArmorPart_Pelvis, ArmorPart_LShoul, ArmorPart_LBicep, ArmorPart_LFArm, ArmorPart_LHand, ArmorPart_LThigh, ArmorPart_LShin, ArmorPart_LFoot, ArmorPart_RShoul, ArmorPart_RBicep, ArmorPart_RFArm, ArmorPart_RHand, ArmorPart_RThigh, ArmorPart_RShin, ArmorPart_RFoot, Charges, Cost, AddCost, Plot, PropertiesList, XPosition, YPosition, ZPosition, XOrientation, YOrientation, ZOrientation, Repos_PosX, Repos_Posy
+PerceptionList [List] count=2
+  [0] Struct #76 type=0 fields=2 (ObjectId, PerceptionData)
+  [1] Struct #77 type=0 fields=2 (ObjectId, PerceptionData)
+CombatRoundData [Struct] ->
+  Struct #78 type=51930 fields=0
+AreaId [DWORD] = 1
+SitObject [DWORD] = 2130706432
+AmbientAnimState [BYTE] = 0
+PM_IsPolymorphed [BYTE] = 0
+Listening [BYTE] = 0
+XPosition [FLOAT] = 20.0
+YPosition [FLOAT] = 2.113506
+ZPosition [FLOAT] = 0.0
+XOrientation [FLOAT] = 0.0
+YOrientation [FLOAT] = 1.0
+ZOrientation [FLOAT] = 0.0
+QBList [List] count=36
+  element fields: QBObjectType

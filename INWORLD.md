@@ -130,6 +130,10 @@ dmvault.) Where the module packs the DM's list from
 (`CNWSModule::PackPlayerCharacterListIntoMessage`) is the
 open server-side question; the vault key tables are not it
 (they report 0 entries even for the working servervault).
+Field dumps of the test characters are in `docs/bic-dumps/` — a
+listed player file vs the two unlisted DM files, plus a
+`DIFF-NOTES.md` comparison: no field in the .bic marks DM/player
+kind or origin, so the difference is not in the file contents.
 
 ## What changed in the client
 
