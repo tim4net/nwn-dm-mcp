@@ -11,6 +11,12 @@ Usage:
       --door-tag DOOR_TAG
   python3 spike_matrix.py check <spike-db>
 
+`queue` records the queued row ids (and the location/door-tag used)
+in <spike-db>.spike-ids.json; `check` reads that state file, so rows
+queued afterwards (e.g. the manual row-3 expiry inspect) cannot shift
+the alignment. `check` therefore needs no --location/--door-tag of
+its own — the recorded values are authoritative.
+
 Preconditions: spike module running with the consumer scripts
 installed; a DM avatar in-world (rows 4/12); the stand-in placed
 (row 13). Rows drain one per heartbeat (~6 s) in queue order.
@@ -19,6 +25,7 @@ Manual steps the script cannot do for you are printed at queue time:
 row 3's post-expiry inspect, and row 14's UPDATE + restart.
 """
 import argparse
+import json
 import os
 import sys
 
@@ -92,22 +99,34 @@ def build_rows(location, door_tag):
     ]
 
 
+def state_path(db):
+    return db + ".spike-ids.json"
+
+
 def cmd_queue(args):
     q = BridgeQueue(args.db)
     rows = build_rows(args.location, args.door_tag)
     print("queued spike matrix rows:")
+    ids = []
     for label, kwargs, status, part in rows:
         row_id = q.enqueue(**kwargs)
+        ids.append(row_id)
         print(f"  #{row_id:<4} {label:<34} expect {status}: {part}")
     row14 = q.enqueue("spawn", target_tag="spike_goblin2",
                       location=args.location, param="nw_goblin")
     print(f"  #{row14:<4} {'14 crash recovery (manual)':<34} "
           "see below")
     q.close()
+    state = {"ids": ids, "row14": row14,
+             "location": args.location, "door_tag": args.door_tag}
+    with open(state_path(args.db), "w") as f:
+        json.dump(state, f, indent=2)
+    print(f"queued ids recorded in {state_path(args.db)}")
     print("""
 manual steps:
   row 3 expiry: ~15 s after row 3 drains, queue an inspect of
-    spike_goblin and confirm frozen=0.
+    spike_goblin and confirm frozen=0. (Safe to queue before check:
+    check aligns on the recorded ids, not on row position.)
   row 14: UPDATE bridge_action_queue SET status='processing'
     WHERE id=<row14 id>; restart the module; let the poller run;
     expect exactly one spike_goblin2 and a done verdict.
@@ -115,17 +134,23 @@ manual steps:
 
 
 def cmd_check(args):
-    q = BridgeQueue(args.db)
-    rows = build_rows(args.location, args.door_tag)
-    # Rows were queued in build order, then row 14; ids ascend.
-    import sqlite3
-    conn = sqlite3.connect(args.db)
-    ids = [r[0] for r in conn.execute(
-        "SELECT id FROM bridge_action_queue ORDER BY id DESC"
-        " LIMIT ?", (len(rows) + 1,))][::-1]
-    if len(ids) < len(rows) + 1:
-        print("check: not enough rows in DB - queue first")
+    try:
+        with open(state_path(args.db)) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        print(f"check: no queued-ids state at {state_path(args.db)}"
+              " - run queue first")
         return 1
+    ids = state["ids"]
+    row14_id = state["row14"]
+    # Recorded queue-time values are authoritative; --location /
+    # --door-tag passed to check are ignored.
+    rows = build_rows(state["location"], state["door_tag"])
+    if len(ids) != len(rows):
+        print("check: state file id count does not match the matrix"
+              " - re-queue")
+        return 1
+    q = BridgeQueue(args.db)
     failures = 0
     for (label, _, status, part), row_id in zip(rows, ids):
         row = q.row(row_id)
@@ -135,10 +160,10 @@ def cmd_check(args):
               f"{'PASS' if ok else 'FAIL'} "
               f"({row['status']}: {row['result']})")
         failures += 0 if ok else 1
-    row14 = q.row(ids[-1])
+    row14 = q.row(row14_id)
     ok = (row14["status"] == "done"
           and "spike_goblin2" in (row14["result"] or ""))
-    print(f"  #{ids[-1]:<4} {'14 crash recovery':<34} "
+    print(f"  #{row14_id:<4} {'14 crash recovery':<34} "
           f"{'PASS' if ok else 'FAIL'} "
           f"({row14['status']}: {row14['result']})")
     failures += 0 if ok else 1
@@ -153,9 +178,11 @@ def main():
     p.add_argument("mode", choices=["queue", "check"])
     p.add_argument("db")
     p.add_argument("--location", default="area1:10:10:0",
-                   help="real spike location AREA:x:y:z")
+                   help="real spike location AREA:x:y:z "
+                        "(queue only; check uses the recorded value)")
     p.add_argument("--door-tag", default="spike_door",
-                   help="tag of a door/placeable in the spike area")
+                   help="tag of a door/placeable in the spike area "
+                        "(queue only; check uses the recorded value)")
     args = p.parse_args()
     if args.mode == "queue":
         cmd_queue(args)

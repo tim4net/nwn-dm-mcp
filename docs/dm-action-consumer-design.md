@@ -263,11 +263,14 @@ clearer reason than a bare create failure.
 
 ### `freeze` — hold a creature still
 
-**Mechanism: `CutsceneImmobilize`.** Trade-offs:
+**Mechanism: `EffectCutsceneImmobilize()`**, applied via
+`ApplyEffectToObject` and removed via `RemoveEffect` (stock EE has no
+standalone `CutsceneImmobilize(object,int)` function; the effect is the
+same purpose-built hold). Trade-offs:
 
 | Mechanism | Behavior | Verdict |
 |---|---|---|
-| `CutsceneImmobilize(TRUE)` | Creature cannot move or act; purpose-built hold; not dispellable; no immunity gate; heartbeat/perception continue; instantly reversible | **Chosen** |
+| `EffectCutsceneImmobilize()` applied/removed | Creature cannot move or act; purpose-built hold; not dispellable; no immunity gate; heartbeat/perception continue; instantly reversible | **Chosen** |
 | `SetCommandable(FALSE)` | Blocks the action queue — including our own later `AssignCommand`s on that creature (a subsequent `jump`/`move` would silently not run) | Rejected: poisons later verbs |
 | `EffectParalyze` | A real game effect: dispellable, immunity-gated (undead/constructs shrug it off → silent failure unless post-checked), makes the creature helpless (coup-de-grâce eligible — changes combat outcomes) | Rejected: not a neutral hold |
 
@@ -299,7 +302,9 @@ sweep is the fix when it bites.
 ### `inspect` — read one object back into `result`
 
 Read-only; the only refusal is an unresolvable target. Resolution:
-`GetObjectByTag` first; on failure, `GetAreaByTag` (area inspect).
+`GetObjectByTag` first; on failure, `BridgeGetAreaByTag` (area
+inspect — stock EE `nwscript.nss` has no engine `GetAreaByTag`, so
+the consumer iterates `GetFirstArea`/`GetNextArea`).
 Result is one line of space-separated `key=value` pairs; names are
 double-quoted with embedded quotes stripped, capped at 64 chars;
 positions are one-decimal floats. Field sets by type:
@@ -352,7 +357,8 @@ coordinate fields validated as numeric (optional `-`, digits, at most
 one `.`) before `StringToFloat` — today a garbage coordinate silently
 becomes 0.0 and the move/jump lands at the area origin with a `done`
 verdict, which is a faked success by another name. Area resolution
-switches to `GetAreaByTag` (the EE-native call); the deployed code
+switches to `BridgeGetAreaByTag` (area iteration — stock EE has no
+engine `GetAreaByTag`; the area-only intent is preserved); the deployed code
 uses `GetObjectByTag` for the area tag, which the spike matrix (§6)
 regression-tests via a `move`-to-location row. If `GetObjectByTag`
 already resolves areas on this build, the switch is behavior-
@@ -448,8 +454,9 @@ defaults stand, now as decisions:
    terminal).
 6. **Script home:** `nwn-dm-mcp/module-scripts/` for the spike,
    rougaroux adoption later.
-7. **Area resolver:** `GetAreaByTag`, with spike matrix row 13 as the
-   regression test.
+7. **Area resolver:** `BridgeGetAreaByTag` (area iteration — stock
+   EE has no engine `GetAreaByTag`; area-only intent preserved), with
+   spike matrix row 13 as the regression test.
 
 ## Build scope (authorized — Saskia's go, 2026-12-01)
 
