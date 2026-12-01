@@ -11,6 +11,12 @@ their evidence are documented in AUTH.md:
   * the 0x4D frame layer (checksum = low 16 bits of the raw
     reflected CRC-32 recurrence over frame bytes [3:], BE),
   * DM chat (message major 9, minor 14, no total-length field).
+
+The player path (PLAYER.md) shares the transport and differs
+where noted: BNCS connection-record byte 0x10, a two-challenge
+BNCR answered by a two-string BNVS under a 'V' prefix, the
+character list (P 11 02), character select (p 11 03), the IFO
+login (p 02 0f), and player chat (9, 1).
 """
 import hashlib
 import re
@@ -27,6 +33,7 @@ BUILD_REVISION = 37
 BUILD_POSTFIX = 17
 BUILD_GITHASH = b"26c6e573"
 BNCS_CONN_BYTE = 0x20  # connection-record byte at BNCS[6] (DM)
+BNCS_CONN_BYTE_PLAYER = 0x10  # same byte for a player login
 
 # BNVR rejection codes observed live (AUTH.md SS6)
 BNVR_CODES = {
@@ -70,6 +77,20 @@ def bnvs_strings(cdkey: str, public_id: str, password: str,
     return s1, s2, s3
 
 
+def bnvs_strings_player(cdkey: str, public_id: str, password: str,
+                        challenges: list) -> tuple:
+    """The two BNVS strings for a player ('V') BNCR, which
+    carries two challenges (PLAYER.md): the key proof and the
+    password response, built with the same constructions and
+    the same challenge roles as the DM's s1/s3 (key proof
+    answers the second challenge, password the first); the
+    community-name string is not part of a player login."""
+    ch1, ch2 = challenges
+    s1 = public_id + md5hex(cdkey + ch2)
+    s3 = md5hex(password + ch1)
+    return s1, s3
+
+
 def load_cdkey_token(ini_path: str) -> str:
     """Extract the CD key exactly as stored in cdkey.ini (the first
     long alnum/dash token) - the form the client hashes with.
@@ -85,13 +106,16 @@ def load_cdkey_token(ini_path: str) -> str:
 # ---------------------------------------------------------------- BN messages
 
 def build_bncs(account: str, public_id: str, udp_port: int,
-               client_random: int) -> bytes:
-    """Assemble a fresh BNCS (layout per SendBNCSMessage)."""
+               client_random: int,
+               conn_byte: int = BNCS_CONN_BYTE) -> bytes:
+    """Assemble a fresh BNCS (layout per SendBNCSMessage). The
+    connection-record byte at [6] selects the login class:
+    0x20 DM (default), 0x10 player."""
     psi = platform_specific_identifier()
     out = bytearray()
     out += b"BNCS"
     out += struct.pack("<H", udp_port)          # [4:6] client UDP port
-    out += bytes([BNCS_CONN_BYTE])              # [6]
+    out += bytes([conn_byte])                   # [6]
     out += struct.pack("<I", BUILD_NUMBER)      # [7:11]
     out += struct.pack("<H", 3)                 # [11:13]
     out += b"\x00"                              # [13]
@@ -115,6 +139,14 @@ def parse_bncr(packet: bytes) -> list:
 def build_bnvs(s1: str, s2: str, s3: str) -> bytes:
     return (b"BNVS" + b"\x50\x01\x28" + s1.encode() + b" "
             + s2.encode() + b" " + s3.encode())
+
+
+def build_player_bnvs(s1: str, s3: str) -> bytes:
+    """Player BNVS: the 'V' (0x56) prefix form matching the
+    player BNCR marker, carrying the key proof and the password
+    response (PLAYER.md)."""
+    return (b"BNVS" + b"\x56\x01\x28" + s1.encode() + b" "
+            + s3.encode())
 
 
 def parse_bnvr(packet: bytes):
@@ -209,3 +241,62 @@ def build_dm_chat(text: str) -> bytes:
     """DM chat message (9, 14)
     (CNWCMessage::SendPlayerToServerChat_DungeonMaster)."""
     return build_chat(9, 14, text)
+
+
+def build_player_chat(text: str) -> bytes:
+    """Player talk message (9, 1)
+    (CNWCMessage::SendPlayerToServerChat_Talk)."""
+    return build_chat(9, 1, text)
+
+
+def build_character_select(flag: int, resref: str) -> bytes:
+    """Character select / list-update message (11, 3), the
+    product of CNWCMessage::
+    SendPlayerToServer_RequestCharacterListUpdate: a WriteBYTE
+    flag taken from the selected list entry, then the
+    character's CResRef written as a fixed 16-byte field
+    (PLAYER.md)."""
+    body = bytes([flag]) + resref.encode().ljust(16, b"\x00")[:16]
+    return build_message(0x11, 0x03, body)
+
+
+def build_login_ifo() -> bytes:
+    """Enter-world request (2, 15) with an empty body:
+    CNWCMessage::SendPlayerToServerLogin_LoginIFOCharacter -
+    log in with the character the server has staged (the IFO)
+    for this session (PLAYER.md)."""
+    return build_message(0x02, 0x0F, b"")
+
+
+def parse_character_list(payload: bytes) -> list:
+    """Parse a server character-list message (P 11 02) into
+    (name, resref) pairs. Entry layout (observed live,
+    PLAYER.md): u16 count, then per entry a CExoString name,
+    four zero bytes, and the 16-byte CResRef field, followed by
+    per-entry tail data (portrait and flags). The scan is
+    tolerant: it looks for the name/zeros/resref pattern rather
+    than trusting tail lengths."""
+    out = []
+    if len(payload) < 9 or payload[1] != 0x11 or payload[2] != 0x02:
+        return out
+    body = payload[7:]
+    pos = 2  # u16 count
+    while pos + 4 <= len(body):
+        nlen = int.from_bytes(body[pos:pos + 4], "little")
+        if not (1 <= nlen <= 32) or pos + 4 + nlen + 20 > len(body):
+            break
+        name = body[pos + 4:pos + 4 + nlen]
+        if not all(32 <= c < 127 for c in name):
+            break
+        after = pos + 4 + nlen
+        if body[after:after + 4] != b"\x00" * 4:
+            break
+        resref = body[after + 4:after + 20].split(b"\x00")[0]
+        if not resref or not all(32 <= c < 127 for c in resref):
+            break
+        out.append((name.decode(), resref.decode()))
+        # Skip the per-entry tail (flags + 16-byte portrait
+        # field + trailing fields, 25 bytes in the observed
+        # layout) to land on the next entry.
+        pos = after + 20 + 25
+    return out

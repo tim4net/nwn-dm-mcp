@@ -23,10 +23,13 @@ Tools:
                             dm_who, dm_say
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
+  player (session core):    player_connect, player_disconnect,
+                            player_status, player_say
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
-NWN_DM_PASS_FILE, NWN_CDKEY_INI, NWN_FLOOD_FILE, NWN_BRIDGE_DB,
+NWN_DM_PASS_FILE, NWN_PLAYER_PASS_FILE, NWN_CDKEY_INI,
+NWN_FLOOD_FILE, NWN_BRIDGE_DB,
 plus HYDROGEN_LIB for the pre-overhaul LibHydrogen build.
 """
 import argparse
@@ -40,7 +43,7 @@ from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
 from .poll import poll_server
 from .protocol import load_cdkey_token
-from .session import DMSession, SessionError
+from .session import DMSession, PlayerSession, SessionError
 
 PROTOCOL_VERSION = "2025-03-26"
 
@@ -52,6 +55,7 @@ class ToolError(Exception):
 class Context:
     def __init__(self):
         self.session = DMSession()
+        self.player = PlayerSession()
         self.bridge_db = os.environ.get("NWN_BRIDGE_DB")
 
 
@@ -240,6 +244,157 @@ def tool_say(args):
         "not yet witness-verified (AUTH.md SS7) - the test "
         "server logs no client chat and CD-key auth prevents a "
         "fabricated witness client.")
+
+
+def _load_cdkey_and_flood(args):
+    """Shared cdkey.ini + settings-flood loading for connect
+    tools (same sources and errors as tool_connect)."""
+    cdkey_ini = os.path.expanduser(
+        args.get("cdkey_ini") or _env("NWN_CDKEY_INI")
+        or "~/.local/share/Neverwinter Nights/cdkey.ini")
+    try:
+        cdkey = load_cdkey_token(cdkey_ini)
+    except (OSError, ValueError) as e:
+        raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
+    flood_file = args.get("flood_file") or _env("NWN_FLOOD_FILE")
+    if not flood_file:
+        raise ToolError(
+            "no settings-flood file: pass 'flood_file' or set "
+            "NWN_FLOOD_FILE. The flood replay is required - "
+            "without it the server never sends the character "
+            "list and the session never progresses (PLAYER.md)")
+    try:
+        with open(os.path.expanduser(flood_file)) as f:
+            flood_frames = [bytes.fromhex(ln.strip()) for ln in f
+                            if ln.strip()]
+    except (OSError, ValueError) as e:
+        raise ToolError(f"cannot read flood file {flood_file}: {e}")
+    return cdkey, flood_frames
+
+
+def tool_player_connect(args):
+    host = args.get("host") or _env("NWN_DM_HOST")
+    if not host:
+        raise ToolError("no server host: pass the 'host' argument "
+                        "or set NWN_DM_HOST")
+    port = int(args.get("port") or _env("NWN_DM_PORT") or 5122)
+    account = args.get("account") or _env("NWN_ACCOUNT") or "player"
+    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    if not public_id:
+        raise ToolError("no public CD key id: pass 'public_id' or "
+                        "set NWN_PUBLIC_ID (it is public "
+                        "information, broadcast in cleartext polls)")
+    # A player password may legitimately be empty (a server with
+    # no player password set): no file is required, unlike the
+    # DM login. A file is read only when one is named.
+    password = ""
+    pass_file = args.get("password_file") \
+        or _env("NWN_PLAYER_PASS_FILE")
+    if pass_file:
+        pass_file = os.path.expanduser(pass_file)
+        try:
+            with open(pass_file) as f:
+                password = f.read().strip()
+        except OSError as e:
+            raise ToolError(f"cannot read player password file "
+                            f"{pass_file}: {e.strerror or e}")
+    cdkey, flood_frames = _load_cdkey_and_flood(args)
+    try:
+        in_world_timeout = float(
+            args.get("in_world_timeout")
+            or _env("NWN_IN_WORLD_TIMEOUT") or 25.0)
+    except (TypeError, ValueError):
+        raise ToolError("in_world_timeout must be a number of "
+                        "seconds")
+    try:
+        hydrogen.load()
+    except Exception as e:
+        raise ToolError(f"libhydrogen unavailable ({e}); set "
+                        "HYDROGEN_LIB to a pre-overhaul build "
+                        "(see hydrogen.py)")
+    try:
+        st = CTX.player.connect(
+            host, port, account, public_id, password, cdkey,
+            flood_frames, in_world_timeout=in_world_timeout,
+            character=args.get("character"))
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Player login accepted for '{account}' "
+        f"(phase: {st['phase']}, state: {st['state']}).",
+        f"Server: {st['server_name'] or '(unnamed)'} "
+        f"(module: {st['module'] or '?'}) at {host}:{port}.",
+    ]
+    if st["characters"]:
+        chars = ", ".join(
+            f"{c['name']} [{c['resref']}]"
+            for c in st["characters"])
+        lines.append(f"Vault characters: {chars}")
+    else:
+        lines.append("Vault characters: none received (the "
+                     "account has no character on this server, "
+                     "or the list has not arrived yet)")
+    if st["selected_character"]:
+        lines.append(f"Selected character: "
+                     f"{st['selected_character']} (entry "
+                     "requested)")
+    if st["phase"] != "in-world" and st["last_error"]:
+        lines.append(f"Note: {st['last_error']}")
+    return _text("\n".join(lines))
+
+
+def tool_player_disconnect(args):
+    if CTX.player.disconnect():
+        return _text("Player session disconnected. The server "
+                     "reaps the vanished session after ~75-95 s; "
+                     "an immediate reconnect with the same CD "
+                     "key may be refused until then.")
+    return _text("Player session not connected.")
+
+
+def tool_player_status(args):
+    st = CTX.player.status()
+    lines = [f"Player session state: {st['state']} "
+             f"(phase: {st['phase']})"]
+    if st["host"]:
+        lines.append(f"Target: {st['account']} @ "
+                     f"{st['host']}:{st['port']}")
+    if st["server_name"]:
+        lines.append(f"Server: {st['server_name']} "
+                     f"(module: {st['module'] or '?'})")
+    if st["connected_for_s"] is not None:
+        lines.append(f"Connected for: {st['connected_for_s']} s")
+    if st["in_world_for_s"] is not None:
+        lines.append(f"In-world for: {st['in_world_for_s']} s")
+    if st["characters"]:
+        chars = ", ".join(
+            f"{c['name']} [{c['resref']}]"
+            for c in st["characters"])
+        lines.append(f"Vault characters: {chars}")
+    if st["selected_character"]:
+        lines.append(f"Selected character: "
+                     f"{st['selected_character']}")
+    lines.append(f"Frames in/out: {st['frames_in']}/"
+                 f"{st['frames_out']}; chats sent: "
+                 f"{st['chats_sent']}")
+    if st["last_error"]:
+        lines.append(f"Last error: {st['last_error']}")
+    return _text("\n".join(lines))
+
+
+def tool_player_say(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("player_say needs a non-empty 'text'")
+    try:
+        CTX.player.say(text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Player chat queued on the session (wire message 9/1, "
+        "sent on the next hold-loop tick). Caveat: server-side "
+        "delivery of client chat is not yet witness-verified "
+        "(the test server logs no client chat).")
 
 
 def _bridge_enqueue(action, fields):
@@ -437,6 +592,67 @@ TOOLS = [
         },
         "handler": tool_inspect,
     },
+    {
+        "name": "player_connect",
+        "description": "Connect a player session to a NWN:EE "
+                       "server and log in as a player (BNCS class "
+                       "byte 0x10, two-challenge BNVS; PLAYER.md), "
+                       "replay the settings flood, receive the "
+                       "vault character list, and select a "
+                       "character + request world entry when one "
+                       "is available. The player password may be "
+                       "empty: pass 'password_file' or set "
+                       "NWN_PLAYER_PASS_FILE only when the server "
+                       "has one. 'character' names the vault "
+                       "character resref to enter with (default: "
+                       "the first in the list). The session is "
+                       "kept even if world entry is not reached; "
+                       "the reply reports the phase honestly.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": _STR, "port": {"type": "integer"},
+                "account": _STR, "public_id": _STR,
+                "password_file": _STR, "cdkey_ini": _STR,
+                "flood_file": _STR, "character": _STR,
+                "in_world_timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_connect,
+    },
+    {
+        "name": "player_disconnect",
+        "description": "Disconnect the player session. The "
+                       "server reaps the vanished session after "
+                       "~75-95 s.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_player_disconnect,
+    },
+    {
+        "name": "player_status",
+        "description": "Report the player session state and "
+                       "phase (lobby / character-list / "
+                       "entry-requested / in-world), the vault "
+                       "character list, the selected character, "
+                       "uptime, and frame counters.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_player_status,
+    },
+    {
+        "name": "player_say",
+        "description": "Send a player talk chat message (wire "
+                       "message 9/1). Requires the player session "
+                       "to be in-world. Note: server-side delivery "
+                       "of client chat is not yet "
+                       "witness-verified - the test server logs no "
+                       "client chat.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": _STR},
+            "required": ["text"],
+        },
+        "handler": tool_player_say,
+    },
 ]
 
 _TOOL_MAP = {t["name"]: t for t in TOOLS}
@@ -590,6 +806,7 @@ def run_http(bind: str, port: int) -> int:
     finally:
         try:
             CTX.session.disconnect()
+            CTX.player.disconnect()
         except Exception:
             pass
     return 0
@@ -622,9 +839,10 @@ def run_stdio() -> int:
         if resp is not None:
             out.write(json.dumps(resp) + "\n")
             out.flush()
-    # stdin closed: drop the session cleanly
+    # stdin closed: drop the sessions cleanly
     try:
         CTX.session.disconnect()
+        CTX.player.disconnect()
     except Exception:
         pass
     return 0

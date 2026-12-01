@@ -6,6 +6,9 @@ session by this driver through an SSH wrapper); this script
 holds that SSH stdio session open in a small daemon and lets
 short-lived CLI invocations send JSON-RPC requests to it, so a
 DM session (dm_connect ... dm_disconnect) can span many calls.
+The player tools (player_connect ... player_disconnect) pass
+through the same way; the bridge-DB auto-pairing below applies
+to dm_connect only.
 
 Nothing site-specific lives in this file. All deployment
 values come from a JSON config (first hit wins):

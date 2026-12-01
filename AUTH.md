@@ -285,3 +285,17 @@ on `dm_client.py`'s `NWNSession` directly. Remaining unknowns
 worth a spike each: flood bisection (§6), chat delivery witness
 (needs a second registered key or a module-side chat hook on the
 test module), DM action messages beyond chat.
+
+## 9. The player login (addendum)
+
+The player path shares everything above and differs at the
+login class and the BNVS; it is documented in PLAYER.md. In
+one paragraph: BNCS [6] = 0x10 (player) instead of 0x20 (DM);
+the BNCR carries a 'V ' marker and two challenges; the BNVS
+uses the 'V' prefix and only the s1/s3 strings, with the same
+constructions and challenge roles as §3. After the flood the
+server sends the vault character list (P 11 02); entering the
+world runs through the (11, 3) select and the (2, 15) IFO
+login message, both taken from the client binary — the select
+is live-acknowledged, the entry stream is not yet observed
+(PLAYER.md has the details and the open questions).

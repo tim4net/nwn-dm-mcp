@@ -1,0 +1,119 @@
+# The player path
+
+How a player client logs in and enters the world, as reversed
+live against a test server (build 8193.37) and from the client
+binary (`nwmain-linux`, symbols intact). The player session
+shares the DM session's transport (poll, key exchange, framed
+layer, settings flood — see AUTH.md) and differs at the login
+class, the BNVS, and everything after the flood.
+
+## Login: identical transport, different class
+
+- BNCS connection-record byte [6] is **0x10 for a player**,
+  0x20 for a DM. This one byte selects which password the
+  server checks and which BNCR form it answers with. Other
+  values are refused at the BNCS stage with an 8-byte
+  `BNCR` + `02 14 52` + code reply (0x03 for most values,
+  0x0e for 0x40).
+- The player BNCR (73 B) carries the marker `02 14 56 20`
+  ('V ') and **two** 32-hex challenges, against the DM BNCR's
+  'P ' marker and three.
+- The player BNVS is `BNVS` + `56 01 28` + s1 + `" "` + s3 —
+  the 'V' prefix form, carrying only the key proof and the
+  password response. Both strings use the DM constructions
+  with the same challenge roles (AUTH.md §3): the key proof
+  answers the second challenge, the password response the
+  first. The community-name string is not part of a player
+  login. Answering with the 'P ' prefix instead is not
+  accepted.
+- BNVR verdicts are shared with the DM path (success byte
+  0x41; code 3 = bad password; code 12 = key-auth rejection,
+  AUTH.md §6). A server with no player password set accepts
+  the empty password.
+- On success the engine log records `Joined as Player`.
+
+## After the flood: the character list
+
+The settings flood is required on this path too. After it,
+the server sends:
+
+- P 01 03 ServerStatus (103 B payload observed; a DM login
+  sees a shorter 125 B form — the player form carries the
+  extra fields visible in the capture: a content hash and
+  the NWSync address),
+- P 11 02, the **vault character list**: u16 count, then per
+  entry a CExoString character name, four zero bytes, the
+  16-byte CResRef field (the .bic filename base, NUL-padded),
+  and a 25-byte tail (portrait field and flags). An account
+  with no vault character gets a 10-byte empty list.
+
+A fresh account therefore has nothing to enter the world
+with: **a player bot needs a pre-made .bic in the server
+vault under its public-id directory** (the recipe in
+CDKEY.md). Character creation over the wire is not
+implemented.
+
+Small status messages (3, 3) and (10, 3) also appear in this
+phase; (10, 3) answers a character-select message with a
+result byte and a code (0x90 after a well-formed select,
+0x91 after an all-zero body). An active module additionally
+broadcasts (44, 2) heartbeat ticks with an incrementing
+counter to connected sessions — ambient traffic, not
+progression.
+
+## Entering the world
+
+From the client binary:
+
+- Character select is `CNWCMessage::
+  SendPlayerToServer_RequestCharacterListUpdate`, wire
+  message **(11, 3)**: a WriteBYTE flag taken from the
+  selected list entry, then the character's CResRef as a
+  fixed 16-byte field (17-byte body, 24-byte payload). Its
+  only caller is the character panel's select handler.
+- The entry request is `CNWCMessage::
+  SendPlayerToServerLogin_LoginIFOCharacter`, wire message
+  **(2, 15)** with an empty body: enter with the character
+  the server has staged (the IFO) for the session. The Login
+  family is major 2 (a sibling, (2, 11), is
+  Login_CharacterResponse, a WriteBOOL).
+
+`PlayerSession` sends the select (flag 0) followed by the
+IFO request as soon as the list arrives, and treats the
+session as in-world when the character message (P 31 03)
+arrives or world data outside the pre-world message set
+streams in.
+
+**Status of this leg:** on the test server the select is
+acknowledged ((10, 3) with the success-side code), but the
+world-entry stream has not yet been observed in reply to the
+IFO request — the session reports phase `entry-requested`
+rather than claiming in-world. The remaining unknowns are
+the exact choreography the real client performs between the
+list, the select, and the entry request (the panel loads the
+creature locally between select and play), and the server's
+bundled-frame traffic in this phase, which the current frame
+walker only partially parses. The login, list, and select
+steps above are live-verified; the entry step is
+construction-verified against the binary only.
+
+## Chat
+
+Player talk is message (9, 1), the same
+SendPlayerToServerMessage product as DM chat (9, 14) with
+the talk minor (`build_player_chat`). As with DM chat,
+server-side delivery is not yet witness-verified: the test
+server logs no client chat.
+
+## Tools
+
+`player_connect` / `player_disconnect` / `player_status` /
+`player_say` mirror the DM tools over a separate session
+singleton. Differences from `dm_connect`: the password is
+optional (no file required when the server has no player
+password; `password_file` argument or `NWN_PLAYER_PASS_FILE`
+when it does), and an optional `character` argument names
+the vault resref to enter with (default: first in the list).
+The XPS driver (`tools/dm_remote.py`) passes the player
+tools through unchanged; its bridge-DB auto-pairing applies
+to `dm_connect` only.

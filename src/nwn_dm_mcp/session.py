@@ -20,10 +20,13 @@ import time
 from . import hydrogen
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
-from .protocol import (BNVR_CODES, PLAYER_CTX, build_bncs,
-                       build_bnvs, build_dm_chat, build_frame,
-                       bnvs_strings, parse_bncr, parse_bnvr,
-                       parse_frame)
+from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
+                       PLAYER_CTX, build_bncs, build_character_select,
+                       build_dm_chat, build_frame, build_login_ifo,
+                       build_player_bnvs, build_player_chat,
+                       bnvs_strings, bnvs_strings_player,
+                       parse_bncr, parse_bnvr,
+                       parse_character_list, parse_frame)
 
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
@@ -108,6 +111,11 @@ class DMSession:
     All post-login sends happen on the hold thread, so frame-id
     allocation stays single-threaded (chat goes through a queue).
     """
+
+    # Subclass hooks: the player session enters the world by a
+    # different route and may legitimately stay connected in
+    # the character-list lobby (PLAYER.md).
+    _require_in_world = True
 
     def __init__(self):
         self._state_lock = threading.Lock()
@@ -194,8 +202,11 @@ class DMSession:
             err = ("logged in but did not reach in-world state "
                    f"within {in_world_timeout:.0f}s (no P 31 03 "
                    "character message)")
-            self.disconnect()
-            raise SessionError(err)
+            if self._require_in_world:
+                self.disconnect()
+                raise SessionError(err)
+            with self._state_lock:
+                self.last_error = err
         return self.status()
 
     def _login(self, sess, account, public_id, cdkey, password):
@@ -263,7 +274,7 @@ class DMSession:
                     text = None
                 if text is not None:
                     last_send = self._send_data(
-                        0x4A, build_dm_chat(text))
+                        0x4A, self._build_chat(text))
                     self.chats_sent += 1
                 if now - last_send >= 1.5:
                     last_send = self._send_control()
@@ -309,6 +320,7 @@ class DMSession:
                         self._in_world_evt.set()
                     if (0x01, 0x03) in kinds:
                         self.server_status_at = time.time()
+                    self._handle_data_payload(payload)
                 if fr["type"] == 0x10:
                     last_send = self._send_control()
         finally:
@@ -316,6 +328,15 @@ class DMSession:
                 if self.state != "disconnecting":
                     self.state = "disconnected"
             sess.close()
+
+    # ---------------------------------------------------- subclass hooks
+
+    def _build_chat(self, text: str) -> bytes:
+        return build_dm_chat(text)
+
+    def _handle_data_payload(self, payload: bytes):
+        """Called on the hold thread for each DATA frame whose
+        payload starts with a 'P' message. Default: nothing."""
 
     # ------------------------------------------------------------ actions
 
@@ -366,4 +387,162 @@ class DMSession:
             round(now - self.in_world_at, 1)
             if self.in_world_at and self.state == "in-world"
             else None)
+        return st
+
+
+def _walk_messages(payload: bytes):
+    """Yield (offset, dir, major, minor, total_len) per message
+    in a frame payload (same framing rule as
+    iter_message_kinds, with offsets)."""
+    pos, n = 0, len(payload)
+    while pos + 7 <= n:
+        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
+        if mlen < 6 or pos + 1 + mlen > n:
+            break
+        yield pos, payload[pos], payload[pos + 1], payload[pos + 2], \
+            1 + mlen
+        pos += 1 + mlen
+
+
+# Message kinds a player session can see before entering the
+# world: server status, the character list, the small status
+# ticks (3, 3) and (10, 3), and the module heartbeat ticks
+# (44, 2) an active module broadcasts to connected sessions.
+_PRE_WORLD_KINDS = {(0x01, 0x03), (0x11, 0x02), (0x03, 0x03),
+                    (0x0A, 0x03), (0x2C, 0x02)}
+
+
+class PlayerSession(DMSession):
+    """One managed player session (PLAYER.md).
+
+    Login differs from the DM's: BNCS connection-record byte
+    0x10, a two-challenge BNCR answered by the two-string
+    player BNVS, and an empty password is legitimate (a server
+    with no player password). After the settings flood the
+    server sends the vault character list (P 11 02); the
+    session selects a character (p 11 03) and asks to enter
+    the world with it (p 02 0f, Login_LoginIFOCharacter).
+
+    A player session may legitimately remain in the
+    character-list lobby (no character in the vault, or the
+    entry step not answered), so connect() does not tear the
+    session down when in-world is not reached; status()
+    reports the phase honestly.
+    """
+
+    _require_in_world = False
+
+    def __init__(self):
+        super().__init__()
+        self.characters = []
+        self.selected_character = None
+        self._want_character = None
+        self._select_sent = False
+        self._ifo_sent = False
+
+    def connect(self, host: str, port: int, account: str,
+                public_id: str, password: str, cdkey: str,
+                flood_frames: list, in_world_timeout: float = 25.0,
+                character: str = None):
+        self._want_character = character
+        self.characters = []
+        self.selected_character = None
+        self._select_sent = False
+        self._ifo_sent = False
+        return super().connect(host, port, account, public_id,
+                               password, cdkey, flood_frames,
+                               in_world_timeout)
+
+    def _login(self, sess, account, public_id, cdkey, password):
+        client_random = int.from_bytes(os.urandom(4), "little")
+        sess.send_plaintext(build_bncs(
+            account, public_id, sess.local_port, client_random,
+            conn_byte=BNCS_CONN_BYTE_PLAYER))
+        reply = sess.recv_plaintext()
+        if len(reply) == 8:
+            raise SessionError(
+                "server refused the login at the BNCS stage "
+                f"(reply {reply.hex()}): a previous session for "
+                "this CD key may still be reaped, or the login "
+                "class was rejected")
+        if reply[:4] != b"BNCR":
+            raise SessionError(
+                f"unexpected login reply ({len(reply)} B)")
+        challenges = parse_bncr(reply)
+        if len(challenges) != 2:
+            raise SessionError(
+                f"expected 2 player BNCR challenges, got "
+                f"{len(challenges)}")
+        s1, s3 = bnvs_strings_player(cdkey, public_id, password,
+                                     challenges)
+        sess.send_plaintext(build_player_bnvs(s1, s3))
+        bnvr = sess.recv_plaintext()
+        if bnvr[:4] != b"BNVR":
+            raise SessionError("no BNVR verdict from server (a "
+                               "missing password is dropped "
+                               "silently this way)")
+        verdict, code = parse_bnvr(bnvr)
+        if verdict != "success":
+            meaning = BNVR_CODES.get(code, "unknown reason")
+            raise SessionError(
+                f"login rejected by server (BNVR code {code}: "
+                f"{meaning})")
+
+    def _build_chat(self, text: str) -> bytes:
+        return build_player_chat(text)
+
+    def _handle_data_payload(self, payload: bytes):
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
+                chars = parse_character_list(
+                    payload[off:off + total])
+                if chars:
+                    self.characters = chars
+                    self._maybe_select()
+            elif self._ifo_sent \
+                    and (maj, mino) not in _PRE_WORLD_KINDS \
+                    and not self._in_world_evt.is_set():
+                # World data the pre-world phase never produces:
+                # the area/object stream after entering.
+                self.in_world_at = time.time()
+                with self._state_lock:
+                    self.state = "in-world"
+                self._in_world_evt.set()
+
+    def _maybe_select(self):
+        if self._select_sent or not self.characters:
+            return
+        want = self._want_character
+        pick = None
+        for name, resref in self.characters:
+            if want and resref.lower() == want.lower():
+                pick = (name, resref)
+                break
+        if pick is None and want is None:
+            pick = self.characters[0]
+        if pick is None:
+            return
+        self.selected_character = pick[1]
+        self._send_data(0x4A, build_character_select(0, pick[1]))
+        self._select_sent = True
+        self._send_data(0x4A, build_login_ifo())
+        self._ifo_sent = True
+
+    def status(self) -> dict:
+        st = super().status()
+        st["characters"] = [
+            {"name": n, "resref": r} for n, r in self.characters]
+        st["selected_character"] = self.selected_character
+        if self.state == "in-world":
+            st["phase"] = "in-world"
+        elif self._ifo_sent:
+            st["phase"] = "entry-requested"
+        elif self.characters:
+            st["phase"] = "character-list"
+        elif self.state in ("connected", "connecting"):
+            st["phase"] = "lobby"
+        else:
+            st["phase"] = self.state
         return st
