@@ -137,16 +137,6 @@ executed or refused by a server-side consumer on its heartbeat):
         NWN_TEST_FLOOD_FILE=... \
         python3 tests/mcp_test_client.py e2e
 
-## Guardrails baked into the code
-
-- The client connects to whatever host and port the operator
-  configures - there is no port-based refusal. (Development and
-  experiments are done against a dedicated test server as a
-  matter of working practice; that discipline lives in how the
-  work is done, not in a code fence.)
-- No credentials, CD keys, or auth material are stored in this
-  tree. Passwords and keys are runtime inputs only.
-
 ## Build note
 
 The protocol needs LibHydrogen's **pre-overhaul** `hydro_kx_XX`
