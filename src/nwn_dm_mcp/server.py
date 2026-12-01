@@ -1,10 +1,21 @@
-"""MCP server (stdio) for the NWN:EE DM session core.
+"""MCP server for the NWN:EE DM session core.
 
-Transport: newline-delimited JSON-RPC 2.0 on stdin/stdout, the
-MCP stdio convention. The implementation is deliberately minimal
-and dependency-free (the official SDK's API churned under us; the
-protocol surface needed here - initialize, ping, tools/list,
-tools/call - is small and stable). stdout carries ONLY JSON-RPC
+Transports:
+  stdio  newline-delimited JSON-RPC 2.0 on stdin/stdout (the MCP
+         stdio convention).
+  http   POST-based JSON-RPC 2.0 over HTTP (--http), for hosting
+         the server next to the game server and reaching it over
+         a private network. Requires a bearer token from the
+         NWN_MCP_TOKEN environment variable on every request
+         (constant-time comparison); without a token configured
+         the HTTP transport refuses to start. Bind the address
+         with --bind / NWN_MCP_BIND (default 127.0.0.1) - bind a
+         private-network interface, never a public one.
+
+The implementation is deliberately minimal and dependency-free
+(the official SDK's API churned under us; the protocol surface
+needed here - initialize, ping, tools/list, tools/call - is
+small and stable). On stdio, stdout carries ONLY JSON-RPC
 messages; diagnostics go to stderr.
 
 Tools:
@@ -18,9 +29,12 @@ hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
 NWN_DM_PASS_FILE, NWN_CDKEY_INI, NWN_FLOOD_FILE, NWN_BRIDGE_DB,
 plus HYDROGEN_LIB for the pre-overhaul LibHydrogen build.
 """
+import argparse
+import hmac
 import json
 import os
 import sys
+import threading
 
 from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
@@ -418,6 +432,11 @@ TOOLS = [
 
 _TOOL_MAP = {t["name"]: t for t in TOOLS}
 
+# The session and bridge context are singletons; serialize all
+# request handling so concurrent HTTP requests cannot interleave
+# tool calls against them.
+_HANDLE_LOCK = threading.Lock()
+
 
 # ------------------------------------------------------------------ JSON-RPC
 
@@ -468,7 +487,108 @@ def _handle(msg):
     return error(-32601, f"method not found: {method}")
 
 
-def main():
+# ------------------------------------------------------------------ HTTP
+
+def run_http(bind: str, port: int) -> int:
+    """Serve the same JSON-RPC surface over HTTP POST.
+
+    Every request must carry the bearer token from NWN_MCP_TOKEN
+    (Authorization: Bearer <token>, compared in constant time).
+    No token configured, no service. GET /health is the only
+    unauthenticated route and reveals nothing but liveness.
+    """
+    from http.server import BaseHTTPRequestHandler, \
+        ThreadingHTTPServer
+
+    token = os.environ.get("NWN_MCP_TOKEN") or ""
+    if not token:
+        print("nwn-dm-mcp: NWN_MCP_TOKEN is not set; the HTTP "
+              "transport requires a bearer token", file=sys.stderr)
+        return 2
+    token_bytes = token.encode()
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # keep stderr clean
+            print(f"nwn-dm-mcp http: {fmt % args}",
+                  file=sys.stderr)
+
+        def _authorized(self):
+            auth = self.headers.get("Authorization") or ""
+            if not auth.startswith("Bearer "):
+                return False
+            return hmac.compare_digest(auth[7:].encode(),
+                                       token_bytes)
+
+        def _send_json(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send_json(200, {"status": "ok"})
+            else:
+                self._send_json(404, {"error": "not found"})
+
+        def do_POST(self):
+            if self.path not in ("/", "/mcp"):
+                self._send_json(404, {"error": "not found"})
+                return
+            if not self._authorized():
+                self._send_json(401, {"error": "unauthorized"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length")
+                             or 0)
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                msg = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self._send_json(400, {
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700,
+                              "message": "parse error"}})
+                return
+            with _HANDLE_LOCK:
+                try:
+                    resp = _handle(msg)
+                except Exception as e:  # last-resort guard
+                    resp = {"jsonrpc": "2.0", "id": msg.get("id"),
+                            "error": {"code": -32603,
+                                      "message":
+                                          f"internal error: {e}"}}
+            if resp is None:  # notification: accepted, no body
+                self.send_response(202)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._send_json(200, resp)
+
+    httpd = ThreadingHTTPServer((bind, port), Handler)
+    print(f"nwn-dm-mcp server ready (http, {bind}:{port})",
+          file=sys.stderr)
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        try:
+            CTX.session.disconnect()
+        except Exception:
+            pass
+    return 0
+
+
+# ------------------------------------------------------------------ stdio
+
+def run_stdio() -> int:
     print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
     out = sys.stdout
     for line in sys.stdin:
@@ -499,6 +619,28 @@ def main():
     except Exception:
         pass
     return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="nwn-dm-mcp",
+        description="NWN:EE DM MCP server (stdio by default)")
+    ap.add_argument("--http", action="store_true",
+                    help="serve over HTTP POST instead of stdio "
+                         "(requires NWN_MCP_TOKEN)")
+    ap.add_argument("--bind",
+                    default=os.environ.get("NWN_MCP_BIND",
+                                           "127.0.0.1"),
+                    help="HTTP bind address (default 127.0.0.1; "
+                         "bind a private-network interface only)")
+    ap.add_argument("--http-port", type=int,
+                    default=int(os.environ.get("NWN_MCP_PORT",
+                                               "8765")),
+                    help="HTTP port (default 8765)")
+    args = ap.parse_args(argv)
+    if args.http:
+        return run_http(args.bind, args.http_port)
+    return run_stdio()
 
 
 if __name__ == "__main__":

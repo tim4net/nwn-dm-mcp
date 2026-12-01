@@ -31,11 +31,23 @@ with the server log corroborating the join and both auth factors.
 
 ## MCP server
 
-The server speaks MCP over stdio (newline-delimited JSON-RPC
-2.0, hand-rolled - zero runtime dependencies beyond Python 3.10+
-and the LibHydrogen build below).
+The server speaks MCP as newline-delimited JSON-RPC 2.0,
+hand-rolled - zero runtime dependencies beyond Python 3.10+
+and the LibHydrogen build below. Two transports share one tool
+surface:
 
-### Run
+- **stdio** (default) - for a client on the same host.
+- **HTTP** (`--http`) - POST-based JSON-RPC for hosting the
+  server next to the game server and reaching it over a private
+  network (for example a tailnet). Every request must carry a
+  bearer token from the `NWN_MCP_TOKEN` environment variable
+  (`Authorization: Bearer <token>`, constant-time comparison);
+  with no token configured the HTTP transport refuses to start.
+  Bind only a private-network interface (`--bind` /
+  `NWN_MCP_BIND`, default 127.0.0.1; `NWN_MCP_PORT`, default
+  8765). `GET /health` is the only unauthenticated route.
+
+### Run (stdio)
 
     pip install .
     HYDROGEN_LIB=/path/to/libhydrogen-old.so nwn-dm-mcp
@@ -43,6 +55,16 @@ and the LibHydrogen build below).
 or, from a checkout without installing:
 
     PYTHONPATH=src HYDROGEN_LIB=... python3 -m nwn_dm_mcp
+
+### Run (HTTP, hosted)
+
+    NWN_MCP_TOKEN=<token> NWN_MCP_BIND=<private-interface-ip> \
+    HYDROGEN_LIB=... PYTHONPATH=src \
+    python3 -m nwn_dm_mcp --http --http-port 8765
+
+Clients POST JSON-RPC messages to `/` or `/mcp` with the
+`Authorization: Bearer <token>` header; notifications are
+accepted with an empty 202 response.
 
 ### Configuration (arguments to dm_connect, or environment)
 
@@ -57,6 +79,9 @@ or, from a checkout without installing:
 | Settings-flood file | `NWN_FLOOD_FILE` | **required** - see below |
 | Bridge DB | `NWN_BRIDGE_DB` | SQLite world DB for bridge tools |
 | LibHydrogen | `HYDROGEN_LIB` | pre-overhaul build (see Build note) |
+| HTTP bearer token | `NWN_MCP_TOKEN` | **required for `--http`**; never logged |
+| HTTP bind address | `NWN_MCP_BIND` | default 127.0.0.1; private interface only |
+| HTTP port | `NWN_MCP_PORT` | default 8765 |
 
 The **settings flood** is a one-time capture of the real client's
 post-login settings-sync frames (hex, one frame per line). It is
@@ -100,6 +125,7 @@ executed or refused by a server-side consumer on its heartbeat):
 ### Tests
 
     python3 tests/test_bridge.py                    # row shape
+    python3 tests/test_http.py                      # HTTP auth + surface
     PYTHONPATH=src python3 tests/mcp_test_client.py smoke
     PYTHONPATH=src NWN_BRIDGE_DB=/tmp/x.sqlite3 \
         python3 tests/mcp_test_client.py bridge

@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""HTTP transport tests for the MCP server.
+
+Covers:
+  - the HTTP transport refuses to start without NWN_MCP_TOKEN
+  - /health answers without auth; everything else needs the
+    bearer token (401 without it, 401 with a wrong one)
+  - initialize / tools/list / dm_status over HTTP POST
+  - dm_connect treats port 5121 like any other port: against a
+    dead target it fails with a network error, never a refusal
+
+Run: python3 tests/test_http.py
+(HYDROGEN_LIB must point at a pre-overhaul build for the
+dm_connect leg; without it that leg is skipped.)
+"""
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TOKEN = "test-token-not-a-real-secret"
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def post(port, obj, token=None):
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}/mcp",
+        data=json.dumps(obj).encode(), method="POST",
+        headers={"Content-Type": "application/json"})
+    if token is not None:
+        req.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.status, json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        return e.code, {}
+
+
+def wait_health(port, proc, timeout=15):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"server exited early: {proc.returncode}")
+        try:
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{port}/health",
+                    timeout=2) as r:
+                if r.status == 200:
+                    return
+        except Exception:
+            time.sleep(0.2)
+    raise RuntimeError("server did not come up")
+
+
+def spawn(port, env_extra):
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.path.join(ROOT, "src")
+    env.update(env_extra)
+    return subprocess.Popen(
+        [sys.executable, "-m", "nwn_dm_mcp", "--http",
+         "--bind", "127.0.0.1", "--http-port", str(port)],
+        env=env, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL)
+
+
+def main():
+    # 1. No token configured: the transport refuses to start.
+    port = free_port()
+    proc = spawn(port, {"NWN_MCP_TOKEN": ""})
+    rc = proc.wait(timeout=15)
+    assert rc == 2, f"expected exit 2 without token, got {rc}"
+    print("no-token startup refusal: PASS")
+
+    # 2. With a token: auth gate + JSON-RPC surface.
+    port = free_port()
+    proc = spawn(port, {"NWN_MCP_TOKEN": TOKEN})
+    try:
+        wait_health(port, proc)
+        code, _ = post(port, {"jsonrpc": "2.0", "id": 1,
+                              "method": "ping"})
+        assert code == 401, code
+        code, _ = post(port, {"jsonrpc": "2.0", "id": 1,
+                              "method": "ping"}, token="wrong")
+        assert code == 401, code
+        print("bearer auth gate: PASS")
+
+        code, resp = post(port, {
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26",
+                       "capabilities": {},
+                       "clientInfo": {"name": "test",
+                                      "version": "0"}}}, TOKEN)
+        assert code == 200 and \
+            resp["result"]["serverInfo"]["name"] == "nwn-dm-mcp", resp
+        code, resp = post(port, {"jsonrpc": "2.0", "id": 2,
+                                 "method": "tools/list"}, TOKEN)
+        names = {t["name"] for t in resp["result"]["tools"]}
+        assert len(names) == 9, names
+        code, resp = post(port, {
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": {"name": "dm_status", "arguments": {}}}, TOKEN)
+        text = resp["result"]["content"][0]["text"]
+        assert "disconnected" in text, text
+        print("http initialize/tools/status: PASS")
+
+        # 3. Port 5121 is a normal port: a connect attempt to a
+        # dead target fails on the network, not on a refusal.
+        if os.environ.get("HYDROGEN_LIB"):
+            with tempfile.TemporaryDirectory() as td:
+                pw = os.path.join(td, "pw")
+                with open(pw, "w") as f:
+                    f.write("dummy-password\n")
+                ini = os.path.join(td, "cdkey.ini")
+                with open(ini, "w") as f:
+                    f.write("[CDKEY]\nKey1=DUMMY-KEY-TOKEN-0000\n")
+                flood = os.path.join(td, "flood.txt")
+                with open(flood, "w") as f:
+                    f.write("4d00000000ffff0a00010003700100\n")
+                code, resp = post(port, {
+                    "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": "dm_connect", "arguments": {
+                        "host": "127.0.0.1", "port": 5121,
+                        "account": "dm", "public_id": "DUMMYID0",
+                        "password_file": pw, "cdkey_ini": ini,
+                        "flood_file": flood}}}, TOKEN)
+                result = resp["result"]
+                text = result["content"][0]["text"]
+                assert result.get("isError"), text
+                assert "refus" not in text.lower(), text
+                print("port 5121 normal connect path: PASS "
+                      f"(network failure as expected: {text[:60]}...)")
+        else:
+            print("port 5121 connect leg: SKIPPED (no HYDROGEN_LIB)")
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+    print("test_http: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
