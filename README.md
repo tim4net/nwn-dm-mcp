@@ -126,6 +126,7 @@ executed or refused by a server-side consumer on its heartbeat):
 
     python3 tests/test_bridge.py                    # row shape
     python3 tests/test_http.py                      # HTTP auth + surface
+    python3 tests/test_session_messages.py          # frame message walk
     PYTHONPATH=src python3 tests/mcp_test_client.py smoke
     PYTHONPATH=src NWN_BRIDGE_DB=/tmp/x.sqlite3 \
         python3 tests/mcp_test_client.py bridge

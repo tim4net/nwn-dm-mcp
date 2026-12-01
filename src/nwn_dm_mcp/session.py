@@ -29,6 +29,23 @@ class SessionError(Exception):
     """A session operation failed; message is safe to show."""
 
 
+def iter_message_kinds(payload: bytes):
+    """Yield (dir, major, minor) for each message in a frame
+    payload. Messages are [dir][major][minor][u32 LE length] +
+    body, the length counting everything after the dir byte, so
+    a message spans 1 + length bytes. Walking matters: a server
+    frame can bundle several messages, and the character message
+    is not always the first one - checking only the first message
+    misses in-world transitions."""
+    pos, n = 0, len(payload)
+    while pos + 7 <= n:
+        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
+        if mlen < 6 or pos + 1 + mlen > n:
+            break
+        yield payload[pos], payload[pos + 1], payload[pos + 2]
+        pos += 1 + mlen
+
+
 class NWNSession:
     """Raw encrypted transport to one server (one kx session)."""
 
@@ -272,13 +289,25 @@ class DMSession:
                 payload = fr["payload"]
                 if fr["type"] in (0x0A, 0x4A) \
                         and payload[:1] == b"P":
-                    if payload[1:3] == b"\x31\x03" \
+                    kinds = {(maj, mino) for d, maj, mino
+                             in iter_message_kinds(payload)
+                             if d == 0x50}
+                    if not kinds:
+                        # The walk desynced (a schema-less
+                        # message in the bundle): fall back to
+                        # scanning for the two signatures we
+                        # act on.
+                        if b"P\x31\x03" in payload:
+                            kinds.add((0x31, 0x03))
+                        if b"P\x01\x03" in payload:
+                            kinds.add((0x01, 0x03))
+                    if (0x31, 0x03) in kinds \
                             and not self._in_world_evt.is_set():
                         self.in_world_at = time.time()
                         with self._state_lock:
                             self.state = "in-world"
                         self._in_world_evt.set()
-                    elif payload[1:3] == b"\x01\x03":
+                    if (0x01, 0x03) in kinds:
                         self.server_status_at = time.time()
                 if fr["type"] == 0x10:
                     last_send = self._send_control()
