@@ -108,7 +108,12 @@ def main():
         code, resp = post(port, {"jsonrpc": "2.0", "id": 2,
                                  "method": "tools/list"}, TOKEN)
         names = {t["name"] for t in resp["result"]["tools"]}
-        assert len(names) == 9, names
+        assert names == {
+            "dm_connect", "dm_disconnect", "dm_status", "dm_who",
+            "dm_say", "dm_jump", "dm_spawn", "dm_freeze", "dm_inspect",
+            "player_connect", "player_disconnect", "player_status",
+            "player_say",
+        }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "dm_status", "arguments": {}}}, TOKEN)
