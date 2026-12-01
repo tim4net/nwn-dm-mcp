@@ -97,6 +97,17 @@ walker only partially parses. The login, list, and select
 steps above are live-verified; the entry step is
 construction-verified against the binary only.
 
+Live test record (spike, generated bot keys, key auth
+relaxed per the spike-only configuration): a single-bot
+`player_connect` was accepted, the engine log recorded
+`Joined as Player`, the vault list arrived, the select was
+sent, the session held with live frame traffic, and it
+disconnected cleanly; `player_say` correctly refused while
+not in-world. Two generated-key bots were then held
+connected simultaneously (both `Joined as Player` in the
+engine log alongside a DM session), each receiving its list
+and sending its select.
+
 ## Chat
 
 Player talk is message (9, 1), the same
