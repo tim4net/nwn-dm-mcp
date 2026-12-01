@@ -348,7 +348,7 @@ Classified but not in the top 10:
 Documentation only. This section records the public-documentation
 picture of the CD-key login packets and the spike's EE observations
 against it; it does not revise AUTH.md §6 or `BNVR_CODES` in
-`prototype/protocol.py`.
+`src/nwn_dm_mcp/protocol.py`.
 
 Sequence (NWN1-era documentation, Luigi EDB 671): BNES/BNER
 discovery, then BNCS, then BNVR, then one further server packet
@@ -374,6 +374,14 @@ Packet shapes as documented:
 - **BNVS**: `"BNVS"` + `\x50\x03` + five size-prefixed strings
   (40, 40, 40, 32, 32). Semantics unlabelled in the source;
   inference (labelled): three full CD keys + two credential fields.
+
+Caution: the shapes above are EDB's NWN1-era documentation, **not**
+the verified EE wire shapes. The EE client's BNVS sends
+`0x50 0x01 0x28` + three space-separated strings, and `build_bncs`
+in `src/nwn_dm_mcp/protocol.py` carries the EE BNCS layout. Do not
+copy the EDB shapes into client code; they are recorded here as the
+public-documentation baseline the EE observations were checked
+against.
 
 ### BNVR response codes
 
