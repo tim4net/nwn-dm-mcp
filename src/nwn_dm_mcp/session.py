@@ -5,8 +5,12 @@ The login + hold behaviour mirrors the gate-verified prototype
 flow (prototype/dm_client.py run_gate):
 
   handshake (BNK1..BNK4, NULL PSK) -> fresh BNCS -> BNCR -> BNVS
-  -> BNVR -> settings-flood replay -> in-world on P 31 03, held by
-  control-frame ping-pong (~1.5 s) plus DATA acks.
+  -> BNVR -> settings-flood replay -> vault character list
+  (P 11 02) -> character select (p 11 03) + entry request
+  (p 02 0f) -> in-world on P 31 03, held by control-frame
+  ping-pong (~1.5 s) plus DATA acks. See INWORLD.md for what
+  is proven about the entry leg and what still blocks it
+  server-side.
 
 The client connects to whatever host and port the operator
 configures; there is no port-based refusal.
@@ -138,6 +142,18 @@ class DMSession:
         self.frames_in = 0
         self.frames_out = 0
         self.chats_sent = 0
+        # character-list / entry state (INWORLD.md): after the
+        # flood the server sends the DM vault character list
+        # (P 11 02); when it names a character the session
+        # selects it (p 11 03) and asks to enter the world
+        # with the staged character (p 02 0f,
+        # Login_LoginIFOCharacter, empty body).
+        self.characters = []
+        self.selected_character = None
+        self._want_character = None
+        self._select_sent = False
+        self._ifo_sent = False
+        self._ifo_confirmed = False
         # hold-thread-owned frame bookkeeping
         self._next_id = 0
         self._last_ack = 0xFFFF
@@ -147,7 +163,8 @@ class DMSession:
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
-                flood_frames: list, in_world_timeout: float = 25.0):
+                flood_frames: list, in_world_timeout: float = 25.0,
+                character: str = None):
         with self._state_lock:
             if self.state not in ("disconnected",):
                 raise SessionError(
@@ -155,6 +172,12 @@ class DMSession:
             self.state = "connecting"
             self.last_error = None
         self.host, self.port, self.account = host, port, account
+        self._want_character = character
+        self.characters = []
+        self.selected_character = None
+        self._select_sent = False
+        self._ifo_sent = False
+        self._ifo_confirmed = False
         try:
             # A cleartext poll first: names the server for status,
             # and fails fast if the target does not answer at all.
@@ -336,7 +359,53 @@ class DMSession:
 
     def _handle_data_payload(self, payload: bytes):
         """Called on the hold thread for each DATA frame whose
-        payload starts with a 'P' message. Default: nothing."""
+        payload starts with a 'P' message. The DM session
+        watches for the vault character list (P 11 02) and
+        answers it with the select + entry request
+        (_maybe_select), and records the server's entry
+        confirmation (P 02 10) when it arrives (INWORLD.md)."""
+        # The entry confirmation is a bare 3-byte message
+        # (no length field), which the message walker cannot
+        # frame; match its signature directly.
+        if self._ifo_sent and b"P\x02\x10" in payload:
+            self._ifo_confirmed = True
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
+                chars = parse_character_list(
+                    payload[off:off + total])
+                if chars:
+                    self.characters = chars
+                    self._maybe_select()
+
+    def _maybe_select(self):
+        """Select a listed vault character and send the
+        entry request. Mirrors the player session's step
+        (PLAYER.md): (11, 03) select with flag 0, then the
+        empty-body (02, 0f) Login_LoginIFOCharacter
+        (DM_LOGIN_IFO, the bare wire form - see its note).
+        With no configured preference the first listed
+        character is used - a DM vault normally holds the
+        DM's own character. Does nothing while the list is
+        empty."""
+        if self._select_sent or not self.characters:
+            return
+        want = self._want_character
+        pick = None
+        for name, resref in self.characters:
+            if want and resref.lower() == want.lower():
+                pick = (name, resref)
+                break
+        if pick is None and want is None:
+            pick = self.characters[0]
+        if pick is None:
+            return
+        self.selected_character = pick[1]
+        self._send_data(0x4A, build_character_select(0, pick[1]))
+        self._select_sent = True
+        self._send_data(0x4A, DM_LOGIN_IFO)
+        self._ifo_sent = True
 
     # ------------------------------------------------------------ actions
 
@@ -387,6 +456,20 @@ class DMSession:
             round(now - self.in_world_at, 1)
             if self.in_world_at and self.state == "in-world"
             else None)
+        st["characters"] = [
+            {"name": n, "resref": r} for n, r in self.characters]
+        st["selected_character"] = self.selected_character
+        st["ifo_confirmed"] = self._ifo_confirmed
+        if self.state == "in-world":
+            st["phase"] = "in-world"
+        elif self._ifo_sent:
+            st["phase"] = "entry-requested"
+        elif self.characters:
+            st["phase"] = "character-list"
+        elif self.state in ("connected", "connecting"):
+            st["phase"] = "lobby"
+        else:
+            st["phase"] = self.state
         return st
 
 
@@ -451,7 +534,7 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
-                               in_world_timeout)
+                               in_world_timeout, character=character)
 
     def _login(self, sess, account, public_id, cdkey, password):
         client_random = int.from_bytes(os.urandom(4), "little")
@@ -546,3 +629,13 @@ class PlayerSession(DMSession):
         else:
             st["phase"] = self.state
         return st
+
+
+# The DM entry request on the wire. NOTE: this is the bare
+# 3-byte form, not build_login_ifo()'s length-fielded form -
+# traced live (INWORLD.md), the server answers the bare form
+# with the P 02 10 entry confirmation and silently drops
+# the length-fielded one in the (02, 0f) handler's read-
+# underflow check. The player session keeps its own form
+# (PLAYER.md); the two were verified separately.
+DM_LOGIN_IFO = b"p\x02\x0f"

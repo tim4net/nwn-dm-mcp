@@ -137,9 +137,12 @@ def tool_connect(args):
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
     try:
-        st = CTX.session.connect(host, port, account, public_id,
-                                 password, cdkey, flood_frames,
-                                 in_world_timeout=in_world_timeout)
+        st = CTX.session.connect(
+            host, port, account, public_id,
+            password, cdkey, flood_frames,
+            in_world_timeout=in_world_timeout,
+            character=args.get("character")
+            or _env("NWN_DM_CHARACTER"))
     except SessionError as e:
         raise ToolError(str(e))
     lines = [
@@ -147,6 +150,16 @@ def tool_connect(args):
         f"Server: {st['server_name'] or '(unnamed)'} "
         f"(module: {st['module'] or '?'}) at {host}:{port}.",
     ]
+    if st.get("characters"):
+        chars = ", ".join(
+            f"{c['name']} [{c['resref']}]"
+            for c in st["characters"])
+        lines.append(f"DM vault characters: {chars}")
+    if st.get("selected_character"):
+        lines.append(f"Selected character: "
+                     f"{st['selected_character']} "
+                     f"(entry requested"
+                     f"{', confirmed by server' if st.get('ifo_confirmed') else ''})")
     if CTX.bridge_db:
         lines.append(f"Bridge DB: {CTX.bridge_db}")
     else:
@@ -167,7 +180,8 @@ def tool_disconnect(args):
 
 def tool_status(args):
     st = CTX.session.status()
-    lines = [f"Session state: {st['state']}"]
+    lines = [f"Session state: {st['state']} "
+             f"(phase: {st.get('phase', st['state'])})"]
     if st["host"]:
         lines.append(f"Target: {st['account']} @ "
                      f"{st['host']}:{st['port']}")
@@ -178,6 +192,14 @@ def tool_status(args):
         lines.append(f"Connected for: {st['connected_for_s']} s")
     if st["in_world_for_s"] is not None:
         lines.append(f"In-world for: {st['in_world_for_s']} s")
+    if st.get("characters"):
+        chars = ", ".join(
+            f"{c['name']} [{c['resref']}]"
+            for c in st["characters"])
+        lines.append(f"DM vault characters: {chars}")
+    if st.get("selected_character"):
+        lines.append(f"Selected character: "
+                     f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}")
@@ -467,10 +489,14 @@ TOOLS = [
         "name": "dm_connect",
         "description": "Connect the DM session to a NWN:EE server "
                        "and log in (fresh BNCS/BNVS), replay the "
-                       "settings flood, and hold the in-world "
-                       "session open. Credentials come from "
-                       "arguments or environment, never from the "
-                       "repo.",
+                       "settings flood, select the DM vault "
+                       "character from the server's list (the "
+                       "'character' argument or NWN_DM_CHARACTER "
+                       "names the resref; default is the first "
+                       "listed), send the entry request, and hold "
+                       "the in-world session open. Credentials "
+                       "come from arguments or environment, never "
+                       "from the repo.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -478,6 +504,7 @@ TOOLS = [
                 "account": _STR, "public_id": _STR,
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "bridge_db": _STR,
+                "character": _STR,
                 "in_world_timeout": {"type": "number"},
             },
         },
