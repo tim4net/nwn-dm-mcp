@@ -24,3 +24,5 @@ prototype/flood_frames.txt
 *.key
 *cdkey*
 *password*
+# ...but the key GENERATOR is source code with no key material
+!tools/cdkey_gen.py
