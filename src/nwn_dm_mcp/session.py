@@ -25,7 +25,8 @@ from . import hydrogen
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
-                       PLAYER_CTX, build_bncs, build_character_select,
+                       PLAYER_CTX, build_bncs, build_bnvs,
+                       build_character_select,
                        build_dm_chat, build_frame, build_login_ifo,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
