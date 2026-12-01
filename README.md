@@ -25,6 +25,12 @@ with the server log corroborating the join and both auth factors.
   wrapper).
 - `tests/` - a bridge row-shape test and a JSON-RPC test client
   that drives the server over stdio.
+- `deploy/` - launcher scripts for operator deployments
+  (`run-stdio.sh` loads a systemd-style env file without
+  shell-splitting values and execs the server over stdio).
+- `tools/dm_remote.py` - a driver that runs the server on a
+  remote host over SSH stdio and exposes it to short-lived
+  CLI calls (below).
 - `prototype/` - the spike code the package was distilled from.
 - `captures/` - pcap of a real DM login against a test server
   (kept out of the public tree; may contain account identifiers).
@@ -56,6 +62,29 @@ or, from a checkout without installing:
 
     PYTHONPATH=src HYDROGEN_LIB=... python3 -m nwn_dm_mcp
 
+### Remote stdio (driver)
+
+`tools/dm_remote.py` runs the server on the game-server host
+itself (loopback UDP to the game server, direct access to the
+world database) and drives it over SSH stdio. A small daemon
+holds the SSH session open so a DM session can span many
+short CLI calls:
+
+    python3 tools/dm_remote.py call dm_status
+    python3 tools/dm_remote.py call dm_connect --args '{"port": 5122}'
+    python3 tools/dm_remote.py call dm_disconnect
+    python3 tools/dm_remote.py stop
+
+All deployment values come from a JSON config (see the
+script's docstring): the SSH command, the remote launcher,
+and a `bridge_db_by_port` map so `dm_connect` automatically
+pairs each game-server port with its own world database for
+the bridge tools. Two operational notes: enable SSH
+keepalives (`ServerAliveInterval`) because a long tool call
+is silent on the channel and idle transports reap it, and
+expect a refused login while the server reaps a previous
+session for this CD key after an unclean disconnect.
+
 ### Run (HTTP, hosted)
 
     NWN_MCP_TOKEN=<token> NWN_MCP_BIND=<private-interface-ip> \
@@ -78,6 +107,7 @@ accepted with an empty 202 response.
 | CD key file | `NWN_CDKEY_INI` | default `~/.local/share/Neverwinter Nights/cdkey.ini` |
 | Settings-flood file | `NWN_FLOOD_FILE` | **required** - see below |
 | Bridge DB | `NWN_BRIDGE_DB` | SQLite world DB for bridge tools |
+| In-world wait | `NWN_IN_WORLD_TIMEOUT` | seconds to wait for the character message after login (default 25; large modules on a loaded host can need longer) |
 | LibHydrogen | `HYDROGEN_LIB` | pre-overhaul build (see Build note) |
 | HTTP bearer token | `NWN_MCP_TOKEN` | **required for `--http`**; never logged |
 | HTTP bind address | `NWN_MCP_BIND` | default 127.0.0.1; private interface only |

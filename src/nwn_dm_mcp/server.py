@@ -120,6 +120,13 @@ def tool_connect(args):
     if bridge_db:
         CTX.bridge_db = bridge_db
     try:
+        in_world_timeout = float(
+            args.get("in_world_timeout")
+            or _env("NWN_IN_WORLD_TIMEOUT") or 25.0)
+    except (TypeError, ValueError):
+        raise ToolError("in_world_timeout must be a number of "
+                        "seconds")
+    try:
         hydrogen.load()
     except Exception as e:
         raise ToolError(f"libhydrogen unavailable ({e}); set "
@@ -127,7 +134,8 @@ def tool_connect(args):
                         "(see hydrogen.py)")
     try:
         st = CTX.session.connect(host, port, account, public_id,
-                                 password, cdkey, flood_frames)
+                                 password, cdkey, flood_frames,
+                                 in_world_timeout=in_world_timeout)
     except SessionError as e:
         raise ToolError(str(e))
     lines = [
@@ -315,6 +323,7 @@ TOOLS = [
                 "account": _STR, "public_id": _STR,
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "bridge_db": _STR,
+                "in_world_timeout": {"type": "number"},
             },
         },
         "handler": tool_connect,

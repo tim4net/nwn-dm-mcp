@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""Drive a remote nwn-dm-mcp server over SSH stdio.
+
+The MCP server runs on the game-server host (started per
+session by this driver through an SSH wrapper); this script
+holds that SSH stdio session open in a small daemon and lets
+short-lived CLI invocations send JSON-RPC requests to it, so a
+DM session (dm_connect ... dm_disconnect) can span many calls.
+
+Nothing site-specific lives in this file. All deployment
+values come from a JSON config (first hit wins):
+
+    --config PATH
+    $NWN_DM_DRIVER_CONFIG
+    ~/.config/nwn-dm-driver/driver.json
+
+Config shape:
+
+    {
+      "ssh_command": ["/path/to/ssh-wrapper", "user@host"],
+      "remote_launcher": "~/nwn-dm-mcp/run-stdio.sh",
+      "state_dir": "~/.cache/nwn-dm-driver",
+      "default_port": 5122,
+      "bridge_db_by_port": {"5122": "/abs/spike.sqlite3",
+                            "5121": "/abs/live.sqlite3"}
+    }
+
+`ssh_command` is the base command that opens a shell session
+on the host; `remote_launcher` is appended as the remote
+command. `bridge_db_by_port` maps a game-server port to the
+world database the bridge tools should use with it: when
+dm_connect is called without an explicit bridge_db, the
+driver injects the entry matching the target port, so bridge
+rows always land in the database of the server actually
+connected to.
+
+Usage:
+
+    dm_remote.py call dm_status
+    dm_remote.py call dm_connect --args '{"port": 5122}'
+    dm_remote.py call dm_disconnect
+    dm_remote.py rpc '{"jsonrpc":"2.0","id":9,"method":"ping"}'
+    dm_remote.py status        # daemon + session state
+    dm_remote.py stop          # end session, stop the daemon
+
+Exit status is non-zero when the tool result is an error or
+the transport fails.
+"""
+import argparse
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+DEFAULT_CONFIG = "~/.config/nwn-dm-driver/driver.json"
+REQUEST_TIMEOUT = 180.0
+
+
+class DriverError(Exception):
+    pass
+
+
+def load_config(path):
+    path = os.path.expanduser(path)
+    try:
+        with open(path) as f:
+            cfg = json.load(f)
+    except OSError as e:
+        raise DriverError(f"cannot read driver config {path}: {e}")
+    except ValueError as e:
+        raise DriverError(f"driver config {path} is not JSON: {e}")
+    if not cfg.get("ssh_command") or not cfg.get("remote_launcher"):
+        raise DriverError(
+            f"driver config {path} must set ssh_command and "
+            "remote_launcher")
+    cfg["_path"] = path
+    cfg.setdefault("state_dir", "~/.cache/nwn-dm-driver")
+    cfg["state_dir"] = os.path.expanduser(cfg["state_dir"])
+    return cfg
+
+
+def sock_path(cfg):
+    return os.path.join(cfg["state_dir"], "driver.sock")
+
+
+# ---------------------------------------------------------------- daemon
+
+class Daemon:
+    """Owns the SSH subprocess and the MCP stdio session."""
+
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.proc = None
+        self.responses = {}          # id -> (event, message)
+        self.lock = threading.Lock()  # responses dict
+        self.wlock = threading.Lock()  # serialize stdin writes
+        self.next_id = 1000
+        self.dead = None             # reason string once server dies
+        self.serving = False
+
+    # -- server process -------------------------------------------------
+
+    def start_server(self):
+        cmd = list(self.cfg["ssh_command"]) + [self.cfg["remote_launcher"]]
+        log = open(os.path.join(self.cfg["state_dir"], "server.log"),
+                   "ab", buffering=0)
+        self.proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=log)
+        threading.Thread(target=self._reader, daemon=True).start()
+        resp = self.request({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "dm-remote-driver",
+                               "version": "1"},
+            }})
+        if not resp or "result" not in resp:
+            raise DriverError(f"initialize failed: {resp}")
+        self.request({"jsonrpc": "2.0",
+                      "method": "notifications/initialized"},
+                     wait=False)
+
+    def _reader(self):
+        try:
+            for raw in self.proc.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                mid = msg.get("id")
+                with self.lock:
+                    slot = self.responses.get(mid)
+                if slot is not None:
+                    slot[1].append(msg)
+                    slot[0].set()
+        except Exception:
+            pass
+        self.dead = "server process ended"
+        with self.lock:
+            slots = list(self.responses.values())
+        for event, _buf in slots:
+            event.set()
+        if self.serving:
+            # The session is gone; exit so the next CLI call
+            # starts a fresh daemon instead of finding a husk.
+            time.sleep(1)
+            os._exit(0)
+
+    def request(self, msg, wait=True):
+        if self.dead:
+            raise DriverError(self.dead)
+        data = (json.dumps(msg) + "\n").encode()
+        if not wait:
+            with self.wlock:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+            return None
+        mid = msg.get("id")
+        event = threading.Event()
+        buf = []
+        with self.lock:
+            self.responses[mid] = (event, buf)
+        try:
+            with self.wlock:
+                self.proc.stdin.write(data)
+                self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            raise DriverError("server stdin closed")
+        if not event.wait(REQUEST_TIMEOUT):
+            raise DriverError(
+                f"no response to {msg.get('method')} within "
+                f"{REQUEST_TIMEOUT:.0f} s")
+        with self.lock:
+            self.responses.pop(mid, None)
+        if not buf:
+            raise DriverError(self.dead or "server closed the session")
+        return buf[0]
+
+    def call_tool(self, name, args):
+        args = dict(args or {})
+        if name == "dm_connect" and "bridge_db" not in args:
+            port = str(args.get("port")
+                       or self.cfg.get("default_port", 5122))
+            db = (self.cfg.get("bridge_db_by_port") or {}).get(port)
+            if db:
+                args["bridge_db"] = db
+                print(f"dm_remote: bridge_db for port {port}: {db}",
+                      file=sys.stderr)
+        with self.lock:
+            self.next_id += 1
+            mid = self.next_id
+        return self.request({
+            "jsonrpc": "2.0", "id": mid, "method": "tools/call",
+            "params": {"name": name, "arguments": args}})
+
+    def stop_server(self):
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.stdin.close()   # server drops the session
+                try:
+                    self.proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.proc.terminate()
+        except Exception:
+            pass
+
+    # -- unix socket front end ------------------------------------------
+
+    def serve(self):
+        self.serving = True
+        os.makedirs(self.cfg["state_dir"], exist_ok=True)
+        path = sock_path(self.cfg)
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(path)
+        srv.listen(8)
+        with open(os.path.join(self.cfg["state_dir"], "ready"),
+                  "w") as f:
+            f.write(str(os.getpid()))
+        try:
+            while True:
+                conn, _ = srv.accept()
+                threading.Thread(target=self._client,
+                                 args=(conn,), daemon=True).start()
+        finally:
+            self.stop_server()
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+    def _client(self, conn):
+        try:
+            data = b""
+            while not data.endswith(b"\n"):
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+            req = json.loads(data.decode())
+            op = req.get("op")
+            if op == "call":
+                resp = self.call_tool(req["name"], req.get("args"))
+            elif op == "rpc":
+                msg = req["message"]
+                resp = self.request(msg, wait=("id" in msg))
+                if resp is None:
+                    resp = {}
+            elif op == "ping":
+                resp = {"driver": "ok", "server_dead": self.dead}
+            elif op == "stop":
+                conn.sendall(b'{"driver": "stopping"}\n')
+                conn.close()
+                self.stop_server()   # stdin close drops the session
+                os._exit(0)
+            else:
+                resp = {"driver_error": f"unknown op: {op}"}
+            conn.sendall((json.dumps(resp) + "\n").encode())
+        except (DriverError, KeyError, ValueError) as e:
+            try:
+                conn.sendall((json.dumps(
+                    {"driver_error": str(e)}) + "\n").encode())
+            except OSError:
+                pass
+        except Exception as e:  # never wedge the daemon on one client
+            try:
+                conn.sendall((json.dumps(
+                    {"driver_error":
+                     f"{type(e).__name__}: {e}"}) + "\n").encode())
+            except OSError:
+                pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+
+def run_daemon(cfg):
+    d = Daemon(cfg)
+    try:
+        d.start_server()
+    except Exception as e:
+        os.makedirs(cfg["state_dir"], exist_ok=True)
+        with open(os.path.join(cfg["state_dir"], "start-error"),
+                  "w") as f:
+            f.write(f"{type(e).__name__}: {e}\n")
+        raise
+    d.serve()
+
+
+# ---------------------------------------------------------------- client
+
+def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.settimeout(timeout)
+    s.connect(sock_path(cfg))
+    s.sendall((json.dumps(op_obj) + "\n").encode())
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = s.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    s.close()
+    if not data:
+        raise DriverError("daemon sent no reply")
+    return json.loads(data.decode())
+
+
+def daemon_alive(cfg):
+    try:
+        resp = send_op(cfg, {"op": "ping"}, timeout=5)
+        return resp.get("driver") == "ok" and not resp.get("server_dead")
+    except Exception:
+        return False
+
+
+def ensure_daemon(cfg):
+    if daemon_alive(cfg):
+        return
+    os.makedirs(cfg["state_dir"], exist_ok=True)
+    for name in ("ready", "start-error"):
+        try:
+            os.unlink(os.path.join(cfg["state_dir"], name))
+        except FileNotFoundError:
+            pass
+    log = open(os.path.join(cfg["state_dir"], "daemon.log"),
+               "ab", buffering=0)
+    subprocess.Popen(
+        [sys.executable, os.path.abspath(__file__),
+         "--config", cfg["_path"], "_daemon"],
+        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+        start_new_session=True)
+    deadline = time.time() + 60
+    while time.time() < deadline:
+        err = os.path.join(cfg["state_dir"], "start-error")
+        if os.path.exists(err):
+            with open(err) as f:
+                raise DriverError(f"daemon failed to start: "
+                                  f"{f.read().strip()}")
+        if daemon_alive(cfg):
+            return
+        time.sleep(0.25)
+    raise DriverError("daemon did not become ready within 60 s "
+                      "(see daemon.log in the state dir)")
+
+
+def tool_text(resp):
+    result = resp.get("result") or {}
+    parts = [c.get("text", "") for c in result.get("content", [])
+             if c.get("type") == "text"]
+    return "\n".join(parts), bool(result.get("isError"))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="dm_remote",
+        description="Drive a remote nwn-dm-mcp server over SSH "
+                    "stdio (see module docstring)")
+    ap.add_argument("--config",
+                    default=os.environ.get(
+                        "NWN_DM_DRIVER_CONFIG", DEFAULT_CONFIG))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_call = sub.add_parser("call", help="call one tool")
+    p_call.add_argument("name")
+    p_call.add_argument("--args", default="{}",
+                        help="tool arguments as a JSON object")
+    p_call.add_argument("--json", action="store_true",
+                        help="print the raw JSON-RPC response")
+    p_rpc = sub.add_parser("rpc", help="send one raw JSON-RPC "
+                                       "message")
+    p_rpc.add_argument("message")
+    sub.add_parser("status", help="daemon state plus dm_status")
+    sub.add_parser("start", help="start the daemon only")
+    sub.add_parser("stop", help="end the session, stop the daemon")
+    sub.add_parser("_daemon", help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+
+    try:
+        cfg = load_config(args.config)
+        if args.cmd == "_daemon":
+            run_daemon(cfg)
+            return 0
+        if args.cmd == "start":
+            ensure_daemon(cfg)
+            print("daemon running")
+            return 0
+        if args.cmd == "stop":
+            if daemon_alive(cfg):
+                try:
+                    send_op(cfg, {"op": "stop"}, timeout=5)
+                except Exception:
+                    pass
+                print("daemon stopped")
+            else:
+                print("daemon not running")
+            return 0
+        ensure_daemon(cfg)
+        if args.cmd == "status":
+            resp = send_op(cfg, {"op": "call", "name": "dm_status",
+                                 "args": {}})
+            if "driver_error" in resp:
+                raise DriverError(resp["driver_error"])
+            text, _ = tool_text(resp)
+            print(text)
+            return 0
+        if args.cmd == "call":
+            targs = json.loads(args.args)
+            if not isinstance(targs, dict):
+                raise DriverError("--args must be a JSON object")
+            resp = send_op(cfg, {"op": "call", "name": args.name,
+                                 "args": targs})
+            if "driver_error" in resp:
+                raise DriverError(resp["driver_error"])
+            if args.json:
+                print(json.dumps(resp, indent=2))
+                result = resp.get("result") or {}
+                return 1 if result.get("isError") else 0
+            if "error" in resp:
+                print(f"JSON-RPC error: {resp['error']}",
+                      file=sys.stderr)
+                return 1
+            text, is_error = tool_text(resp)
+            print(text)
+            return 1 if is_error else 0
+        if args.cmd == "rpc":
+            msg = json.loads(args.message)
+            resp = send_op(cfg, {"op": "rpc", "message": msg})
+            if "driver_error" in resp:
+                raise DriverError(resp["driver_error"])
+            print(json.dumps(resp, indent=2))
+            return 0
+    except DriverError as e:
+        print(f"dm_remote: {e}", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"dm_remote: bad JSON: {e}", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
