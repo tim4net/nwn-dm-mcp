@@ -6,7 +6,23 @@ a scratch module (test server only — the live server on
 UDP 5121 was never contacted; the prototype code refuses port 5121).
 **Client under study:** GOG NWN:EE 8193.37.17 (`.26c6e573`) Linux
 build, `nwmain-linux`, driven by command-line direct connect.
-**Verdict: PARTIAL** — the session layer is fully reversed and
+**Verdict: SUPERSEDED — see AUTH.md.** The follow-up session
+(2026-12-01) cracked the full login construction: EncryptString
+is MD5, GenerateCommunityNameResponse is
+md5hex(md5hex(in1) + in2), the BNVS slot mapping is
+s1↔ch2 / s2↔ch3 / s3↔ch1, the BNCS trailing field is a
+secretbox "platform specific identifier" under a never-written
+(zero) key, and the frame checksum is the low 16 bits of the
+raw reflected CRC-32 over frame[3:]. The prototype now logs in
+from scratch and holds an in-world DM session ≥ 60 s (gate
+passed repeatedly). Two §6-era claims below are wrong and are
+corrected in AUTH.md: the BNCS offset table at [6:14], and the
+"auth string" characterization of the trailing field. One
+finding contradicts a §7-era belief: the settings-sync flood is
+NOT optional — without it the server never sends the character
+message. Original verdict text preserved below for the record.
+
+**Original verdict: PARTIAL** — the session layer is fully reversed and
 reproduced live by an independent Python client; the login is
 blocked at exactly one step, the BNVS challenge-response
 construction (plus its sibling, the BNCS auth string), both of
@@ -345,28 +361,25 @@ the in-world phase where the hold would be demonstrated. The
 answer control frames ~2 s, ack DATA frames — both formats are
 fully dissected above except the frame checksum (§7).
 
-## 10. Next steps
+## 10. Next steps — RESOLVED 2026-12-01 (see AUTH.md)
 
-1. **Finish `GenerateCommunityNameResponse`** (the gate blocker).
-   It is one small symboled function using `CExoEncrypt::
-   EncryptString` + concatenation. Two routes: (a) static RE of
-   the function and `EncryptString` (a known-style Exo cipher);
-   (b) a Frida **RPC oracle**: keep a sacrificial real-client
-   process alive under Frida and call the function directly with
-   prototype-supplied challenges while validating the construction
-   offline. Route (b) can also pin the BNCS auth string's builder.
-2. **Frame checksum**: one RE pass over
-   `CNetLayerWindow::PacketizeMessages`, or differential testing
-   against captured frames with the candidate space widened
-   (init/xorout sweeps, byte-order, partial ranges).
-3. **Prove the settings flood is optional** by omission; identify
-   the minimal post-BNVR set (expected: the three tiny requests).
-4. **Chat**: identify the chat message major/minor (binary message
-   table + one controlled experiment), send one message, confirm
-   it in the spike server log. (Stretch goal of this spike;
-   unattempted because login gates it.)
-5. **Hold test**: 60 s in-world, then 10 min, watching for
-   server-side timeouts and NWSync re-checks.
+1. ~~Finish `GenerateCommunityNameResponse`~~ — **done**:
+   md5hex(md5hex(in1) + in2), oracle-verified; BNVS + BNCS/PSI
+   constructions solved (AUTH.md §2–4).
+2. ~~Frame checksum~~ — **done**: low 16 bits of the raw
+   reflected CRC-32 (init 0, no final XOR) over frame[3:],
+   big-endian at [1:3]; 108/108 captured frames matched
+   (AUTH.md §5).
+3. ~~Prove the settings flood is optional~~ — **it is not**:
+   omission blocks the character message; flood required
+   (AUTH.md §6). Minimal sufficient subset still open.
+4. **Chat**: construction identified statically (9, 14; no
+   total-length field) and implemented, but delivery could not
+   be confirmed — the spike server logs no client chat and key
+   auth blocks a fabricated witness (AUTH.md §7). Still open.
+5. ~~Hold test~~ — **done**: 68–80 s in-world holds across gate
+   runs (AUTH.md §6). A 10-min hold remains a good MCP-phase
+   check.
 
 ## 11. Wrapping it as an MCP server (plan)
 
