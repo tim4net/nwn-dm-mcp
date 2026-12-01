@@ -107,33 +107,129 @@ use, PLAYER.md):
    server replies `P 02 10` (login confirm).
 3. The handler then calls `LoadCharacterStart` **only if**
    the player object has a staged character
-   (`player + 0xd0 != -1`). On the test server it never
-   does for the DM session: no `LoadCharacterStart`,
-   `LoadCharacterFinish`, `LoadDMCharacter`, or
-   `SetGameObject` call has ever been observed — for this
-   client, for the player bots, or for the reference
-   client. The staged character is set by
-   `CNWSPlayer::LoadCharacterFromIFO` / `LoadCreatureData`,
-   i.e. from the module's stored player characters — the
-   DM has none stored, and the (11, 03) preview does not
-   stage one.
+   (`player + 0xd0 != -1` — the IFO handler,
+   `HandlePlayerToServerLoginMessage` minor 0x0F, contains
+   the explicit `cmpl $0xffffffff, 0xd0(%r14)` gate and
+   skips the call when the slot is -1). On the test server
+   it never fires for the DM session: no
+   `LoadCharacterStart`, `LoadCharacterFinish`,
+   `LoadDMCharacter`, or `SetGameObject` call has ever been
+   observed — for this client, for the player bots, or for
+   the reference client. The (11, 03) select handler does
+   **not** stage the character: it reads the flag byte and
+   the resref and answers with
+   `SendServerToPlayerUpdateCharResponse` only (verified
+   in disassembly and by tracing — `+0xd0` stays -1 after
+   flag-0 and flag-1 selects, for DM and player alike).
+   `LoadCharacterFromIFO` is called from
+   `CNWSModule::SavePlayers`, from
+   `CServerExoAppInternal::LoadCharacterFinish`, and twice
+   from inside `LoadCharacterStart` itself — none of those
+   is a client-driven staging trigger. What sets `+0xd0`
+   from the client side is the remaining open question
+   (see the trace section below).
 
 And the list itself: the DM's `P 11 02` is empty on the
-test server even though a genuine DM .bic exists. Seeding
-the server's dmvault directory — flat, in a per-account
-subdirectory, via a symlink to a persistent directory, and
-raced into place across a container restart — never
-changed the list. (The dmvault is container-local in this
-rig; the startup script symlinks servervault and several
-other directories from the persistent home, but not
-dmvault.) Where the module packs the DM's list from
-(`CNWSModule::PackPlayerCharacterListIntoMessage`) is the
-open server-side question; the vault key tables are not it
-(they report 0 entries even for the working servervault).
-Field dumps of the test characters are in `docs/bic-dumps/` — a
-listed player file vs the two unlisted DM files, plus a
-`DIFF-NOTES.md` comparison: no field in the .bic marks DM/player
-kind or origin, so the difference is not in the file contents.
+test server even though a genuine DM .bic exists — and the
+evening trace (next section) shows why: for a DM
+connection the list builder short-circuits and sends an
+empty list without consulting any vault, module list, or
+file. No seeding changes it. Field dumps of the test
+characters are in `docs/bic-dumps/` — a listed player file
+vs the two unlisted DM files, plus a `DIFF-NOTES.md`
+comparison: no field in the .bic marks DM/player kind or
+origin, so the difference is not in the file contents. The
+per-item owner stamp is not a filter either: the unlisted
+`tediagine.bic` carries the DM account's public CD key id
+stamped on every inventory item (16 occurrences) and is
+still ignored, while the listed `kitteh.bic` carries no
+owner stamp at all.
+
+## The DM list source — traced 2026-12-01 (evening)
+
+Function-level Frida trace of the spike `nwserver`
+(build 8193.37, PID 515793, UDP 5122) across four DM
+logins and four player logins, plus disassembly of
+`CNWSMessage::SendServerToPlayerCharList` (0x5c4620).
+
+**The DM list has no data source in this build — it is
+empty by construction.** `SendServerToPlayerCharList`
+reads a per-connection flag from the net layer
+(`CNetLayer::GetPlayerInfo` result + 0x24): 1 for a DM
+connection, 0 for a player. When the flag is 1 the
+function sends the `P 11 02` message immediately with
+zero entries — no directory scan, no
+`PackPlayerCharacterListIntoMessage` call, no vault
+access of any kind. When the flag is 0 (player) it scans
+the player's vault through the resource manager
+(`AddResourceDirectory("SERVERVAULT:<public-id>")`,
+observed live as `SERVERVAULT:<player-public-id>`), opens each
+`.bic` as a GFF (`CResGFF`, type `"BIC "`, resref
+`kitteh` observed), reads the character name, and lists
+it. Branch values were captured live at the decision
+points (mid-function hooks): DM `ecx=1` → immediate
+empty send; player `ecx=0` → scan path. The app-level
+flag at `g_pAppManager + 0x28` is 1 for both and is not
+the discriminator.
+
+**`PackPlayerCharacterListIntoMessage` never runs in any
+observed login**, DM or player. It is called from one
+place (`SendServerToPlayerCharList` + 0xa1e) behind a
+gate whose first tested value (`esi` at 0x5c4ff1) was 0
+in the traced player login, so the call is skipped. The
+module-stored list (`Mod_PlayerList`) therefore never
+contributes to any list on this server as observed — and
+the DM path never reaches the gate at all, so even a
+populated module list would not list for a DM.
+
+**Tests run in this session (all on the spike, UDP 5122):**
+
+- *Flag-byte test (DM):* `(11, 03)` select for
+  `merrickdupelade` with flag byte 1 (vs the flag-0 form
+  already used), `+0xd0` watched via Frida. Select sent,
+  IFO sent, `ifo_confirmed=True`; list stayed empty,
+  `+0xd0` stayed -1, not in-world after 30 s. Flag 1
+  changes nothing.
+- *Flag-byte test (player control):* player bot selecting
+  `kitteh` with flag 1. Same outcome: selected, IFO sent,
+  no `(02, 10)` confirm, not in-world after 30 s.
+  (Side note: the player's IFO form is the
+  length-fielded one; the bare 3-byte form is the one the
+  DM handler accepts — see Door 2 step 2.)
+- *dmvault layout test:* `merrickdupelade.bic` placed in
+  the server's **real** dmvault,
+  `/nwn/run/dmvault/<dm-public-id>/` (container-local; the
+  earlier seedings were verified only via the host mount
+  `/nwn/home/dmvault/`, which the server does **not**
+  read — the startup script symlinks servervault but not
+  dmvault, so the earlier "container-visible" claim was
+  wrong). DM login after placement: list still empty.
+  The dmvault layout question is closed.
+- *Player list flip:* the first player probe of the
+  session returned an **empty** list even though
+  `kitteh.bic` was in `servervault/<player-public-id>/`; the next
+  three identical probes all listed `kitteh`. The first
+  probe's trace showed the directory scan running but no
+  `AddResourceDirectory` / `CResGFF` calls; the later
+  probes showed both. Cause unknown — possibly a
+  first-use race in the resource-manager key table after
+  the 22:05 UTC module reload — but the player list is
+  not stably empty, and the flip does not affect the DM
+  path, which never scans.
+
+**The DM entry chain, server-side (static, from the
+disassembly):** `HandlePlayerToServerLoginMessage`
+minor 0x0F (IFO) → `CServerExoApp::LoadCharacterStart`
+(0x5f9a00, four call sites in the login handler) →
+`CServerExoAppInternal::LoadCharacterStart` (0x6103b0)
+→ `CNWSPlayer::LoadDMCharacter` (0x59c670, called from
+exactly one place: inside `LoadCharacterStart`) →
+`LoadCreatureData` (loads the DM avatar creature) →
+`SetGameObject`. The chain exists and is DM-aware, but
+it is gated on the staged character (`+0xd0 != -1`),
+which no client message observed so far sets. That
+staging trigger is the remaining open question for
+in-world DM entry — not the list, which is settled.
 
 ## What changed in the client
 
@@ -158,10 +254,15 @@ flow with no further client work.
 
 ## Still owed (server-side / rig)
 
-- Populate the DM's character list on the test server and
-  identify what the module packs it from; confirm the
-  select then stages the character (+0xd0) and
-  `LoadCharacterStart` fires.
+- Find what stages a DM character (`player + 0xd0`)
+  from the client side, so the IFO handler's gate lets
+  `LoadCharacterStart` → `LoadDMCharacter` fire. The
+  list question is settled (the DM list is empty by
+  construction — see the trace section); the staging
+  trigger is the remaining blocker. Candidates: the
+  (31, 01) `PlayModuleCharacterList_Start` handler, a
+  select form not yet tried, or the (2, 04) upload door
+  (see below).
 - Re-run the bridge consumer's DM-jump matrix rows (the
   three rows blocked on "no DM avatar in world") once a
   DM avatar exists.
