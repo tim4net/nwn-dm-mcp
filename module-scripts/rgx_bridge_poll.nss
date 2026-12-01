@@ -15,7 +15,10 @@
 // ClaimRow in rgx_bridge_inc.nss); a row the server cannot perform is
 // marked 'refused' with the reason in `result`, never left pending and
 // never faked: a stuck row would block every row behind it. Every
-// dispatch/refusal is written to the server log as a BRIDGE line:
+// dispatch/refusal is written to the server log as a BRIDGE line -
+// the done/refused line only after the verdict write is read back
+// verified (FinishRow in rgx_bridge_inc.nss retries a locked-DB
+// write instead of logging a verdict that did not persist):
 //   podman logs nwn-server | grep BRIDGE
 //
 // Design: docs/dm-action-consumer-design.md (this repo).
@@ -116,13 +119,11 @@ int ProcessFirstPending()
         {
             string sDetail = GetBridgeDetail();
             if (sDetail == "") sDetail = sAction;
-            FinishRow(nId, "done", "done: " + sDetail);
-            LogBridge(sAction, nId, " done");
+            FinishRow(nId, sAction, "done", "done: " + sDetail, " done");
         }
         else
         {
-            FinishRow(nId, "refused", sDmRefusal);
-            LogBridge(sAction, nId, " refused: " + sDmRefusal);
+            FinishRow(nId, sAction, "refused", sDmRefusal, " refused: " + sDmRefusal);
         }
         return TRUE;
     }
@@ -131,20 +132,17 @@ int ProcessFirstPending()
     if (!GetIsObjectValid(oActor))
     {
         string sWhy = "no stand-in in world (tag " + sActorTag + ")";
-        FinishRow(nId, "refused", sWhy);
-        LogBridge(sAction, nId, " refused: " + sWhy);
+        FinishRow(nId, sAction, "refused", sWhy, " refused: " + sWhy);
         return TRUE;
     }
     string sRefusal = DoBridgeAction(oActor, sAction, sTargetTag, sLocation, sMessage, sParam);
     if (sRefusal == "")
     {
-        FinishRow(nId, "done", "done: " + sAction);
-        LogBridge(sAction, nId, " done");
+        FinishRow(nId, sAction, "done", "done: " + sAction, " done");
     }
     else
     {
-        FinishRow(nId, "refused", sRefusal);
-        LogBridge(sAction, nId, " refused: " + sRefusal);
+        FinishRow(nId, sAction, "refused", sRefusal, " refused: " + sRefusal);
     }
     return TRUE;
 }

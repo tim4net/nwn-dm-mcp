@@ -37,10 +37,24 @@ void main()
         + "entry TEXT NOT NULL, "
         + "status TEXT NOT NULL)");
     NWNX_SQL_ExecutePreparedQuery();
+    // Count the stuck rows BEFORE requeueing them. The obvious source
+    // for this number, NWNX_SQL_GetAffectedRows() after the UPDATE,
+    // printed 0 on the spike run even when a stuck row demonstrably
+    // requeued and completed (Saskia's matrix run 4) - and this log
+    // line is the operator's only recovery visibility, so it must not
+    // lie. A pre-count is unambiguous.
+    int nStuck = 0;
+    NWNX_SQL_PrepareQuery("SELECT COUNT(*) FROM bridge_action_queue WHERE status = ?");
+    NWNX_SQL_PreparedString(0, "processing");
+    if (NWNX_SQL_ExecutePreparedQuery() && NWNX_SQL_ReadyToReadNextRow())
+    {
+        NWNX_SQL_ReadNextRow();
+        nStuck = StringToInt(NWNX_SQL_ReadDataInActiveRow(0));
+    }
     NWNX_SQL_PrepareQuery("UPDATE bridge_action_queue SET status = ? WHERE status = ?");
     NWNX_SQL_PreparedString(0, "pending");
     NWNX_SQL_PreparedString(1, "processing");
     NWNX_SQL_ExecutePreparedQuery();
-    PrintString("BRIDGE: requeued " + IntToString(NWNX_SQL_GetAffectedRows()) + " stuck processing rows");
+    PrintString("BRIDGE: requeued " + IntToString(nStuck) + " stuck processing rows");
     PrintString("BRIDGE: init complete (action queue + journal tables ready)");
 }

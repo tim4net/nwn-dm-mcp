@@ -19,6 +19,11 @@ consumer in module-scripts/ (design: docs/dm-action-consumer-design.md
 3. Verdict-lifecycle simulation: the claim/verdict/reset SQL shapes
    are extracted from the NWScript sources, then run against a
    SQLite fixture with the exact schema.
+4. Spike-run polish pins (Saskia's matrix run 4): the init requeue
+   count comes from a pre-count, not GetAffectedRows; the verdict
+   write is read back and verified before any done/refused log line,
+   with a delayed retry on failure; the spike matrix resref is a
+   parameter, recorded in the state file.
 
 Honest scope: these tests prove the sources claim the design's
 behavior and that the SQL contract holds; they do not execute
@@ -326,10 +331,128 @@ def check_verdict_lifecycle():
             os.unlink(path)
 
 
+def check_spike_polish():
+    inc = read_script("rgx_bridge_inc.nss")
+    init = read_script("rgx_bridge_init.nss")
+    poll = read_script("rgx_bridge_poll.nss")
+    with open(os.path.join(SCRIPTS, "spike_matrix.py"),
+              encoding="utf-8") as f:
+        matrix_src = f.read()
+
+    # Nit 1: the requeue count is a pre-count SELECT, and the lying
+    # GetAffectedRows read is gone from init.
+    count_sql = "SELECT COUNT(*) FROM bridge_action_queue " \
+                "WHERE status = ?"
+    assert count_sql in init, "init pre-count SELECT missing"
+    init_code = "\n".join(
+        line for line in init.splitlines()
+        if not line.strip().startswith("//"))
+    assert "NWNX_SQL_GetAffectedRows()" not in init_code, \
+        "init still trusts GetAffectedRows for the requeue count"
+    assert 'PrintString("BRIDGE: requeued " + IntToString(nStuck)' \
+        in init, "requeue log line must print the pre-count"
+    assert init.index(count_sql) < init.index(
+        "UPDATE bridge_action_queue SET status = ?"), \
+        "pre-count must run before the requeue UPDATE"
+
+    # Nit 2: verdict writes are read back and verified; the
+    # done/refused log line is gated on that verify, and a failed
+    # write schedules a delayed retry instead of logging done.
+    readback = re.search(
+        r'SELECT status FROM bridge_action_queue WHERE id = "'
+        r" \+ IntToString\(nId\)", inc)
+    assert readback, "verdict readback SELECT shape not in inc"
+    assert "NWNX_SQL_ReadDataInActiveRow(0) == sStatus" in inc
+    assert "int WriteVerdict(int nId, string sStatus, " \
+           "string sResult)" in inc
+    finish = inc[inc.index("void FinishRow("):]
+    assert finish.index("WriteVerdict(") < finish.index(
+        "LogBridge(sAction, nId, sLogTail)"), \
+        "FinishRow logs the outcome before verifying the write"
+    assert '" verdict write failed, retrying"' in inc
+    assert '" verdict write failed (row left processing for ' \
+           'load requeue)"' in inc
+    assert "DelayCommand(2.0, RetryFinishRow(" in inc
+    assert "void RetryFinishRow(int nId, string sAction, " \
+           "string sStatus, string sResult, string sLogTail, " \
+           "int nAttemptsLeft);" in inc, "retry prototype missing"
+    # The poller routes every verdict through FinishRow and keeps no
+    # unconditional done/refused logging of its own (claim-lost only).
+    assert poll.count("FinishRow(nId, sAction") == 5, \
+        poll.count("FinishRow(nId, sAction")
+    assert poll.count("LogBridge(") == 1, poll.count("LogBridge(")
+
+    # Readback semantics, simulated on the fixture: a landed verdict
+    # reads back as its status; a write that touched no row reads
+    # back as the old status, which is what makes WriteVerdict
+    # return FALSE and the retry fire.
+    fd, path = tempfile.mkstemp(suffix=".sqlite3")
+    os.close(fd)
+    os.unlink(path)
+    try:
+        q = BridgeQueue(path)
+        row_id = q.enqueue("inspect", target_tag="spike_goblin")
+        conn = sqlite3.connect(path)
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", row_id, "pending"))
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?, result = ?,"
+            " sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+            ("done", "done: inspect", row_id))
+        conn.commit()
+        got = conn.execute(
+            "SELECT status FROM bridge_action_queue WHERE id = ?",
+            (row_id,)).fetchone()[0]
+        assert got == "done", got
+        stuck = q.enqueue("freeze", target_tag="spike_goblin",
+                          param="10")
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", stuck, "pending"))
+        # The locked-DB shape: the verdict UPDATE lands on no row.
+        cur = conn.execute(
+            "UPDATE bridge_action_queue SET status = ?, result = ?,"
+            " sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+            ("done", "done: freeze", stuck + 999))
+        assert cur.rowcount == 0, cur.rowcount
+        conn.commit()
+        got = conn.execute(
+            "SELECT status FROM bridge_action_queue WHERE id = ?",
+            (stuck,)).fetchone()[0]
+        assert got == "processing" and got != "done", got
+        q.close()
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+    # Matrix resref parameterization: build_rows honors the resref,
+    # queue records it, check reads the recorded value.
+    assert "param=args.resref" in matrix_src
+    assert '"resref": args.resref' in matrix_src
+    assert 'state.get("resref", "nw_goblin")' in matrix_src
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "spike_matrix", os.path.join(SCRIPTS, "spike_matrix.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = mod.build_rows("RiverthrowVillageSquare:10:10:0",
+                          "spike_door", "commoner003")
+    assert rows[0][1]["param"] == "commoner003", rows[0]
+    assert rows[0][3] == "spawn commoner003 as spike_goblin", rows[0]
+    assert rows[5][1]["param"] == "commoner003", rows[5]
+    assert "nw_goblin" not in repr(rows), rows
+    default_rows = mod.build_rows("area1:10:10:0", "spike_door")
+    assert default_rows[0][1]["param"] == "nw_goblin", default_rows[0]
+
+
 CHECKS = [
     ("enqueue-shape coverage", check_enqueue_shape),
     ("static dispatch coverage", check_dispatch_coverage),
     ("verdict-lifecycle simulation", check_verdict_lifecycle),
+    ("spike-run polish pins", check_spike_polish),
 ]
 
 

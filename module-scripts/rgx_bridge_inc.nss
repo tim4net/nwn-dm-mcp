@@ -100,15 +100,71 @@ location ParseBridgeLocation(string sLoc)
     return Location(oArea, Vector(StringToFloat(sX), StringToFloat(sY), StringToFloat(sZ)), 0.0);
 }
 
-// Marks one queue row finished: status 'done' or 'refused', with the
-// result text and a sent_at stamp. (Moved verbatim from the deployed
-// poller.)
-void FinishRow(int nId, string sStatus, string sResult)
+// One BRIDGE audit line. sTail is " done", " refused: <reason>",
+// " claim lost", or a verdict-write failure note - the done/refused
+// shapes are identical to the deployed consumer's lines.
+void LogBridge(string sAction, int nId, string sTail)
+{
+    PrintString("BRIDGE [" + sAction + "] #" + IntToString(nId) + sTail);
+}
+
+// One verdict write attempt: the UPDATE, then a readback verify.
+// Returns TRUE only when the row's persisted status is sStatus. The
+// readback is the point: on the spike run a verdict UPDATE failed
+// once with SQLite database-is-locked and the row stranded in
+// 'processing' while the log printed done (Saskia's matrix run 4).
+// Checking the execute result alone trusts one signal; reading the
+// row back proves the verdict actually landed, whatever failed.
+int WriteVerdict(int nId, string sStatus, string sResult)
 {
     NWNX_SQL_PrepareQuery("UPDATE bridge_action_queue SET status = ?, result = ?, sent_at = CURRENT_TIMESTAMP WHERE id = " + IntToString(nId));
     NWNX_SQL_PreparedString(0, sStatus);
     NWNX_SQL_PreparedString(1, sResult);
-    NWNX_SQL_ExecutePreparedQuery();
+    if (!NWNX_SQL_ExecutePreparedQuery()) return FALSE;
+    NWNX_SQL_PrepareQuery("SELECT status FROM bridge_action_queue WHERE id = " + IntToString(nId));
+    if (!NWNX_SQL_ExecutePreparedQuery()) return FALSE;
+    if (!NWNX_SQL_ReadyToReadNextRow()) return FALSE;
+    NWNX_SQL_ReadNextRow();
+    return NWNX_SQL_ReadDataInActiveRow(0) == sStatus;
+}
+
+void RetryFinishRow(int nId, string sAction, string sStatus, string sResult, string sLogTail, int nAttemptsLeft);
+
+// Delayed verdict retry: re-attempts the exact verdict write (never
+// re-executes the action - a re-run speak would double-speak). The
+// done/refused log line prints only after a verified write; when the
+// retries run out the failure is logged honestly and the row stays
+// 'processing', where rgx_bridge_init's load requeue remains the
+// backstop - the containment that already worked on the spike run.
+void RetryFinishRow(int nId, string sAction, string sStatus, string sResult, string sLogTail, int nAttemptsLeft)
+{
+    if (WriteVerdict(nId, sStatus, sResult))
+    {
+        LogBridge(sAction, nId, sLogTail);
+        return;
+    }
+    if (nAttemptsLeft > 0)
+    {
+        DelayCommand(2.0, RetryFinishRow(nId, sAction, sStatus, sResult, sLogTail, nAttemptsLeft - 1));
+        return;
+    }
+    LogBridge(sAction, nId, " verdict write failed (row left processing for load requeue)");
+}
+
+// Marks one queue row finished: status 'done' or 'refused', with the
+// result text and a sent_at stamp - and logs the outcome only once
+// the verdict is verified persisted. A failed first write (database
+// locked by a concurrent writer is the observed case) logs a retry
+// note instead of done/refused and schedules RetryFinishRow.
+void FinishRow(int nId, string sAction, string sStatus, string sResult, string sLogTail)
+{
+    if (WriteVerdict(nId, sStatus, sResult))
+    {
+        LogBridge(sAction, nId, sLogTail);
+        return;
+    }
+    LogBridge(sAction, nId, " verdict write failed, retrying");
+    DelayCommand(2.0, RetryFinishRow(nId, sAction, sStatus, sResult, sLogTail, 5));
 }
 
 // Claims one pending row before executing it: pending -> processing,
@@ -126,13 +182,6 @@ int ClaimRow(int nId)
     NWNX_SQL_PreparedString(1, "pending");
     NWNX_SQL_ExecutePreparedQuery();
     return NWNX_SQL_GetAffectedRows() == 1;
-}
-
-// One BRIDGE audit line. sTail is " done", " refused: <reason>", or
-// " claim lost" - shapes identical to the deployed consumer's lines.
-void LogBridge(string sAction, int nId, string sTail)
-{
-    PrintString("BRIDGE [" + sAction + "] #" + IntToString(nId) + sTail);
 }
 
 // Success-detail plumbing: DM verbs SetBridgeDetail on success; the

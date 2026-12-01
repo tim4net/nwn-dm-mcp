@@ -472,3 +472,44 @@ definition of done for the slice.
 - MCP-side doc touch: `bridge.py` docstring actor-default note (§2).
 - Draft PR on `feat/dm-action-consumer`; commits at milestones
   (scripts, tests, fixes). Never merge — Del/Saskia integrate.
+
+## Spike matrix outcome + polish (Saskia's run, 2026-12-01)
+
+Authoritative compile PASS on the XPS against the real
+`nwnx_sql.nss` (`--fatal-warnings` clean; pack diff exactly the four
+scripts). Definitive run: **16 of 19 checks PASS, zero consumer
+defects** — spawn + idempotency guard, inspect, timed freeze with
+on-schedule unfreeze, permanent freeze, every refusal path,
+inhabitant move/speak regressions, and row 14 crash recovery
+(processing row requeued on restart, executed exactly once).
+
+The 3 failures (rows 4, 10, 11) are the DM-jump rows, refused "no DM
+avatar in world": the DM client never reaches in-world state (the
+known missing-character protocol bug on the client side), so there
+is no DM PC object to move. Those rows stay blocked on the protocol
+fix, not on this consumer.
+
+Runs 1–3 failed on fixture traps, all diagnosed: area resref passed
+where the tag (`RiverthrowVillageSquare`) was needed; `nw_goblin`
+does not resolve via CreateObject on the CEP+PRC spike module; a CEP
+goblin substitute was killed by the square's inhabitants. Run 4 used
+`commoner003` (module-resident, non-hostile) and went clean. Polish
+landed from the run:
+
+- `spike_matrix.py`: `--resref` parameter (recorded in the state
+  file, authoritative for `check`); `--location` help now says area
+  TAG, not resref. The resref must resolve on the target module and
+  be non-hostile faction.
+- `rgx_bridge_init.nss`: the requeue log line printed 0 even when a
+  stuck row demonstrably requeued (`NWNX_SQL_GetAffectedRows()` does
+  not reflect that UPDATE). It now prints a `COUNT(*)` pre-count.
+- `rgx_bridge_inc.nss`: a verdict UPDATE failed once with SQLite
+  database-is-locked while the log printed done, stranding the row
+  in `processing` until the next load requeued it. `FinishRow` now
+  writes the verdict, reads it back, and logs done/refused only
+  after a verified write; a failed write logs a retry note and
+  schedules a delayed retry of the exact verdict (never a
+  re-execution), with the load requeue as the honest backstop.
+
+With the matrix as the definition of done, the slice is there apart
+from the three avatar-blocked jump rows.

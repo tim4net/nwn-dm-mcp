@@ -7,15 +7,23 @@ poller has drained. Run on the XPS against the spike module DB;
 the matrix is the slice's definition of done.
 
 Usage:
-  python3 spike_matrix.py queue <spike-db> --location AREA:x:y:z \
-      --door-tag DOOR_TAG
+  python3 spike_matrix.py queue <spike-db> --location AREA_TAG:x:y:z \
+      --door-tag DOOR_TAG --resref RESREF
   python3 spike_matrix.py check <spike-db>
 
-`queue` records the queued row ids (and the location/door-tag used)
-in <spike-db>.spike-ids.json; `check` reads that state file, so rows
-queued afterwards (e.g. the manual row-3 expiry inspect) cannot shift
-the alignment. `check` therefore needs no --location/--door-tag of
-its own — the recorded values are authoritative.
+`queue` records the queued row ids (and the location/door-tag/resref
+used) in <spike-db>.spike-ids.json; `check` reads that state file, so
+rows queued afterwards (e.g. the manual row-3 expiry inspect) cannot
+shift the alignment. `check` therefore needs no --location/--door-tag/
+--resref of its own — the recorded values are authoritative.
+
+Fixture traps from the first matrix runs (all diagnosed, none were
+consumer defects): --location takes the area TAG, not its resref
+(the spike area's tag is RiverthrowVillageSquare); --resref must
+resolve via CreateObject on the target module AND be non-hostile
+faction, or the square's inhabitants kill it within a heartbeat (on
+the CEP+PRC spike module nw_goblin does not resolve — run 4 used
+commoner003, module-resident and non-hostile, and went clean).
 
 Preconditions: spike module running with the consumer scripts
 installed; a DM avatar in-world (rows 4/12); the stand-in placed
@@ -33,14 +41,14 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
 
 
-def build_rows(location, door_tag):
+def build_rows(location, door_tag, resref="nw_goblin"):
     area = location.split(":")[0]
     # (label, enqueue kwargs, expected status, expected result part)
     return [
-        ("1 spawn goblin",
+        ("1 spawn creature",
          dict(action="spawn", target_tag="spike_goblin",
-              location=location, param="nw_goblin"),
-         "done", "spawn nw_goblin as spike_goblin"),
+              location=location, param=resref),
+         "done", f"spawn {resref} as spike_goblin"),
         ("2 inspect goblin",
          dict(action="inspect", target_tag="spike_goblin"),
          "done", "type=creature"),
@@ -55,7 +63,7 @@ def build_rows(location, door_tag):
          "done", "at spike_goblin"),
         ("5 spawn same again",
          dict(action="spawn", target_tag="spike_goblin",
-              location=location, param="nw_goblin"),
+              location=location, param=resref),
          "done", "(already spawned)"),
         ("6 spawn bad resref",
          dict(action="spawn", location=location,
@@ -105,7 +113,7 @@ def state_path(db):
 
 def cmd_queue(args):
     q = BridgeQueue(args.db)
-    rows = build_rows(args.location, args.door_tag)
+    rows = build_rows(args.location, args.door_tag, args.resref)
     print("queued spike matrix rows:")
     ids = []
     for label, kwargs, status, part in rows:
@@ -113,12 +121,13 @@ def cmd_queue(args):
         ids.append(row_id)
         print(f"  #{row_id:<4} {label:<34} expect {status}: {part}")
     row14 = q.enqueue("spawn", target_tag="spike_goblin2",
-                      location=args.location, param="nw_goblin")
+                      location=args.location, param=args.resref)
     print(f"  #{row14:<4} {'14 crash recovery (manual)':<34} "
           "see below")
     q.close()
     state = {"ids": ids, "row14": row14,
-             "location": args.location, "door_tag": args.door_tag}
+             "location": args.location, "door_tag": args.door_tag,
+             "resref": args.resref}
     with open(state_path(args.db), "w") as f:
         json.dump(state, f, indent=2)
     print(f"queued ids recorded in {state_path(args.db)}")
@@ -144,8 +153,10 @@ def cmd_check(args):
     ids = state["ids"]
     row14_id = state["row14"]
     # Recorded queue-time values are authoritative; --location /
-    # --door-tag passed to check are ignored.
-    rows = build_rows(state["location"], state["door_tag"])
+    # --door-tag / --resref passed to check are ignored. State files
+    # from before resref was recorded fall back to the old default.
+    rows = build_rows(state["location"], state["door_tag"],
+                      state.get("resref", "nw_goblin"))
     if len(ids) != len(rows):
         print("check: state file id count does not match the matrix"
               " - re-queue")
@@ -178,11 +189,19 @@ def main():
     p.add_argument("mode", choices=["queue", "check"])
     p.add_argument("db")
     p.add_argument("--location", default="area1:10:10:0",
-                   help="real spike location AREA:x:y:z "
-                        "(queue only; check uses the recorded value)")
+                   help="real spike location AREA_TAG:x:y:z - the "
+                        "area tag, not its resref (queue only; "
+                        "check uses the recorded value)")
     p.add_argument("--door-tag", default="spike_door",
                    help="tag of a door/placeable in the spike area "
                         "(queue only; check uses the recorded value)")
+    p.add_argument("--resref", default="nw_goblin",
+                   help="creature resref for the spawn rows; must "
+                        "resolve via CreateObject on the target "
+                        "module and be non-hostile faction (on the "
+                        "CEP+PRC spike module use commoner003, "
+                        "nw_goblin does not resolve) (queue only; "
+                        "check uses the recorded value)")
     args = p.parse_args()
     if args.mode == "queue":
         cmd_queue(args)
