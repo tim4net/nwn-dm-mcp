@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Consumer contract tests for the module-side DM-action consumer.
+
+Run: python3 tests/test_consumer_contract.py
+
+Pins the contract between the MCP bridge tools and the NWScript
+consumer in module-scripts/ (design: docs/dm-action-consumer-design.md
+§6, VM-runnable set):
+
+1. Enqueue-shape coverage: every action string the four MCP handlers
+   emit is in the consumer's handled set (parsed from the NWScript
+   sources, not restated here); spawn's resref and freeze's duration
+   ride in `param`, asserted on the handler AST and on BridgeQueue
+   rows.
+2. Static dispatch coverage: each DM verb is dispatched to its
+   handler, every §3 refusal string appears verbatim in source, the
+   five inhabitant verbs are still handled, and the DM branch (and
+   the claim step before it) sits before the stand-in actor gate.
+3. Verdict-lifecycle simulation: the claim/verdict/reset SQL shapes
+   are extracted from the NWScript sources, then run against a
+   SQLite fixture with the exact schema.
+
+Honest scope: these tests prove the sources claim the design's
+behavior and that the SQL contract holds; they do not execute
+NWScript. Engine agreement is the spike matrix's job (design §6).
+"""
+import ast
+import os
+import re
+import sqlite3
+import sys
+import tempfile
+
+ROOT = os.path.join(os.path.dirname(__file__), "..")
+sys.path.insert(0, os.path.join(ROOT, "src"))
+
+from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
+
+SCRIPTS = os.path.join(ROOT, "module-scripts")
+SERVER_PY = os.path.join(ROOT, "src", "nwn_dm_mcp", "server.py")
+
+DM_VERBS = ["jump", "spawn", "freeze", "inspect"]
+INHABITANT_VERBS = ["move", "speak", "follow", "wait", "attack"]
+
+# §3 refusal strings, verbatim as they must appear in rgx_bridge_dm.nss
+# (dynamic parts are concatenated after these literals).
+DM_REFUSALS = [
+    "jump needs target_tag or location",
+    "no such target: ",
+    "jump target is the actor",
+    "bad location: ",
+    "no such actor: ",
+    "jump actor is not a creature: ",
+    "no DM avatar in world",
+    "spawn needs a resref in param",
+    "bad resref: ",
+    "resref not found: ",
+    "spawn needs a location (no actor to spawn at)",
+    "tag already exists: ",
+    "freeze needs target_tag",
+    "freeze target is not a creature: ",
+    "bad duration: ",
+    "inspect needs target_tag",
+]
+
+# Success-detail fragments the verdict text is composed from.
+DM_DETAIL_FRAGMENTS = [
+    " (already spawned)",
+    "RGX_SPAWN_",
+    "inspect type=",
+    "type=area",
+    " frozen=",
+    " hp=",
+    "unfreeze ",
+    " for ",
+]
+
+
+def read_script(name):
+    path = os.path.join(SCRIPTS, name)
+    assert os.path.isfile(path), f"missing consumer script: {path}"
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def handled_verbs():
+    """Verb literals the consumer sources dispatch on."""
+    dm = read_script("rgx_bridge_dm.nss")
+    poll = read_script("rgx_bridge_poll.nss")
+    dm_verbs = set(re.findall(r'sAction == "(\w+)"', dm))
+    inhabitant = set(re.findall(r'sAction == "(\w+)"', poll))
+    return dm_verbs, inhabitant
+
+
+def handler_actions():
+    """Action strings + field keys the four MCP handlers enqueue."""
+    with open(SERVER_PY, encoding="utf-8") as f:
+        tree = ast.parse(f.read())
+    out = {}
+    for node in tree.body:
+        if not isinstance(node, ast.FunctionDef):
+            continue
+        if node.name not in ("tool_jump", "tool_spawn",
+                             "tool_freeze", "tool_inspect"):
+            continue
+        for sub in ast.walk(node):
+            if (isinstance(sub, ast.Call)
+                    and isinstance(sub.func, ast.Name)
+                    and sub.func.id == "_bridge_enqueue"):
+                action = sub.args[0].value
+                fields = {}
+                for key, val in zip(sub.args[1].keys,
+                                    sub.args[1].values):
+                    fields[key.value] = val
+                out[node.name] = (action, fields)
+    return out
+
+
+def check_enqueue_shape():
+    handlers = handler_actions()
+    assert set(handlers) == {"tool_jump", "tool_spawn",
+                             "tool_freeze", "tool_inspect"}, handlers
+    actions = {name: a for name, (a, _) in handlers.items()}
+    assert actions == {"tool_jump": "jump", "tool_spawn": "spawn",
+                       "tool_freeze": "freeze",
+                       "tool_inspect": "inspect"}, actions
+
+    # Column mapping pinned on the handler AST: spawn's resref and
+    # freeze's duration ride in `param`.
+    spawn_param = handlers["tool_spawn"][1]["param"]
+    assert isinstance(spawn_param, ast.Subscript), ast.dump(spawn_param)
+    assert spawn_param.slice.value == "resref", ast.dump(spawn_param)
+    assert "param" in handlers["tool_freeze"][1], handlers["tool_freeze"]
+    assert "target_tag" in handlers["tool_jump"][1]
+    assert "location" in handlers["tool_jump"][1]
+    assert "target_tag" in handlers["tool_inspect"][1]
+
+    # Every emitted action is in the consumer's handled set, parsed
+    # from the NWScript sources.
+    dm_verbs, inhabitant = handled_verbs()
+    assert dm_verbs == set(DM_VERBS), dm_verbs
+    assert inhabitant == set(INHABITANT_VERBS), inhabitant
+    for action in actions.values():
+        assert action in dm_verbs, f"{action} not handled by consumer"
+
+    # The same carriage, asserted on real BridgeQueue rows.
+    fd, path = tempfile.mkstemp(suffix=".sqlite3")
+    os.close(fd)
+    os.unlink(path)
+    try:
+        q = BridgeQueue(path)
+        spawn_id = q.enqueue("spawn", target_tag="spike_goblin",
+                             location="area1:1:2:3", param="nw_goblin")
+        freeze_id = q.enqueue("freeze", target_tag="spike_goblin",
+                              param="10")
+        spawn_row = q.row(spawn_id)
+        freeze_row = q.row(freeze_id)
+        assert spawn_row["param"] == "nw_goblin", spawn_row
+        assert spawn_row["status"] == "pending", spawn_row
+        assert freeze_row["param"] == "10", freeze_row
+        q.close()
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+def check_dispatch_coverage():
+    dm = read_script("rgx_bridge_dm.nss")
+    inc = read_script("rgx_bridge_inc.nss")
+    poll = read_script("rgx_bridge_poll.nss")
+    init = read_script("rgx_bridge_init.nss")
+
+    # Each DM verb dispatched to its handler function.
+    for verb, fn in [("jump", "DoDmJump"), ("spawn", "DoDmSpawn"),
+                     ("freeze", "DoDmFreeze"),
+                     ("inspect", "DoDmInspect")]:
+        assert f'sAction == "{verb}"' in dm, verb
+        assert f"string {fn}(" in dm, fn
+        assert f"return {fn}(" in dm, fn
+
+    # Every §3 refusal string verbatim, plus detail fragments.
+    for s in DM_REFUSALS:
+        assert f'"{s}"' in dm or f'"{s}' in dm, f"missing refusal: {s!r}"
+    for s in DM_DETAIL_FRAGMENTS:
+        assert s in dm, f"missing detail fragment: {s!r}"
+
+    # Freeze mechanism + state tracking pinned to the design.
+    assert "EffectCutsceneImmobilize()" in dm
+    assert "EFFECT_TYPE_CUTSCENEIMMOBILIZE" in dm
+    assert '"RGX_FROZEN"' in dm
+    assert "IsNumericString(sParam)" in dm
+
+    # Inhabitant path preserved: verbs + gate + fallback vocabulary.
+    for verb in INHABITANT_VERBS:
+        assert f'sAction == "{verb}"' in poll, verb
+    assert '"no stand-in in world (tag "' in poll
+    assert '"unknown action: "' in poll
+    assert '"done: " + sAction' in poll
+
+    # Ordering: claim, then DM branch, then the stand-in actor gate.
+    i_claim = poll.index("ClaimRow(nId)")
+    i_dm = poll.index("IsDmVerb(sAction)")
+    i_gate = poll.index("no stand-in in world")
+    assert i_claim < i_dm < i_gate, (i_claim, i_dm, i_gate)
+    assert '" claim lost"' in poll
+
+    # Claim + hardened parse + area resolution in the include.
+    assert "NWNX_SQL_GetAffectedRows()" in inc
+    assert "IsNumericString(sX)" in inc
+    assert "IsNumericString(sY)" in inc
+    assert "IsNumericString(sZ)" in inc
+    assert "GetFirstArea()" in inc
+    assert "GetNextArea()" in inc
+    assert '"processing"' in inc
+    assert '"pending"' in inc
+
+    # Load-time reset of stuck processing rows in init.
+    assert '"processing"' in init
+    assert '"pending"' in init
+    assert "UPDATE bridge_action_queue SET status = ?" in init
+
+
+def check_verdict_lifecycle():
+    # Extract the SQL shapes from source first: if the claim/reset
+    # statements leave the scripts, this check fails before simulating.
+    inc = read_script("rgx_bridge_inc.nss")
+    init = read_script("rgx_bridge_init.nss")
+    claim = re.search(
+        r'UPDATE bridge_action_queue SET status = \? WHERE id = "'
+        r" \+ IntToString\(nId\) \+ \" AND status = \?\"", inc)
+    assert claim, "claim UPDATE shape not found in rgx_bridge_inc.nss"
+    assert 'NWNX_SQL_PreparedString(0, "processing")' in inc
+    assert 'NWNX_SQL_PreparedString(1, "pending")' in inc
+    reset = re.search(
+        r'UPDATE bridge_action_queue SET status = \? '
+        r'WHERE status = \?"', init)
+    assert reset, "reset UPDATE shape not found in rgx_bridge_init.nss"
+    verdict = re.search(
+        r"UPDATE bridge_action_queue SET status = \?, result = \?, "
+        r"sent_at = CURRENT_TIMESTAMP WHERE id = ", inc)
+    assert verdict, "verdict UPDATE shape not found in rgx_bridge_inc.nss"
+
+    fd, path = tempfile.mkstemp(suffix=".sqlite3")
+    os.close(fd)
+    os.unlink(path)
+    try:
+        q = BridgeQueue(path)
+        first = q.enqueue("spawn", target_tag="spike_goblin",
+                          location="area1:1:2:3", param="nw_goblin")
+        second = q.enqueue("freeze", target_tag="spike_goblin",
+                           param="10")
+        conn = sqlite3.connect(path)
+
+        # Oldest pending is the first row (poller SELECT shape).
+        row = conn.execute(
+            "SELECT id FROM bridge_action_queue WHERE status = ?"
+            " ORDER BY id ASC LIMIT 1", ("pending",)).fetchone()
+        assert row[0] == first, row
+
+        # Claim affects exactly one row; a second claim affects none.
+        cur = conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", first, "pending"))
+        assert cur.rowcount == 1, cur.rowcount
+        cur = conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", first, "pending"))
+        assert cur.rowcount == 0, cur.rowcount
+
+        # Verdict: terminal status + result + sent_at stamp.
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?, result = ?,"
+            " sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+            ("done", "done: spawn nw_goblin as spike_goblin"
+             " in area1", first))
+        conn.commit()
+        done = q.row(first)
+        assert done["status"] == "done", done
+        assert done["result"].startswith("done: spawn"), done
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}",
+                            done["sent_at"]), done
+
+        # Refused verdict shape.
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", second, "pending"))
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?, result = ?,"
+            " sent_at = CURRENT_TIMESTAMP WHERE id = ?",
+            ("refused", "bad duration: abc", second))
+        conn.commit()
+        refused = q.row(second)
+        assert refused["status"] == "refused", refused
+        assert refused["result"] == "bad duration: abc", refused
+        assert refused["sent_at"], refused
+
+        # Load-reset: a stuck processing row returns to pending.
+        stuck = q.enqueue("inspect", target_tag="spike_goblin")
+        conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE id = ? AND status = ?",
+            ("processing", stuck, "pending"))
+        cur = conn.execute(
+            "UPDATE bridge_action_queue SET status = ?"
+            " WHERE status = ?", ("pending", "processing"))
+        assert cur.rowcount == 1, cur.rowcount
+        conn.commit()
+        assert q.row(stuck)["status"] == "pending"
+
+        # Terminal-state invariant across the whole fixture.
+        statuses = [r[0] for r in conn.execute(
+            "SELECT status FROM bridge_action_queue")]
+        assert set(statuses) <= {"pending", "processing",
+                                 "done", "refused"}, statuses
+        terminal = conn.execute(
+            "SELECT COUNT(*) FROM bridge_action_queue"
+            " WHERE status IN ('done', 'refused')"
+            " AND (sent_at IS NULL OR result IS NULL)").fetchone()
+        assert terminal[0] == 0, terminal
+        q.close()
+    finally:
+        if os.path.exists(path):
+            os.unlink(path)
+
+
+CHECKS = [
+    ("enqueue-shape coverage", check_enqueue_shape),
+    ("static dispatch coverage", check_dispatch_coverage),
+    ("verdict-lifecycle simulation", check_verdict_lifecycle),
+]
+
+
+def main():
+    failures = []
+    for name, fn in CHECKS:
+        try:
+            fn()
+        except AssertionError as e:
+            failures.append(name)
+            print(f"consumer contract: FAIL {name}: {e}")
+        else:
+            print(f"consumer contract: PASS {name}")
+    if failures:
+        print(f"consumer contract test: FAIL ({len(failures)} of "
+              f"{len(CHECKS)} checks failed)")
+        return 1
+    print(f"consumer contract test: PASS ({len(CHECKS)} checks)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
