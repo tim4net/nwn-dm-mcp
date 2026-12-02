@@ -21,7 +21,7 @@ with open(ARCHIVE, "rb") as f:
     raw = f.read(HEADER.size)
     fields = HEADER.unpack(raw)
     filetype = fields[0].rstrip(b"\x00")
-    if filetype not in (b"ERF V1.0", b"MOD V1.0"):
+    if filetype not in (b"ERF V1.0", b"MOD V1.0", b"HAK V1.0"):
         sys.exit("not an ERF/MOD V1.0 archive: %r" % filetype)
     (_langcount, _locstrsize, entrycount, _offloc,
      offkey, offres, _year, _day, _strref) = fields[1:]
