@@ -188,3 +188,28 @@ the vault resref to enter with (default: first in the list).
 The XPS driver (`tools/dm_remote.py`) passes the player
 tools through unchanged; its bridge-DB auto-pairing applies
 to `dm_connect` only.
+
+## GUI client seat (verified 2026-12-02)
+
+The stock GOG client (build 89.8193.37-17, Linux) joined the
+test server with a **generated** CD key and entered the world:
+direct connect, server-vault list, fixture character in-world,
+journal live. In the same session the MCP DM seat was in-world
+alongside it (extended-poll count 2, no cross-talk), which
+completes the shared-session proof in SHARED-SESSION.md: the
+GUI seat is a second character watching, the MCP seat drives.
+A second generated-key player (protocol client, another bot
+account) also joined the same morning; the server log recorded
+all three joins.
+
+The one trap is the key file format. The game binary reads
+`cdkey.ini` in its user directory for a section named after
+the product — `[NWN1]` with `YourKey=<dashed key>`. The
+`[CDKEY]` / `Key1=` layout is the protocol-client convention
+(the MCP loader's); the game ignores it and prompts with an
+"Enter CD-KEY" dialog even when a structurally valid key is
+sitting in the file under the wrong section. With the right
+section there is no prompt: the menu opens straight through
+to multiplayer. A generated key passes this path unchanged —
+the client's local key check is the same checksum the
+generator implements (CDKEY.md).
