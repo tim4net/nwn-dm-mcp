@@ -110,6 +110,53 @@ run then stops at ELC validation ("unuseable skills"),
 a fixture defect, not a protocol one. The DM session
 uses this door to enter the world end-to-end.
 
+**Update (2026-12-02, later):** the player session now
+sends the direct load itself. `PlayerSession` follows the
+select + IFO with (02, 11) for the selected resref,
+because the IFO's NeedCharacter answer never reaches the
+player client: frame-level logging shows the server
+processing the select and the IFO, then sending only
+control frames - the (10, 03) ack and P 02 10 never
+arrive. (The DM client does receive its P 02 10; the
+player path's silence is still unexplained, but waiting
+for the answer cannot work.) With an ELC-legal character
+`player_connect` enters the world end-to-end, traced:
+`ValidateCharacter` ret 0, `LoadCharacterFinish`,
+`SendPMCResponse`, session holds in-world.
+
+**Fixture:** `fixtures/bic/legalplayer1.bic` is that
+ELC-legal character - the kitteh fixture repaired with
+`tools/gff_edit.py`, renamed Legal1, verified in-world
+on the test server from the playbot1 vault (generated
+bot public id 33G34LGF). What was illegal in kitteh, in
+the order `ValidateCharacter` reported it:
+
+- Skills: rank 4 in Paralyze (an unusable skill - no
+  class may take it) and rank 4 in Persuade, over the
+  level-1 cross-class cap of 2 for a druid. Repaired to
+  0 and 2; the freed points are recorded as unspent
+  (SkillPoints 4) in both the character and its level
+  record.
+- Feats: 13 carried against an allowance of 7 for a
+  level-1 wemic druid (the six druid grants in the file
+  - weapon/armor/shield proficiencies, Nature Sense,
+  Animal Companion - plus one general feat). Pruned
+  from both FeatLists: Skill Focus (Hide), the three
+  skill-affinity feats (not granted by the wemic table
+  on this server), Power Attack, and HORSE_MENU;
+  Alertness remains as the general feat.
+- Listing: two vault files whose characters share the
+  name "kitteh" list as one entry - the scan opens both
+  .bics but only the first is listed. The repair renames
+  the fixture's character to Legal1, after which both
+  list.
+- Hygiene: kitteh's items carry PCItem owner stamps
+  naming the (human) account the character came from.
+  In the fixture those stamps are rewritten to the
+  bot's own public id, and a direct strings scan of
+  the raw binary confirms no real public CD key id or
+  account identifier remains.
+
 Live test record (spike, generated bot keys, key auth
 relaxed per the spike-only configuration): a single-bot
 `player_connect` was accepted, the engine log recorded

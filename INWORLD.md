@@ -566,12 +566,21 @@ direct load is in flight.
 - ~~Bridge matrix rows 4/10/11~~ — **done
   2026-12-02**: all three verdicts as expected with a
   DM avatar in-world; the matrix is 19/19.
-- An ELC-legal player fixture: `kitteh.bic` loads
-  through the corrected (02, 11) path but is refused
-  by `ValidateCharacter` ("unuseable skills"). Repair
-  its skill ranks (or generate a legal character) if a
-  player-path in-world run is wanted; the DM path
-  does not need it.
+- ~~An ELC-legal player fixture~~ — **done
+  2026-12-02**: `fixtures/bic/legalplayer1.bic` (the
+  kitteh fixture repaired with `tools/gff_edit.py`:
+  skill ranks capped, feat list pruned to the level-1
+  allowance, renamed to break a character-name listing
+  collision, item owner stamps scrubbed). Verified
+  in-world through the stock `PlayerSession`, traced
+  (`ValidateCharacter` ret 0, `LoadCharacterFinish`,
+  `SendPMCResponse`) — see PLAYER.md. The player
+  session now sends the (02, 11) direct load itself
+  behind the select + IFO, because the IFO's
+  NeedCharacter answer never reaches the player client
+  (frame-level log: control frames only after the
+  list); that non-delivery is the one player-path
+  mystery left, and it no longer blocks entry.
 - The in-world detector's false positive (see the
   follow-up section's caveat): a `Login_Fail` reply
   after an IFO can flip a player session to
