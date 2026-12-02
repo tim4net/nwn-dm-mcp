@@ -142,3 +142,23 @@ on a fresh server auto-creates its DM avatar; a returning bot
 can be offered character selection instead, which changes the
 post-login message flow — playtest harnesses should not assume
 the first-join flow repeats verbatim.
+
+## Spike tester roster
+
+Player-path test bots stood up on the spike rig by the recipe
+above (generated keys; identity dirs under `botwork/` on the
+test machine — full keys never leave the rig). Public ids only:
+
+| Account  | Public id | Character             |
+|----------|-----------|-----------------------|
+| playbot1 | 33G34LGF  | Legal1                |
+| playbot2 | 67MX9UHJ  | Eltharion Moonwatcher |
+| playbot3 | N6DCP6YA  | Tharivol Ironhelm     |
+
+The playbot2/playbot3 characters are the ELC-legal level-1
+fixture build (`fixtures/bic/legalplayer1.bic`) with item
+owner stamps rewritten to each bot's own public id and roster
+names set on the character; the underlying race/class remain
+the fixture's. All three bots are verified in-world on the
+spike (engine log `Joined as Player`), on demand — they are
+not parked in-world between tests.
