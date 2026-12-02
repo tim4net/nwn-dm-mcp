@@ -15,6 +15,7 @@ flow (prototype/dm_client.py run_gate):
 The client connects to whatever host and port the operator
 configures; there is no port-based refusal.
 """
+import collections
 import os
 import queue
 import socket
@@ -32,7 +33,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
-                       parse_character_list, parse_frame)
+                       parse_character_list, parse_chat_payload,
+                       parse_frame)
 
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
@@ -144,6 +146,16 @@ class DMSession:
         self.frames_in = 0
         self.frames_out = 0
         self.chats_sent = 0
+        # Witnessed incoming chat (major 9 receive, parsed on
+        # the hold thread): a bounded buffer of parsed
+        # entries, each stamped with a sequence number and
+        # receive time. Refused chat messages are counted,
+        # never silently dropped.
+        self._chat_buffer = collections.deque(maxlen=200)
+        self._chat_lock = threading.Lock()
+        self._chat_seq = 0
+        self.chats_received = 0
+        self.chats_refused = 0
         # character-list / entry state (INWORLD.md): after the
         # flood the server sends the DM vault character list
         # (P 11 02); when it names a character the session
@@ -348,6 +360,8 @@ class DMSession:
                     if (0x01, 0x03) in kinds:
                         self.server_status_at = time.time()
                     self._handle_data_payload(payload)
+                if fr["type"] in (0x0A, 0x4A):
+                    self._capture_chat(payload)
                 if fr["type"] == 0x10:
                     last_send = self._send_control()
         finally:
@@ -355,6 +369,41 @@ class DMSession:
                 if self.state != "disconnecting":
                     self.state = "disconnected"
             sess.close()
+
+    def _capture_chat(self, payload: bytes):
+        """Parse incoming chat (major 9) out of one DATA frame
+        payload into the witness buffer. Runs on the hold
+        thread for both session classes; a parse failure is
+        counted as a refusal and never breaks the hold loop."""
+        try:
+            entries, refusals = parse_chat_payload(payload)
+        except Exception:
+            with self._chat_lock:
+                self.chats_refused += 1
+            return
+        if not entries and not refusals:
+            return
+        now = time.time()
+        with self._chat_lock:
+            for entry in entries:
+                self._chat_seq += 1
+                entry["seq"] = self._chat_seq
+                entry["received_at"] = now
+                self._chat_buffer.append(entry)
+            self.chats_received += len(entries)
+            self.chats_refused += len(refusals)
+
+    def chat_tail(self, limit: int = 20, since_seq=None) -> list:
+        """The most recent witnessed chat entries, oldest
+        first. since_seq restricts to entries after that
+        sequence number (for polling without re-reading)."""
+        limit = max(1, min(int(limit), 200))
+        with self._chat_lock:
+            entries = list(self._chat_buffer)
+        if since_seq is not None:
+            entries = [e for e in entries
+                       if e["seq"] > int(since_seq)]
+        return entries[-limit:]
 
     # ---------------------------------------------------- subclass hooks
 
@@ -470,6 +519,8 @@ class DMSession:
                 "frames_in": self.frames_in,
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
+                "chats_received": self.chats_received,
+                "chats_refused": self.chats_refused,
                 "last_error": self.last_error,
             }
         st["connected_for_s"] = (

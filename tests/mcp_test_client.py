@@ -20,8 +20,11 @@ import sys
 import time
 
 EXPECTED_TOOLS = {"dm_connect", "dm_disconnect", "dm_status",
-                  "dm_who", "dm_say", "dm_jump", "dm_spawn",
-                  "dm_freeze", "dm_inspect"}
+                  "dm_who", "dm_say", "dm_chat_tail", "dm_jump",
+                  "dm_spawn", "dm_freeze", "dm_inspect",
+                  "player_connect", "player_disconnect",
+                  "player_status", "player_say",
+                  "player_chat_tail"}
 
 
 class Client:

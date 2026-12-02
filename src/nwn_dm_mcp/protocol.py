@@ -314,3 +314,322 @@ def parse_character_list(payload: bytes) -> list:
         # layout) to land on the next entry.
         pos = after + 20 + 25
     return out
+
+
+# ---------------------------------------------------------------- chat receive
+
+class ChatParseError(ValueError):
+    """A server chat message could not be parsed. The message
+    is refused and counted, never guessed at."""
+
+
+# Receive-side chat minors (COMMANDS.md SS6, handler
+# HandleServerToPlayerChat): minor -> (channel, payload form).
+# Short form: OBJECTID speaker + CExoString text. Full form:
+# OBJECTID + text + Vector + BOOL + LocString + LocString +
+# BOOL + CExoString. Server tell is a bare CExoString.
+# Minor 0x0e is silent shout here (it is the DM channel on the
+# send side - direction-dependent).
+CHAT_CHANNELS = {
+    1: ("talk", "short"),
+    2: ("shout", "full"),
+    3: ("whisper", "short"),
+    4: ("tell", "full"),
+    5: ("server_tell", "server_tell"),
+    6: ("party", "full"),
+    0x0E: ("silent_shout", "full"),
+    0x11: ("dm_talk", "full"),
+    0x13: ("dm_whisper", "full"),
+    0x1E: ("dm_silent_shout", "full"),
+}
+
+# OBJECTID value NWN uses for "no object"; a chat speaker can
+# carry it (system-originated lines).
+OBJECT_INVALID = 0x7F000000
+
+
+def _decode_chat_text(raw: bytes):
+    """Decode chat text bytes. EE chat is expected to be
+    UTF-8; fall back to latin-1 (a lossless byte mapping) so
+    legacy-encoded text is witnessed, never dropped."""
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return raw.decode("latin-1"), "latin-1"
+
+
+def _read_u32(body: bytes, pos: int, what: str):
+    if pos + 4 > len(body):
+        raise ChatParseError(f"truncated {what}")
+    return int.from_bytes(body[pos:pos + 4], "little"), pos + 4
+
+
+def _read_cexostring(body: bytes, pos: int, what: str):
+    n, pos = _read_u32(body, pos, what + " length")
+    if pos + n > len(body):
+        raise ChatParseError(
+            f"{what} length {n} overruns message body")
+    text, enc = _decode_chat_text(body[pos:pos + n])
+    return text, enc, pos + n
+
+
+class _BitReader:
+    """Bit reader for the full-form chat tail.
+
+    ASSUMPTION (needs spike-capture confirmation): bits are
+    packed LSB-first within each byte, matching the usual
+    CNWMessage bit order, and multi-bit fields are written
+    least-significant bit first. COMMANDS.md establishes that
+    BOOL is a single bit in this write layer; the bit order
+    itself was not pinned down."""
+
+    def __init__(self, data: bytes):
+        self._data = data
+        self._bitpos = 0
+
+    def remaining_bits(self) -> int:
+        return len(self._data) * 8 - self._bitpos
+
+    def read_bits(self, n: int) -> int:
+        if self.remaining_bits() < n:
+            raise ChatParseError("truncated chat tail")
+        value = 0
+        for i in range(n):
+            byte = self._data[self._bitpos >> 3]
+            bit = (byte >> (self._bitpos & 7)) & 1
+            value |= bit << i
+            self._bitpos += 1
+        return value
+
+    def read_bool(self) -> bool:
+        return bool(self.read_bits(1))
+
+    def read_u32(self) -> int:
+        return self.read_bits(32)
+
+    def read_bytes(self, n: int) -> bytes:
+        return bytes(self.read_bits(8) for _ in range(n))
+
+
+def _read_locstring_uncertain(br: _BitReader):
+    """Read one LocString under a stated hypothesis.
+
+    ASSUMPTION (needs spike-capture confirmation): the
+    message-layer LocString mirrors the GFF CExoLocString -
+    u32 stringref, u32 entry count, then per entry u32
+    language + u32 length + text bytes. If that shape does
+    not validate, a second hypothesis (u32 stringref + one
+    CExoString) is tried. Either way the result is marked
+    uncertain by the caller; the raw tail is always kept."""
+    start = br._bitpos
+    try:
+        strref = br.read_u32()
+        count = br.read_u32()
+        if count > 64:
+            raise ChatParseError("locstring count implausible")
+        entries = []
+        for _ in range(count):
+            lang = br.read_u32()
+            n = br.read_u32()
+            if n > 4096:
+                raise ChatParseError("locstring text implausible")
+            text, _enc = _decode_chat_text(br.read_bytes(n))
+            entries.append((lang, text))
+        return {"strref": strref, "entries": entries,
+                "text": entries[0][1] if entries else None,
+                "shape": "gff"}
+    except ChatParseError:
+        br._bitpos = start
+    strref = br.read_u32()
+    n = br.read_u32()
+    if n > 4096:
+        raise ChatParseError("locstring text implausible")
+    text, _enc = _decode_chat_text(br.read_bytes(n))
+    return {"strref": strref, "entries": [(0, text)],
+            "text": text, "shape": "strref+string"}
+
+
+def _plausible_text(text) -> bool:
+    return text is not None and all(
+        c.isprintable() or c in " \t" for c in text)
+
+
+def _parse_chat_tail_uncertain(tail: bytes) -> dict:
+    """Parse a full-form chat tail (Vector, BOOL, LocString,
+    LocString, BOOL, CExoString) under stated assumptions.
+
+    ASSUMPTIONS (each needs spike-capture confirmation):
+    FLOAT is a 32-bit IEEE-754 value read through the bit
+    layer (COMMANDS.md calls WriteFLOAT compressed; if the
+    compression changes the width, this parse fails its
+    exact-consumption check and the tail stays raw), bits
+    are LSB-first (see _BitReader), and LocString follows
+    _read_locstring_uncertain. The parse only succeeds when
+    every field validates AND the tail is consumed exactly
+    (final-byte padding aside), so a wrong assumption yields
+    'tail unparsed', never invented names or positions."""
+    br = _BitReader(tail)
+    position = []
+    for _ in range(3):
+        v = struct.unpack("<f", br.read_bytes(4))[0]
+        if v != v or v in (float("inf"), float("-inf")) \
+                or abs(v) > 100000.0:
+            raise ChatParseError("speaker position implausible")
+        position.append(round(v, 3))
+    flag1 = br.read_bool()
+    name1 = _read_locstring_uncertain(br)
+    name2 = _read_locstring_uncertain(br)
+    flag2 = br.read_bool()
+    n = br.read_u32()
+    if n > 8192:
+        raise ChatParseError("trailing string implausible")
+    trailing, _enc = _decode_chat_text(br.read_bytes(n))
+    if br.remaining_bits() >= 8:
+        raise ChatParseError("chat tail not consumed exactly")
+    for nm in (name1, name2):
+        if nm["text"] is not None and not _plausible_text(nm["text"]):
+            raise ChatParseError("speaker name implausible")
+    if trailing and not _plausible_text(trailing):
+        raise ChatParseError("trailing string implausible")
+    return {
+        "position": tuple(position),
+        "flags": (flag1, flag2),
+        "name_forms": (name1, name2),
+        "speaker_name": name1["text"] or name2["text"],
+        "trailing": trailing,
+    }
+
+
+def parse_chat_message(message: bytes) -> dict:
+    """Parse one server chat message ('P' 9 <minor>, the
+    length-fielded server form) into a chat entry dict.
+
+    The head (speaker OBJECTID + text, or the bare server-
+    tell string) is byte-aligned and parsed strictly: a
+    malformed head raises ChatParseError. The full-form
+    tail is decoded best-effort under the assumptions in
+    _parse_chat_tail_uncertain; a tail that does not
+    validate leaves the entry with tail_parsed False and
+    the raw tail preserved - the witnessed text is never
+    held hostage to the tail."""
+    if len(message) < 7:
+        raise ChatParseError("chat message too short")
+    if message[0] != 0x50:
+        raise ChatParseError("not a server ('P') message")
+    if message[1] != 9:
+        raise ChatParseError(
+            f"not a chat message (major {message[1]})")
+    minor = message[2]
+    if minor not in CHAT_CHANNELS:
+        raise ChatParseError(f"unknown chat minor {minor}")
+    mlen = int.from_bytes(message[3:7], "little")
+    if mlen < 6 or 1 + mlen > len(message):
+        raise ChatParseError("chat message length inconsistent")
+    body = message[7:1 + mlen]
+    channel, form = CHAT_CHANNELS[minor]
+    entry = {
+        "channel": channel,
+        "minor": minor,
+        "form": form,
+        "speaker_id": None,
+        "speaker_name": None,
+        "text": None,
+        "text_encoding": None,
+        "position": None,
+        "flags": None,
+        "name_forms": None,
+        "trailing": None,
+        "tail_parsed": False,
+        "tail_uncertain": False,
+        "tail_raw": b"",
+        "notes": [],
+    }
+    if form == "server_tell":
+        text, enc, pos = _read_cexostring(body, 0, "server tell")
+        entry["text"], entry["text_encoding"] = text, enc
+        if pos < len(body):
+            entry["tail_raw"] = body[pos:]
+            entry["notes"].append(
+                "unexpected bytes after server-tell string")
+        else:
+            entry["tail_parsed"] = True
+        return entry
+    speaker, pos = _read_u32(body, 0, "speaker OBJECTID")
+    entry["speaker_id"] = speaker
+    text, enc, pos = _read_cexostring(body, pos, "chat text")
+    entry["text"], entry["text_encoding"] = text, enc
+    tail = body[pos:]
+    entry["tail_raw"] = tail
+    if form == "short":
+        if tail:
+            entry["notes"].append(
+                "unexpected tail on short-form chat minor")
+        else:
+            entry["tail_parsed"] = True
+        return entry
+    # full form
+    if not tail:
+        entry["notes"].append("full-form chat tail missing")
+        return entry
+    try:
+        parsed = _parse_chat_tail_uncertain(tail)
+    except ChatParseError as e:
+        entry["notes"].append(f"chat tail unparsed: {e}")
+        return entry
+    entry.update(parsed)
+    entry["tail_parsed"] = True
+    entry["tail_uncertain"] = True
+    return entry
+
+
+def parse_chat_payload(payload: bytes):
+    """Extract and parse every server chat message in one
+    frame payload. Returns (entries, refusals): refusals is
+    a list of (offset, reason) for length-fielded major-9
+    messages whose head did not parse.
+
+    The payload is walked by the length field first. If the
+    walk desyncs (a schema-less bare message in the bundle),
+    the remainder is scanned for chat signatures; scan hits
+    are speculative, so only hits that parse cleanly are
+    accepted and failed hits are skipped silently (they are
+    most likely signature bytes inside another message's
+    body)."""
+    entries, refusals = [], []
+    pos, n = 0, len(payload)
+    desync_at = None
+    while pos + 7 <= n:
+        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
+        if mlen < 6 or pos + 1 + mlen > n:
+            desync_at = pos
+            break
+        if payload[pos] == 0x50 and payload[pos + 1] == 9:
+            try:
+                entries.append(parse_chat_message(
+                    payload[pos:pos + 1 + mlen]))
+            except ChatParseError as e:
+                refusals.append((pos, str(e)))
+        pos += 1 + mlen
+    if desync_at is None and pos < n:
+        desync_at = pos
+    if desync_at is not None:
+        scan = desync_at
+        while scan + 7 <= n:
+            hit = payload.find(b"P\x09", scan)
+            if hit < 0 or hit + 7 > n:
+                break
+            if payload[hit + 2] not in CHAT_CHANNELS:
+                scan = hit + 1
+                continue
+            mlen = int.from_bytes(
+                payload[hit + 3:hit + 7], "little")
+            if mlen < 6 or hit + 1 + mlen > n:
+                scan = hit + 1
+                continue
+            try:
+                entries.append(parse_chat_message(
+                    payload[hit:hit + 1 + mlen]))
+                scan = hit + 1 + mlen
+            except ChatParseError:
+                scan = hit + 1
+    return entries, refusals

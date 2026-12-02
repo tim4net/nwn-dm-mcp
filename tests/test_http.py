@@ -110,9 +110,10 @@ def main():
         names = {t["name"] for t in resp["result"]["tools"]}
         assert names == {
             "dm_connect", "dm_disconnect", "dm_status", "dm_who",
-            "dm_say", "dm_jump", "dm_spawn", "dm_freeze", "dm_inspect",
+            "dm_say", "dm_chat_tail", "dm_jump", "dm_spawn",
+            "dm_freeze", "dm_inspect",
             "player_connect", "player_disconnect", "player_status",
-            "player_say",
+            "player_say", "player_chat_tail",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

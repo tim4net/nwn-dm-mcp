@@ -20,11 +20,12 @@ messages; diagnostics go to stderr.
 
 Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
-                            dm_who, dm_say
+                            dm_who, dm_say, dm_chat_tail
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
   player (session core):    player_connect, player_disconnect,
-                            player_status, player_say
+                            player_status, player_say,
+                            player_chat_tail
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -202,7 +203,9 @@ def tool_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}")
+                 f"{st['chats_sent']}, received: "
+                 f"{st['chats_received']} "
+                 f"({st['chats_refused']} refused)")
     lines.append(f"Bridge DB: "
                  f"{CTX.bridge_db or 'not configured'}")
     if st["last_error"]:
@@ -262,10 +265,68 @@ def tool_say(args):
         raise ToolError(str(e))
     return _text(
         "DM chat queued on the session (sent on the next hold-loop "
-        "tick). Caveat: server-side delivery of client chat is "
-        "not yet witness-verified (AUTH.md SS7) - the test "
-        "server logs no client chat and CD-key auth prevents a "
-        "fabricated witness client.")
+        "tick). Witness delivery with dm_chat_tail on this seat "
+        "or player_chat_tail on the paired player seat - the "
+        "server logs no client chat (AUTH.md SS7).")
+
+
+def _chat_tail_text(session, label, args):
+    try:
+        limit = int(args.get("limit") or 20)
+    except (TypeError, ValueError):
+        raise ToolError("'limit' must be an integer")
+    since_seq = args.get("since_seq")
+    if since_seq is not None:
+        try:
+            since_seq = int(since_seq)
+        except (TypeError, ValueError):
+            raise ToolError("'since_seq' must be an integer")
+    entries = session.chat_tail(limit=limit, since_seq=since_seq)
+    st = session.status()
+    lines = [
+        f"Chat witnessed by the {label} session "
+        f"({st['chats_received']} received, "
+        f"{st['chats_refused']} refused; showing "
+        f"{len(entries)}):"]
+    if not entries:
+        lines.append(
+            "No chat witnessed yet. Incoming chat is parsed "
+            "while the session is connected; NPC barks and "
+            "player talk appear here as they arrive.")
+        return _text("\n".join(lines))
+    saw_uncertain_tail = False
+    for e in entries:
+        if e["speaker_id"] is None:
+            who = "server"
+        elif e["speaker_name"]:
+            who = (f"{e['speaker_name']} "
+                   f"(0x{e['speaker_id']:08x})")
+        else:
+            who = f"0x{e['speaker_id']:08x}"
+        line = f"#{e['seq']} [{e['channel']}] {who}: {e['text']}"
+        if e["position"] is not None:
+            x, y, z = e["position"]
+            line += f" @ ({x}, {y}, {z})"
+        if e["form"] == "full" and not e["tail_parsed"]:
+            line += " (tail unparsed)"
+        if e["tail_uncertain"]:
+            saw_uncertain_tail = True
+        lines.append(line)
+    if saw_uncertain_tail:
+        lines.append(
+            "Note: speaker names and positions come from the "
+            "full-form chat tail, decoded under stated "
+            "assumptions pending spike-capture confirmation "
+            "(speaker id, channel, and text are exact).")
+    return _text("\n".join(lines))
+
+
+def tool_chat_tail(args):
+    return _chat_tail_text(CTX.session, "DM", args)
+
+
+def tool_player_chat_tail(args):
+    return _chat_tail_text(CTX.player, "player", args)
 
 
 def _load_cdkey_and_flood(args):
@@ -398,7 +459,9 @@ def tool_player_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}")
+                 f"{st['chats_sent']}, received: "
+                 f"{st['chats_received']} "
+                 f"({st['chats_refused']} refused)")
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -414,9 +477,10 @@ def tool_player_say(args):
         raise ToolError(str(e))
     return _text(
         "Player chat queued on the session (wire message 9/1, "
-        "sent on the next hold-loop tick). Caveat: server-side "
-        "delivery of client chat is not yet witness-verified "
-        "(the test server logs no client chat).")
+        "sent on the next hold-loop tick). Witness delivery "
+        "with player_chat_tail on this seat or dm_chat_tail "
+        "on the paired DM seat - the server logs no client "
+        "chat.")
 
 
 def _bridge_enqueue(action, fields):
@@ -544,17 +608,38 @@ TOOLS = [
     {
         "name": "dm_say",
         "description": "Send a DM chat message (wire message "
-                       "9/14, per AUTH.md SS7). Note: server-side "
-                       "delivery of client chat is not yet "
-                       "witness-verified - the test server logs no "
-                       "client chat and key auth prevents a "
-                       "fabricated witness.",
+                       "9/14, per AUTH.md SS7). Witness delivery "
+                       "with dm_chat_tail / player_chat_tail - "
+                       "the server logs no client chat.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
             "required": ["text"],
         },
         "handler": tool_say,
+    },
+    {
+        "name": "dm_chat_tail",
+        "description": "Read chat witnessed by the DM session: "
+                       "incoming major-9 messages (talk, shout, "
+                       "whisper, tell, party, DM channels, "
+                       "server tells) parsed as they arrive, "
+                       "with speaker OBJECTID, channel, and "
+                       "text. 'limit' caps the entries returned "
+                       "(default 20, max 200); 'since_seq' "
+                       "returns only entries after that "
+                       "sequence number. Speaker names and "
+                       "positions from full-form tails are "
+                       "decoded under stated assumptions pending "
+                       "spike-capture confirmation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer"},
+                "since_seq": {"type": "integer"},
+            },
+        },
+        "handler": tool_chat_tail,
     },
     {
         "name": "dm_jump",
@@ -669,16 +754,40 @@ TOOLS = [
         "name": "player_say",
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
-                       "to be in-world. Note: server-side delivery "
-                       "of client chat is not yet "
-                       "witness-verified - the test server logs no "
-                       "client chat.",
+                       "to be in-world. Witness delivery with "
+                       "player_chat_tail / dm_chat_tail - the "
+                       "server logs no client chat.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
             "required": ["text"],
         },
         "handler": tool_player_say,
+    },
+    {
+        "name": "player_chat_tail",
+        "description": "Read chat witnessed by the player "
+                       "session: incoming major-9 messages "
+                       "(talk, shout, whisper, tell, party, DM "
+                       "channels, server tells) parsed as they "
+                       "arrive, with speaker OBJECTID, channel, "
+                       "and text. This is the witness layer for "
+                       "NPC barks and paired-seat chat checks. "
+                       "'limit' caps the entries returned "
+                       "(default 20, max 200); 'since_seq' "
+                       "returns only entries after that "
+                       "sequence number. Speaker names and "
+                       "positions from full-form tails are "
+                       "decoded under stated assumptions pending "
+                       "spike-capture confirmation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer"},
+                "since_seq": {"type": "integer"},
+            },
+        },
+        "handler": tool_player_chat_tail,
     },
 ]
 
