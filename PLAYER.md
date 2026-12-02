@@ -97,6 +97,19 @@ walker only partially parses. The login, list, and select
 steps above are live-verified; the entry step is
 construction-verified against the binary only.
 
+**Update (2026-12-02, INWORLD.md):** the entry step is
+now understood. The IFO request can only enter with a
+staged character, and nothing stages one for a vault
+character. The working door is the direct load (2, 17):
+the server registers the connection's vault directory
+and loads the named .bic itself, provided the typed
+CResRef body is value-first (16-byte field, then the
+0x0d tag). Traced live: the load chain completes
+(`LoadCreatureData` ret 0) — for the player fixture the
+run then stops at ELC validation ("unuseable skills"),
+a fixture defect, not a protocol one. The DM session
+uses this door to enter the world end-to-end.
+
 Live test record (spike, generated bot keys, key auth
 relaxed per the spike-only configuration): a single-bot
 `player_connect` was accepted, the engine log recorded

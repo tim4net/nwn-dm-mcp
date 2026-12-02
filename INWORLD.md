@@ -22,6 +22,13 @@ door is still open but unattempted. The client now performs
 the full select + entry choreography (this change), so the
 remaining work is server-side.**
 
+**Resolution (2026-12-02): in-world entry works — see
+"The follow-up probe" below. The 0xf917 failure was our
+own wire form (the typed resref's tag byte baked into
+the resref), not a server-side wall; with the corrected
+body the (02, 11) direct load enters the world, and the
+bridge matrix is complete at 19/19.**
+
 ## What the server actually sends after the flood
 
 On a DM login, after the settings flood the server sends
@@ -410,6 +417,106 @@ ctor, `CRes::Demand`, `ReadCResRef`, `ExpectType`,
 `MessageReadUnderflow`, `MessageReadOverflow`,
 `AddCharListRequest` (internal).
 
+## The follow-up probe — 2026-12-02: the wall was the wire form
+
+Trace v22 (the v18 hook set plus argument decoding for
+`AddResourceDirectory` / `RemoveResourceDirectory`, the
+`CResGFF` constructor, `CRes::Demand`, and
+`GetResObject`) on a fresh spike instance, with warm-up
+logins, same-session registration tests, and a body-form
+matrix for the typed resref. **Verdict: in-world DM
+entry works.** The 0xf917 wall was never the resource
+manager's directory registration — it was our resref
+arriving with the 0x0d type tag baked into its first
+byte. Details:
+
+**Warm-up / first-use race — not reproduced.** On a
+fresh server process, five player logins over ~6
+minutes all listed `kitteh` (and 2/2 on a second fresh
+instance the same night). Every list scan traced
+identically: `SendCharList` →
+`AddResourceDirectory("SERVERVAULT:<public-id>", flags
+0x4d3f640)` → `CResGFF` open of the .bic →
+`RemoveResourceDirectory`, all within ~1 ms. The
+23:50 UTC empty-list observation remains unexplained,
+but it is not a deterministic first-use-after-restart
+effect.
+
+**Same-session registration (player) — does not
+carry.** The per-account registration lives only
+inside the list scan (~1 ms), so a (02, 02) sent
+seconds later in the same session inherits nothing.
+Its own path re-registers only the bare
+`SERVERVAULT:` (remove + add traced) and
+`LoadCreatureData` fails 0xf917 — with and without an
+in-session (11, 01) list re-request first. (02, 0e)
+bails inside `LoadCharacterStart` before any load
+(immediate `Login_Fail`). (02, 11) **does** take the
+per-account branch — `AddResourceDirectory` with the
+connection's public id, then `LoadServerCharacter
+(resref, 1)` — and still failed 0xf917. Registration
+was never the whole story.
+
+**The actual defect — the resref itself.** The
+`CResGFF` trace shows the load path's resref as
+`"\x0dkitteh"`: the tag-first body
+(`[0x0d][16-byte field]`) arrives with the tag byte
+inside the resref's first byte. (The list path's
+resref, built from the filename, is clean — which is
+why listing always worked when loading didn't.) No
+directory registration can satisfy a lookup for a file
+named `"\x0dkitteh"`. The typed field in this stream
+is **value-first**: body = `[16-byte resref
+field][0x0d]` loads cleanly. Tag-absent bails silently
+at `ExpectType`; tag-first shifts the resref;
+value-first works. (`build_login_load_character` in
+protocol.py builds the working form.)
+
+**The corrected (02, 11) chain.** AddResDir
+(per-account) → `CResGFF` clean resref →
+`LoadCreatureData` ret 0 → `LoadServerCharacter`
+flag=1 ret 0. Two different endings after that:
+
+- *Player:* the chain stops at `ValidateCharacter`
+  ret 0xf947. The engine log says why: "Invalid
+  character - player login refused. Character has
+  unuseable skills." — `kitteh.bic` is ELC-illegal on
+  this server. A fixture defect, not a protocol
+  problem; the player load pipeline itself works.
+- *DM:* `ValidateCharacter` is not called in this
+  chain. Both DM vault characters loaded:
+  `LoadCharacterFinish` fired, the server announced
+  the character (`SendPMCResponse`) and materialized
+  its inventory, and the client reported in-world.
+
+**DM same-session test.** The DM's (11, 01) produced
+no list scan and no registration at all — there is
+nothing for it to trigger; the DM list send is the
+short-circuit. DM (02, 02) re-registers the bare
+`SERVERVAULT:` (the type-2 format's public-id part is
+empty for the DM connection) → 0xf917. DM (02, 11)
+formats the DM's public id correctly and, with the
+corrected body, loads.
+
+**End-to-end.** `dm_connect` through the XPS driver
+now lands in-world (`dm_status` phase `in-world`).
+The bridge consumer's three blocked matrix rows were
+retested with the DM avatar in-world (goblin
+respawned as the row-1 setup): row 4 **done** ("jump
+<dm avatar> to RiverthrowVillageSquare at
+spike_goblin"), rows 10 and 11 **refused** with the
+expected "bad location" verdicts. The 19-row matrix
+is complete: 19/19.
+
+**Detector caveat.** The player session's in-world
+heuristic flipped to in-world once when the
+`Login_Fail` response to a manual (02, 02) arrived
+after an IFO had been sent — the trace showed +0xd0
+at -1 throughout and no load. A lone in-world flip
+after a failed manual load is suspect; the
+trace-grade witnesses for a real entry are
+`LoadCharacterFinish` + `SendPMCResponse`.
+
 ## What changed in the client
 
 `DMSession` now performs the returning-DM choreography
@@ -434,26 +541,42 @@ before (nothing to select). The moment the server lists
 and stages a DM character, `dm_connect` completes the
 flow with no further client work.
 
+**Direct load (2026-12-02).** The choreography above
+never fires for a DM on this build — the list is empty
+by construction, so there is nothing to select and
+nothing gets staged. `DMSession` now also sends the
+direct server-vault load (02, 11,
+`build_login_load_character`) for the configured
+character when the list arrives without selecting one:
+the server registers the connection's vault directory
+itself and loads the .bic, no list entry and no staged
+character required. That is the path that reaches
+in-world (see the follow-up probe section above);
+`dm_status` reports phase `entry-requested` while the
+direct load is in flight.
+
 ## Still owed (server-side / rig)
 
-- **The resman wall.** Diagnose why the spike's
-  resource manager cannot open .bic files from the
-  servervault (list and load, DM and player). Sharpest
-  next step: compare against the live server, where
-  players enter daily — same build, working load. Also
-  re-test the player list after warm-up (first-use race
-  after restart is still an open variable), and test
-  whether the (02, 02) load works when the per-account
-  directory is registered first (e.g. by a player-list
-  request immediately before the load, or a minor 0x0e /
-  0x11 variant, which share the bitmask path). The
-  (31, 01) candidate is closed; the staging trigger is
-  no longer the question — the (02, 02) door reaches
-  `LoadCharacterStart` without any staging, and the
-  blocker is the .bic lookup.
-- Re-run the bridge consumer's DM-jump matrix rows (the
-  three rows blocked on "no DM avatar in world") once a
-  DM avatar exists.
+- ~~The resman wall~~ — **resolved 2026-12-02** (see
+  the follow-up probe section): the lookup failed
+  because the resref arrived with its type tag baked
+  in, not because of directory registration. The
+  warm-up question is closed with it (race not
+  reproduced). The live-server comparison is moot.
+- ~~Bridge matrix rows 4/10/11~~ — **done
+  2026-12-02**: all three verdicts as expected with a
+  DM avatar in-world; the matrix is 19/19.
+- An ELC-legal player fixture: `kitteh.bic` loads
+  through the corrected (02, 11) path but is refused
+  by `ValidateCharacter` ("unuseable skills"). Repair
+  its skill ranks (or generate a legal character) if a
+  player-path in-world run is wanted; the DM path
+  does not need it.
+- The in-world detector's false positive (see the
+  follow-up section's caveat): a `Login_Fail` reply
+  after an IFO can flip a player session to
+  "in-world". Tighten the pre-world kind set or
+  require a stronger signal.
 - Capture a genuine (2, 04) upload at the net layer if
   the upload door is ever needed (first-entry on a server
   where the DM has no vault character at all). The
@@ -465,4 +588,6 @@ flow with no further client work.
   accepted wire form needs a live client observed
   mid-upload.
 - A witness for "our avatar exists" that is stronger
-  than P 31 03 (see the caveat above).
+  than P 31 03 (see the caveat above). Trace-side,
+  `LoadCharacterFinish` + `SendPMCResponse` is that
+  witness; a client-side equivalent is still owed.
