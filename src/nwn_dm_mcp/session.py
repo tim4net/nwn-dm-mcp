@@ -28,6 +28,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        PLAYER_CTX, build_bncs, build_bnvs,
                        build_character_select,
                        build_dm_chat, build_frame, build_login_ifo,
+                       build_login_load_character,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
@@ -155,6 +156,7 @@ class DMSession:
         self._select_sent = False
         self._ifo_sent = False
         self._ifo_confirmed = False
+        self._direct_load_sent = False
         # hold-thread-owned frame bookkeeping
         self._next_id = 0
         self._last_ack = 0xFFFF
@@ -179,6 +181,7 @@ class DMSession:
         self._select_sent = False
         self._ifo_sent = False
         self._ifo_confirmed = False
+        self._direct_load_sent = False
         try:
             # A cleartext poll first: names the server for status,
             # and fails fast if the target does not answer at all.
@@ -379,6 +382,14 @@ class DMSession:
                 if chars:
                     self.characters = chars
                     self._maybe_select()
+                if not self._ifo_sent \
+                        and not self._direct_load_sent \
+                        and self._want_character:
+                    # The DM list is empty by construction on
+                    # this build (INWORLD.md), so a configured
+                    # DM character is never listed - load it
+                    # directly from the server vault instead.
+                    self._send_direct_load(self._want_character)
 
     def _maybe_select(self):
         """Select a listed vault character and send the
@@ -407,6 +418,18 @@ class DMSession:
         self._select_sent = True
         self._send_data(0x4A, DM_LOGIN_IFO)
         self._ifo_sent = True
+
+    def _send_direct_load(self, resref):
+        """Load a server-vault character directly with
+        (02, 11) (build_login_load_character): the server
+        registers the connection's vault directory itself
+        and loads the named .bic - no list entry and no
+        staged character required (INWORLD.md). This is
+        the only DM entry path that works on this build,
+        whose DM character list is empty by construction."""
+        self.selected_character = resref
+        self._send_data(0x4A, build_login_load_character(resref))
+        self._direct_load_sent = True
 
     # ------------------------------------------------------------ actions
 
@@ -463,7 +486,7 @@ class DMSession:
         st["ifo_confirmed"] = self._ifo_confirmed
         if self.state == "in-world":
             st["phase"] = "in-world"
-        elif self._ifo_sent:
+        elif self._ifo_sent or self._direct_load_sent:
             st["phase"] = "entry-requested"
         elif self.characters:
             st["phase"] = "character-list"

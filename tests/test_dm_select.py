@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "src"))
 
-from nwn_dm_mcp.protocol import build_character_select  # noqa: E402
+from nwn_dm_mcp.protocol import (build_character_select,  # noqa: E402
+                                 build_login_load_character)
 from nwn_dm_mcp.session import DM_LOGIN_IFO, DMSession  # noqa: E402
 
 
@@ -75,16 +76,37 @@ def main():
     s._handle_data_payload(lst)
     assert s.selected_character == "seconddm", s.selected_character
 
-    # Configured resref not in the list: nothing is sent.
+    # Configured resref not in the list: the character is
+    # loaded directly from the server vault with (02, 11) -
+    # the DM list is empty by construction on this build,
+    # so a configured DM character is normally not listed
+    # at all (INWORLD.md).
     s = FakeSession()
     s._want_character = "nosuchdm"
     s._handle_data_payload(lst)
-    assert s.sent == [] and s.selected_character is None
+    assert s.sent == [
+        (0x4A, build_login_load_character("nosuchdm"))], s.sent
+    assert s.selected_character == "nosuchdm"
 
-    # Empty list: nothing is sent.
+    # Empty list, nothing configured: nothing is sent.
     s = FakeSession()
     s._handle_data_payload(char_list([]))
     assert s.sent == [] and s.characters == []
+
+    # Empty list with a configured character: direct load.
+    s = FakeSession()
+    s._want_character = "testdm"
+    s._handle_data_payload(char_list([]))
+    assert s.sent == [
+        (0x4A, build_login_load_character("testdm"))], s.sent
+    assert s.selected_character == "testdm"
+    assert s.status()["phase"] == "entry-requested"
+
+    # The direct-load body is the 16-byte resref field with
+    # the 0x0d type tag trailing (value-first typed field).
+    msg = build_login_load_character("testdm")
+    assert msg[:3] == b"p\x02\x11"
+    assert msg[7:] == b"testdm".ljust(16, b"\x00") + b"\x0d"
 
     # Status surfaces the entry state.
     s = FakeSession()

@@ -268,6 +268,20 @@ def build_login_ifo() -> bytes:
     return build_message(0x02, 0x0F, b"")
 
 
+def build_login_load_character(resref: str) -> bytes:
+    """Direct server-vault character load (2, 17): the server
+    registers SERVERVAULT:<public-id> for the connection and
+    loads the named .bic itself - the DM entry path that
+    works (INWORLD.md). The CResRef is a typed field, and in
+    this message stream the value precedes its type tag: the
+    body is the fixed 16-byte resref field followed by the
+    0x0d tag byte. Tag-first arrives with the tag baked into
+    the resref's first byte, and the load fails inside the
+    server's resource manager."""
+    body = resref.encode().ljust(16, b"\x00")[:16] + b"\x0d"
+    return build_message(0x02, 0x11, body)
+
+
 def parse_character_list(payload: bytes) -> list:
     """Parse a server character-list message (P 11 02) into
     (name, resref) pairs. Entry layout (observed live,
