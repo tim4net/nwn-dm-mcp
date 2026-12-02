@@ -217,7 +217,7 @@ The handler dispatches exactly the minors the server senders
 
 | Minor | Message | Payload sketch |
 |---|---|---|
-| 0x02 | Object list (reply to (31, 0x01)) | OBJECTID area, INT, INT, then per object: OBJECTID, LocString name, LocString, SHORT, SHORT, BOOL × 6 |
+| 0x02 | Object list — DM-handler reply (decompile dispatch table; **not** the wire answer to the bare PlayModule (31, 0x01) request — that is (31, 0x03), see roster note) | OBJECTID area, INT, INT, then per object: OBJECTID, LocString name, LocString, SHORT, SHORT, BOOL × 6 |
 | 0x04 | Search-by-id result | OBJECTID, OBJECTID, INT |
 | 0x05 | Search-by-tag result | OBJECTID, OBJECTID, INT |
 | 0x06 | Creator lists | BYTE list kind, then per entry DWORD + serialized blob — the DM creator palette data; bulky and version-sensitive |
@@ -231,7 +231,10 @@ server sends (31, 9) empty and the client rebuilds its roster
 from the replicated game-object stream. A named player roster
 therefore rides the object-replication channel, not a
 request/response pair — this is why `dm_who` is still a
-poll-based count.
+poll-based count. On the wire, the bare PlayModule (31, 0x01)
+request is answered by (31, 0x03) join pushes carrying the
+full roster (live spike capture, 2026-12-02) — distinct from
+the 0x02 DM-handler object-list reply in the table above.
 
 ### Chat (major 9) — client handler `HandleServerToPlayerChat` (0x75b280)
 
