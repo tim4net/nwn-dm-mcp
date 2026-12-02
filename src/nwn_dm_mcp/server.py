@@ -340,24 +340,48 @@ def tool_say(args):
 
 def _tool_chat(session, label, args):
     st = session.status()
-    if st["state"] == "disconnected":
-        raise ToolError(
-            f"the {label} session is not connected; chat is "
-            "heard on a live session (connect first)")
     try:
         limit = int(args.get("limit") or 20)
     except (TypeError, ValueError):
         raise ToolError("limit must be a number of messages")
     limit = min(max(limit, 1), 200)
+    since_seq = args.get("since_seq")
+    if since_seq is not None:
+        try:
+            since_seq = int(since_seq)
+        except (TypeError, ValueError):
+            raise ToolError("since_seq must be a number")
     show_raw = bool(args.get("raw"))
     names = {e["object_id"]: e["name"]
              for e in session.roster_snapshot()}
-    entries = session.chat_snapshot(limit=limit)
+    entries = session.chat_snapshot(limit=limit,
+                                    since_seq=since_seq)
+    # The witness must not vanish with the connection: chat
+    # is buffered from session start, independent of
+    # in-world detection, so a session that disconnected
+    # (or whose entry confirmation raced) still answers
+    # for what it heard. Only a session that heard nothing
+    # and is not connected has nothing to report.
+    if st["state"] == "disconnected" and not entries \
+            and not session.chat_snapshot(limit=1):
+        raise ToolError(
+            f"the {label} session is not connected and heard "
+            "no chat; chat is heard on a live session "
+            "(connect first)")
     lines = [
         f"Chat heard by the {label} session "
         f"({st['server_name'] or '(unnamed server)'}, "
         f"module: {st['module'] or '?'}): "
         f"{len(entries)} message(s), oldest first."]
+    if st["state"] == "disconnected":
+        lines.append(
+            "(session currently disconnected; showing chat "
+            "recorded before the disconnect)")
+    elif st["state"] != "in-world":
+        lines.append(
+            f"(session state: {st['state']}; chat is "
+            "buffered from session start, in-world "
+            "confirmation pending)")
     for e in entries:
         speaker = e.get("speaker_name")
         if not speaker and e.get("speaker_id") is not None:
@@ -373,7 +397,7 @@ def _tool_chat(session, label, args):
         else:
             body = f'"{e["text"]}"'
         line = (f"- [{e['channel']}] {who}: {body} "
-                f"- {e['age_s']} s ago")
+                f"- {e['age_s']} s ago (seq {e.get('seq')})")
         if e.get("position"):
             x, y, z = e["position"]
             line += f" @ ({x}, {y}, {z})"
@@ -766,12 +790,17 @@ TOOLS = [
                        "delivery witness for other seats' "
                        "sends. 'limit' caps the messages "
                        "returned (default 20, ring holds "
-                       "200); 'raw' adds each message's raw "
-                       "hex.",
+                       "200); 'since_seq' returns only "
+                       "messages heard after that seq (each "
+                       "entry shows its seq) for polling; "
+                       "'raw' adds each message's raw hex. "
+                       "Recorded chat stays readable after "
+                       "a disconnect.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
+                "since_seq": {"type": "integer"},
                 "raw": {"type": "boolean"},
             },
         },
@@ -917,12 +946,17 @@ TOOLS = [
                        "delivery witness for other seats' "
                        "sends. 'limit' caps the messages "
                        "returned (default 20, ring holds "
-                       "200); 'raw' adds each message's raw "
-                       "hex.",
+                       "200); 'since_seq' returns only "
+                       "messages heard after that seq (each "
+                       "entry shows its seq) for polling; "
+                       "'raw' adds each message's raw hex. "
+                       "Recorded chat stays readable after "
+                       "a disconnect.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
+                "since_seq": {"type": "integer"},
                 "raw": {"type": "boolean"},
             },
         },

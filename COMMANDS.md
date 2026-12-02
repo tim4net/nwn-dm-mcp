@@ -295,10 +295,13 @@ Top 10, in recommended order:
    send risk. *Wire-implementable.* **BUILT 2026-12-02:**
    `parse_chat_message` (short + full form + server tell),
    per-session ring buffers on both session classes, MCP
-   tools `dm_chat` / `player_chat`. Live delivery witness
-   on the spike came back negative in every direction (no
-   major-9 frames reach protocol sessions at all) - see
-   PLAYER.md, Chat.
+   tools `dm_chat` / `player_chat`. Talk delivery was
+   live-verified the same day once the send form was
+   fixed (full length-fielded form + trailing zero byte;
+   the short send form is silently dropped) - recorded
+   frames pinned in tests/test_chat_captured.py; DM talk
+   (9, 14) live confirmation still owed. See PLAYER.md,
+   Chat.
 2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
    extensions of the proven (9, 14) send path. *Wire-implementable.*
 3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
