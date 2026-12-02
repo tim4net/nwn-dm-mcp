@@ -159,13 +159,17 @@ empty list without consulting any vault, module list, or
 file. No seeding changes it. Field dumps of the test
 characters are in `docs/bic-dumps/` — a listed player file
 vs the two unlisted DM files, plus a `DIFF-NOTES.md`
-comparison: no field in the .bic marks DM/player kind or
-origin, so the difference is not in the file contents. The
+comparison: no field in the .bic marks DM/player kind,
+so the difference is not in the file contents. The
 per-item owner stamp is not a filter either: the unlisted
 `tediagine.bic` carries the DM account's public CD key id
 stamped on every inventory item (16 occurrences) and is
-still ignored, while the listed `kitteh.bic` carries no
-owner stamp at all.
+still ignored, while the listed `kitteh.bic` carries the
+same kind of stamp (17 occurrences, naming a different
+account's public id) and is listed anyway. (The committed
+kitteh fixture was scrubbed of those stamps and the repo
+history rewritten on 2026-12-02 — see the Correction
+section in `docs/bic-dumps/DIFF-NOTES.md`.)
 
 ## The DM list source — traced 2026-12-01 (evening)
 

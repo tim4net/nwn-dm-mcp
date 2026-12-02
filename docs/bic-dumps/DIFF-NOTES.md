@@ -14,6 +14,10 @@ field dumps are in this folder (`kitteh.txt`, `merrickdupelade.txt`,
   anywhere in the three dumps is that `IsDM` field. There is no field
   marking origin (server-created vs local file), no DM/player
   distinction, and no "created by / uploaded" flag in any of the three.
+  **Corrected 2026-12-02 — see the Correction section at the end of
+  this file: per-item owner stamps DO record the owning account's
+  public CD key id. The dumps do not render that field, so this
+  dump-based check missed them.**
 - Conclusion: the DM list being empty is **not** explained by the
   contents of these files. Whatever distinguishes a listed character
   from an unlisted one lives outside the .bic — the list source/path
@@ -48,3 +52,39 @@ field dumps are in this folder (`kitteh.txt`, `merrickdupelade.txt`,
 - Remaining differing scalars (race, age, stats, gold, XP, position,
   portrait, faction) are all character content, none of them a
   kind/origin marker.
+
+## Correction (2026-12-02): kitteh DOES carry owner stamps
+
+The headline claim above — no field in the .bic marks origin — is
+wrong in one respect, and the reason is methodological: this
+comparison was dump-based, and the field dumps do not render the
+per-item owner-stamp field at all. (Proof: the GFF dumps of the
+original and the scrubbed `kitteh.bic` are line-identical apart
+from the header line.)
+
+A raw strings scan of the binaries on 2026-12-02 found:
+
+- `kitteh.bic`, as originally committed, carried **17 PCItem
+  owner stamps** naming a real public CD key id — the same stamp
+  mechanism noted for `tediagine` (16 stamps, a different
+  account's id).
+- `merrickdupelade.bic` carries no public-id-shaped strings
+  at all.
+- `legalplayer1.bic` carries the same 17 stamps, rewritten to
+  a generated bot id.
+
+The stamps are still not a list filter — tediagine is stamped
+and unlisted, kitteh is stamped and listed — so the conclusion
+that .bic contents do not explain the DM list stands. What does
+not stand is "no origin marker in the file": the owner stamps
+record exactly which account the items came from.
+
+Remediation: the committed kitteh.bic fixture was scrubbed with
+`tools/gff_edit.py` (stamps rewritten to a generated bot id,
+file otherwise byte-identical in structure) and the repository
+history was rewritten so the real public id appears in no
+commit — verified by a raw scan of every blob in a fresh clone.
+
+**Rule: binary fixtures are hygiene-checked by raw strings scan
+of the binary, never by GFF dump. Dumps do not render every
+field.**
