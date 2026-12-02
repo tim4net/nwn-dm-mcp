@@ -403,7 +403,7 @@ class DMSession:
         if since_seq is not None:
             entries = [e for e in entries
                        if e["seq"] > int(since_seq)]
-        return entries[-limit:]
+        return [dict(e) for e in entries[-limit:]]
 
     # ---------------------------------------------------- subclass hooks
 
