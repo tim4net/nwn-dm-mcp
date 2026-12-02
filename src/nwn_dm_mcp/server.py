@@ -20,7 +20,7 @@ messages; diagnostics go to stderr.
 
 Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
-                            dm_who, dm_say
+                            dm_who, dm_roster, dm_say
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
   player (session core):    player_connect, player_disconnect,
@@ -38,6 +38,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
@@ -245,10 +246,74 @@ def tool_who(args):
     if st["state"] == "in-world":
         lines.append(f"Present as DM: '{st['account']}' "
                      f"(in-world for {st['in_world_for_s']} s)")
-    lines.append("Note: a named player roster is not exposed by "
-                 "the protocol surface reversed so far; only the "
-                 "poll count above and this session's own "
-                 "presence are known.")
+    lines.append("Note: the count above is the quick approximate "
+                 "check. For the named roster (each in-world "
+                 "character's name, first class and portrait) "
+                 "use dm_roster.")
+    return _text("\n".join(lines))
+
+
+# First-class ids (the NWScript CLASS_TYPE_* base classes);
+# anything else is reported by number.
+_CLASS_NAMES = {
+    0: "Barbarian", 1: "Bard", 2: "Cleric", 3: "Druid",
+    4: "Fighter", 5: "Monk", 6: "Paladin", 7: "Ranger",
+    8: "Rogue", 9: "Sorcerer", 10: "Wizard",
+}
+
+
+def tool_roster(args):
+    st = CTX.session.status()
+    if st["state"] != "in-world":
+        raise ToolError(
+            "dm_roster needs the DM session in-world "
+            "(dm_connect first): the roster rides the DM "
+            "session's own wire")
+    try:
+        wait = float(args.get("wait_s") or 2.0)
+    except (TypeError, ValueError):
+        raise ToolError("wait_s must be a number of seconds")
+    wait = min(max(wait, 0.0), 10.0)
+    try:
+        CTX.session.request_roster()
+    except SessionError as e:
+        raise ToolError(str(e))
+    if wait:
+        time.sleep(wait)
+    entries = CTX.session.roster_snapshot()
+    lines = [
+        f"Roster for {st['server_name'] or '(unnamed server)'} "
+        f"(module: {st['module'] or '?'}): "
+        f"{len(entries)} character(s) reported in-world."]
+    for e in entries:
+        cls = _CLASS_NAMES.get(e["class_id"])
+        cls_txt = (f"{cls} (class {e['class_id']})" if cls
+                   else f"class {e['class_id']}")
+        fresh = e["age_s"] <= wait + 1.0
+        when = ("reported by this pull" if fresh else
+                f"last reported {e['age_s']} s ago")
+        lines.append(
+            f"- {e['name']} - {cls_txt}, "
+            f"portrait {e['portrait']}, "
+            f"object 0x{e['object_id']:08x} - {when}")
+    if not entries:
+        lines.append("(the server has reported no characters "
+                     "to this session yet)")
+    lines.append(
+        "Notes: the PlayModule roster message (31, 03) carries "
+        "name, portrait, first class and object id only - no "
+        "area or position, so it witnesses presence, not "
+        "location. The list is accumulated from the server's "
+        "join pushes (the full set at connect, each new "
+        "arrival as it joins); a (31, 01) pull refreshes only "
+        "the most recently joined character, so it is a "
+        "freshness probe for the newest arrival, not a "
+        "re-list. There is no leave message: a departed "
+        "character lingers through the server's reap window "
+        "(~75-95 s) - cross-check dm_who's count, since a "
+        "roster entry with no matching connection is a ghost "
+        "(observed live: a playtest character still listed "
+        "after her session had ended).")
     return _text("\n".join(lines))
 
 
@@ -530,8 +595,7 @@ TOOLS = [
         "description": "Who is on the server: a fresh cleartext "
                        "poll (server name, module, BNXR count "
                        "byte) plus this DM session's own presence. "
-                       "A named player roster is not yet exposed "
-                       "by the reversed protocol surface.",
+                       "For the named roster use dm_roster.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -540,6 +604,28 @@ TOOLS = [
             },
         },
         "handler": tool_who,
+    },
+    {
+        "name": "dm_roster",
+        "description": "Named roster of the characters in-world: "
+                       "sends the PlayModule character-list "
+                       "request (31, 01) on the DM session, waits "
+                       "briefly for the (31, 03) replies, and "
+                       "reports every character the server has "
+                       "reported to this session - name, first "
+                       "class, portrait, game object id, and how "
+                       "fresh the report is. The message carries "
+                       "no area or position. Requires the DM "
+                       "session in-world. Departed characters "
+                       "linger through the server's reap window "
+                       "(~75-95 s); the ages show it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "wait_s": {"type": "number"},
+            },
+        },
+        "handler": tool_roster,
     },
     {
         "name": "dm_say",

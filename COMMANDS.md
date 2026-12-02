@@ -233,6 +233,25 @@ therefore rides the object-replication channel, not a
 request/response pair — this is why `dm_who` is still a
 poll-based count.
 
+**PlayModule roster pair (implemented as `dm_roster`,
+2026-12-02).** Outside the client DM handler's dispatch
+table, the server also emits (31, 0x03)
+`SendServerToPlayerPlayModuleCharacterListResponse`, one
+message per in-world character: OBJECTID (PC ids descend
+from 0x7fffffff), CExoString first name, CExoString last
+name, WORD 0xffff (opaque), CResRef portrait (fixed 16-byte
+field), and a 4-byte tail `01 <class id> 01 d1` (second byte
+ground-truthed as the first class against fixture .bics).
+No area or position. The set travels as join pushes (full
+set to the joiner, the new arrival to existing sessions);
+the (31, 0x01) request — the bare schema-less form only;
+the §1 object-list body and the length-fielded form are
+silently dropped, and the answering handler is the
+PlayModule Start of INWORLD.md, not RequestObjectList — is
+answered with a single entry, the most recently joined
+character's. There is no leave message; entries ghost
+through the ~75–95 s reap window.
+
 ### Chat (major 9) — client handler `HandleServerToPlayerChat` (0x75b280)
 
 Receive minors mirror the channels: 1 talk, 2 shout, 3 whisper,
@@ -303,8 +322,12 @@ Top 10, in recommended order:
 
 Classified but not in the top 10:
 
-- **Named player roster** — *wire-hard*: (31, 9) is an empty
-  nudge; the data rides object replication.
+- **Named player roster** — *split*: a presence roster
+  (name, first class, portrait, object id) is
+  *wire-implementable* via the PlayModule (31, 0x01)/(31, 0x03)
+  pair and is built as `dm_roster` (see §6); a roster with
+  area/position stays *wire-hard* — (31, 9) is an empty
+  nudge and positions ride object replication.
 - **Creator lists** (31, 0x06 reply) — *wire-hard*: serialized
   palette blobs.
 - **Impersonate** (31, 0x29) — *wire-hard*: one OBJECTID to send,

@@ -25,14 +25,16 @@ from . import hydrogen
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
-                       PLAYER_CTX, build_bncs, build_bnvs,
+                       PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
+                       build_bncs, build_bnvs,
                        build_character_select,
                        build_dm_chat, build_frame, build_login_ifo,
                        build_login_load_character,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
-                       parse_character_list, parse_frame)
+                       parse_character_list, parse_frame,
+                       parse_play_module_character)
 
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
@@ -128,6 +130,7 @@ class DMSession:
         self._stop = threading.Event()
         self._in_world_evt = threading.Event()
         self._chat_queue = queue.Queue()
+        self._raw_queue = queue.Queue()
         self._thread = None
         self._sess = None
         # public-ish state, read via status()
@@ -151,6 +154,10 @@ class DMSession:
         # with the staged character (p 02 0f,
         # Login_LoginIFOCharacter, empty body).
         self.characters = []
+        # PlayModule roster (31, 03): object_id -> entry dict
+        # with a seen_at stamp. Filled from the join-time push
+        # and from dm_roster pulls; see _record_roster.
+        self.roster = {}
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -177,6 +184,7 @@ class DMSession:
         self.host, self.port, self.account = host, port, account
         self._want_character = character
         self.characters = []
+        self.roster = {}
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -303,6 +311,13 @@ class DMSession:
                     last_send = self._send_data(
                         0x4A, self._build_chat(text))
                     self.chats_sent += 1
+                # Outbound raw messages queued by request_roster()
+                try:
+                    raw = self._raw_queue.get_nowait()
+                except queue.Empty:
+                    raw = None
+                if raw is not None:
+                    last_send = self._send_data(0x4A, raw)
                 if now - last_send >= 1.5:
                     last_send = self._send_control()
                 try:
@@ -361,6 +376,63 @@ class DMSession:
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
 
+    # ------------------------------------------------------------ roster
+
+    def _record_roster(self, payload: bytes):
+        """Record every PlayModule character message (31, 03)
+        in a DATA payload into self.roster. The server pushes
+        these unsolicited - the joining session is sent the
+        existing in-world characters plus its own, existing
+        sessions are sent the new arrival - and answers a
+        (31, 01) pull with a single entry, the most recently
+        joined character's (probed live, 2026-12-02, from
+        both seats). Entries are keyed by game object id and
+        stamped; nothing expires them client-side, because
+        the protocol has no leave message - a departed
+        character lingers in the server's list through its
+        reap window (~75-95 s), and roster_snapshot ages say
+        how fresh each entry is."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or (maj, mino) != (0x31, 0x03):
+                continue
+            entry = parse_play_module_character(
+                payload[off:off + total])
+            if entry is None:
+                continue
+            entry = dict(entry)
+            entry["seen_at"] = time.time()
+            with self._state_lock:
+                self.roster[entry["object_id"]] = entry
+
+    def request_roster(self):
+        """Ask the server for the PlayModule character list
+        (bare (31, 01), PLAY_MODULE_LIST_REQUEST). The reply
+        is a single (31, 03) - the most recently joined
+        character's - arriving on the hold thread and
+        recorded by _record_roster; give it a moment before
+        reading roster_snapshot()."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot request the roster while session "
+                    f"is {self.state}")
+        self._raw_queue.put(PLAY_MODULE_LIST_REQUEST)
+
+    def roster_snapshot(self) -> list:
+        """The recorded roster: one dict per character the
+        server has reported, freshest data last-writer-wins,
+        each with age_s (seconds since the server last
+        reported it). Sorted by object id descending - the
+        server assigns PC object ids downward from
+        0x7fffffff, so this is roughly join order."""
+        now = time.time()
+        with self._state_lock:
+            entries = [dict(e) for e in self.roster.values()]
+        for e in entries:
+            e["age_s"] = round(now - e.pop("seen_at"), 1)
+        entries.sort(key=lambda e: -e["object_id"])
+        return entries
+
     def _handle_data_payload(self, payload: bytes):
         """Called on the hold thread for each DATA frame whose
         payload starts with a 'P' message. The DM session
@@ -368,6 +440,7 @@ class DMSession:
         answers it with the select + entry request
         (_maybe_select), and records the server's entry
         confirmation (P 02 10) when it arrives (INWORLD.md)."""
+        self._record_roster(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -605,6 +678,7 @@ class PlayerSession(DMSession):
         return build_player_chat(text)
 
     def _handle_data_payload(self, payload: bytes):
+        self._record_roster(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue

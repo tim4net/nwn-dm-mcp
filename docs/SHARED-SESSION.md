@@ -143,3 +143,61 @@ verbs exist, the consumer build must be the loaded one);
 the GUI observer seat (blocked on the installer file);
 same-character handover (designed above, deliberately not
 attempted).
+
+## Addendum (2026-12-02, later): `dm_roster` built
+
+The roster tool named above now exists, and it settles the
+witness question — half of it. Three wire probes plus a
+driver-level acceptance run, all on the test server:
+
+**The message.** (31, 03) describes ONE in-world character:
+u32 game object id (PC ids are assigned downward from
+0x7fffffff), CExoString first name, CExoString last name,
+an opaque u16 (0xffff in every sample), the portrait as a
+fixed 16-byte CResRef field, and a 4-byte tail
+`01 <class id> 01 d1` whose second byte is the character's
+first class (ground-truthed against both repo fixture
+.bics). **There is no area or position field** — the
+position-grade witness this document hoped for does not
+exist in this message. The roster witnesses *presence with
+a name*, which is exactly what the bridge inspect could
+not do for a PC.
+
+**The exchange.** The request is the bare 3-byte (31, 01)
+— a length-fielded form and a body built to the client
+decompile's object-list schema (COMMANDS.md §1) were both
+silently dropped; the server handler is the PlayModule
+Start of INWORLD.md, not the object-list request. The full
+roster travels as **join pushes**: a joining session is
+sent the existing characters plus its own, and existing
+sessions are sent the new arrival. A (31, 01) pull is
+answered with a **single** entry — in every probe, from
+both seats, the most recently joined character's (the
+requester's own when it joined last). So `dm_roster`
+accumulates the pushes on the DM session and uses the
+pull as a freshness probe for the newest arrival; it is
+not a re-list.
+
+**Acceptance (driver level).** DM in-world alone:
+`dm_roster` reported the DM avatar and a playtest
+character already in-world on the spike (Juno Boram —
+not placed there by this test; the campaign's Deck
+session), each with name, class, portrait and object id.
+Bot in as Legal1: the roster reported her by name within
+one pull, while `dm_who` read count byte 3. Two
+consecutive pulls both refreshed only Legal1.
+
+**Ghosts are real.** There is no leave message. A departed
+character's entry lingers through the server's reap window
+(~75–95 s): pulls kept returning the bot's entry after it
+disconnected, and the playtest character above stayed
+listed while the poll count showed her session gone. The
+tool prints entry ages and points at the `dm_who` count as
+the cross-check.
+
+Net effect on the lists above: per-character **name**
+witness from the observer seat is proven and shipped;
+**position** witness is not a matter of building the
+parser — the data is not on this wire, and it still rides
+on the consumer module build (area creature counts) or the
+object-replication channel (COMMANDS.md §8).

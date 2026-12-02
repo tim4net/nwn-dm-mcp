@@ -314,3 +314,83 @@ def parse_character_list(payload: bytes) -> list:
         # layout) to land on the next entry.
         pos = after + 20 + 25
     return out
+
+
+# ---------------------------------------------------------------- roster
+
+PLAY_MODULE_LIST_REQUEST = b"p\x31\x01"
+"""PlayModule character-list request (31, 01): the bare
+schema-less 3-byte form, like DM_LOGIN_IFO. Probed live on the
+test server (2026-12-02): the bare form is answered with a
+single (31, 03) - in every probe, the most recently joined
+in-world character's, the requester's own included when it
+joined last - while a length-fielded form and a body
+carrying the object-list fields of the client decompile
+(COMMANDS.md SS1) were both silently dropped. The full
+roster reaches a session as join pushes, not pulls: the
+joining session is sent the existing characters, existing
+sessions are sent the new arrival. The server handler is
+PlayModuleCharacterList_Start (INWORLD.md), not the
+object-list request the client binary's sender table also
+labels (31, 0x01) - the two sources disagree, and the wire
+decided."""
+
+
+def parse_play_module_character(payload: bytes):
+    """Parse one PlayModule character-list message (P 31 03),
+    SendServerToPlayerPlayModuleCharacterListResponse. One
+    message describes ONE in-world character:
+
+        u32 LE      game object id (the server assigns PC
+                    object ids downward from 0x7fffffff)
+        CExoString  first name (u32 length + bytes)
+        CExoString  last name
+        u16         0xffff in every sample (opaque)
+        CResRef     portrait, fixed 16-byte field
+        4-byte tail 01 <class id> 01 d1 in every sample; the
+                    second byte matches the first class in the
+                    character's .bic (ground-truthed against
+                    the repo fixtures), the rest is opaque.
+
+    There is no area or position field - this message cannot
+    witness where a character is, only that it is in-world.
+    Returns a dict, or None when the message does not parse."""
+    if len(payload) < 7 or payload[0] != 0x50 \
+            or payload[1] != 0x31 or payload[2] != 0x03:
+        return None
+    body = payload[7:]
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        if pos + n > len(body):
+            raise ValueError("short body")
+        chunk = body[pos:pos + n]
+        pos += n
+        return chunk
+
+    def exo_string():
+        (n,) = struct.unpack("<I", take(4))
+        if n > 256:
+            raise ValueError("string too long")
+        return take(n).decode("utf-8", errors="replace")
+
+    try:
+        (object_id,) = struct.unpack("<I", take(4))
+        first = exo_string()
+        last = exo_string()
+        take(2)  # opaque u16, 0xffff in every sample
+        portrait = take(16).split(b"\x00")[0].decode(
+            "ascii", errors="replace")
+        tail = take(4)
+    except (ValueError, struct.error):
+        return None
+    name = (first + " " + last).strip()
+    return {
+        "object_id": object_id,
+        "first_name": first,
+        "last_name": last,
+        "name": name,
+        "portrait": portrait,
+        "class_id": tail[1],
+    }
