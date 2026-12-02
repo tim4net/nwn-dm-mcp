@@ -24,7 +24,8 @@ Tools:
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
   player (session core):    player_connect, player_disconnect,
-                            player_status, player_say
+                            player_status, player_say,
+                            player_invite, player_accept
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -484,6 +485,40 @@ def tool_player_say(args):
         "(the test server logs no client chat).")
 
 
+def _party_object_id(args):
+    try:
+        return int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("needs 'object_id': the other "
+                        "character's game object id (from "
+                        "the roster)")
+
+
+def tool_player_invite(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_invite(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party invitation queued on the player session "
+        f"(wire message 14/9 to object 0x{oid:08x}, sent on "
+        "the next hold-loop tick). The character joins when "
+        "it accepts (player_accept on its session).")
+
+
+def tool_player_accept(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_accept(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party accept queued on the player session (wire "
+        f"message 14/12, inviter object 0x{oid:08x}, sent on "
+        "the next hold-loop tick).")
+
+
 def _bridge_enqueue(action, fields):
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     if not db:
@@ -765,6 +800,34 @@ TOOLS = [
             "required": ["text"],
         },
         "handler": tool_player_say,
+    },
+    {
+        "name": "player_invite",
+        "description": "Invite an in-world character to the "
+                       "player session's party (wire message "
+                       "14/9 carrying the invitee's game object "
+                       "id; object ids come from the roster). "
+                       "The character joins when it accepts. "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_invite,
+    },
+    {
+        "name": "player_accept",
+        "description": "Accept a party invitation on the "
+                       "player session (wire message 14/12 "
+                       "carrying the inviter's game object id). "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_accept,
     },
 ]
 

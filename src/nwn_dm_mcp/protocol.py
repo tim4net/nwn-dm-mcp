@@ -249,6 +249,76 @@ def build_player_chat(text: str) -> bytes:
     return build_chat(9, 1, text)
 
 
+def build_party_chat(text: str) -> bytes:
+    """Party chat message (9, 6)
+    (CNWCMessage::SendPlayerToServerChat_Party). Only party
+    members can send on this channel and only members receive
+    it, which makes it a grouping witness as well as a
+    channel."""
+    return build_chat(9, 6, text)
+
+
+# ---------------------------------------------------------------- party
+
+# Party actions ride major 14. The client builds them all in
+# CNWCMessage::SendPlayerToServerParty_Action(oid, action):
+# CreateWriteMessage, one WriteOBJECTIDClient (a plain u32),
+# and a jump table on the action argument selecting the wire
+# minor. The server dispatches in CNWSMessage::
+# HandlePlayerToServerParty on the minor (its own jump table,
+# minors 0-0x0d; unlisted minors fall through and do nothing).
+# Both tables were read out of the binaries on 2026-12-02;
+# the semantics below are the server handler's:
+#
+#   minor 2   party-list request: the handler reads no body
+#             and answers with SendServerToPlayerParty_List
+#             (client action 8)
+#   minor 9   invite: if neither side already carries a
+#             party id, the inviter's faction InviteMember()s
+#             the target (client action 4)
+#   minor 10  ignore the inviter: ReplyToInvitation reply 2
+#             (the inviter lands on your ignored list)
+#   minor 11  decline: ReplyToInvitation reply 0. The oid
+#             may be the sentinel 0x7f000000, in which case
+#             the server substitutes the stored inviter
+#   minor 12  accept: ReplyToInvitation reply 1 (the
+#             inviter's faction AddMember()s you)
+#   minor 7   remove attempt (CNWSFaction::AttemptRemove)
+#   minor 8   transfer leadership (TransferLeadership)
+#   minor 13  remove associate (not a party verb proper)
+#
+# The oid is the OTHER character's game object id: the
+# invitee for an invite, the inviter for accept / decline /
+# ignore. Like chat, these are SendPlayerToServerMessage
+# products: no total-length field - the receiver parses by
+# the (major, minor) schema.
+
+PARTY_MINOR_LIST = 2
+PARTY_MINOR_INVITE = 9
+PARTY_MINOR_IGNORE = 10
+PARTY_MINOR_DECLINE = 11
+PARTY_MINOR_ACCEPT = 12
+
+
+def build_party_action(minor: int, object_id: int) -> bytes:
+    """A party action message (14, minor) carrying one
+    OBJECTID (u32 LE)."""
+    return (b"p" + bytes([0x0E, minor])
+            + struct.pack("<I", object_id & 0xFFFFFFFF))
+
+
+def build_party_invite(object_id: int) -> bytes:
+    """Invite the character with this game object id to your
+    party (14, 9)."""
+    return build_party_action(PARTY_MINOR_INVITE, object_id)
+
+
+def build_party_accept(object_id: int) -> bytes:
+    """Accept a party invitation from the character with this
+    game object id (14, 12)."""
+    return build_party_action(PARTY_MINOR_ACCEPT, object_id)
+
+
 def build_character_select(flag: int, resref: str) -> bytes:
     """Character select / list-update message (11, 3), the
     product of CNWCMessage::

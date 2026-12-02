@@ -30,6 +30,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_character_select,
                        build_dm_chat, build_frame, build_login_ifo,
                        build_login_load_character,
+                       build_party_accept, build_party_chat,
+                       build_party_invite,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
@@ -158,6 +160,10 @@ class DMSession:
         # with a seen_at stamp. Filled from the join-time push
         # and from dm_roster pulls; see _record_roster.
         self.roster = {}
+        # Incoming party traffic (major 14 messages and party
+        # chat (9, 6)), recorded as (major, minor, body) by
+        # _record_party: the witness that grouping happened.
+        self.party_messages = []
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -185,6 +191,7 @@ class DMSession:
         self._want_character = character
         self.characters = []
         self.roster = {}
+        self.party_messages = []
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -418,6 +425,29 @@ class DMSession:
                     f"is {self.state}")
         self._raw_queue.put(PLAY_MODULE_LIST_REQUEST)
 
+    def _record_party(self, payload: bytes):
+        """Record incoming party traffic in a DATA payload:
+        every server party message (major 14) and every party
+        chat message (9, 6), as (major, minor, body bytes).
+        The party list message carries the member object ids,
+        and party chat is only delivered to party members, so
+        these records witness a formed party from the wire."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            if maj == 0x0E or (maj, mino) == (0x09, 0x06):
+                body = payload[off + 7:off + total]
+                with self._state_lock:
+                    self.party_messages.append((maj, mino, body))
+
+    def party_snapshot(self) -> list:
+        """The recorded incoming party traffic: one dict per
+        message with major, minor and the body as hex."""
+        with self._state_lock:
+            msgs = list(self.party_messages)
+        return [{"major": maj, "minor": mino, "body": body.hex()}
+                for maj, mino, body in msgs]
+
     def roster_snapshot(self) -> list:
         """The recorded roster: one dict per character the
         server has reported, freshest data last-writer-wins,
@@ -441,6 +471,7 @@ class DMSession:
         (_maybe_select), and records the server's entry
         confirmation (P 02 10) when it arrives (INWORLD.md)."""
         self._record_roster(payload)
+        self._record_party(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -677,8 +708,39 @@ class PlayerSession(DMSession):
     def _build_chat(self, text: str) -> bytes:
         return build_player_chat(text)
 
+    # ------------------------------------------------------------ party
+
+    def _check_in_world(self, what: str):
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot {what} while session is {self.state}")
+
+    def party_invite(self, object_id: int):
+        """Invite the in-world character with this game object
+        id to your party (wire (14, 9); protocol.py). The
+        server records the invitation; the character joins
+        when it accepts. Object ids come from the roster
+        (roster_snapshot)."""
+        self._check_in_world("invite to a party")
+        self._raw_queue.put(build_party_invite(object_id))
+
+    def party_accept(self, object_id: int):
+        """Accept a party invitation from the character with
+        this game object id (wire (14, 12))."""
+        self._check_in_world("accept a party invitation")
+        self._raw_queue.put(build_party_accept(object_id))
+
+    def party_say(self, text: str):
+        """Send party chat (wire (9, 6)). Only party members
+        receive it - a member's session recording the message
+        (party_snapshot) witnesses the formed party."""
+        self._check_in_world("send party chat")
+        self._raw_queue.put(build_party_chat(text))
+
     def _handle_data_payload(self, payload: bytes):
         self._record_roster(payload)
+        self._record_party(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue

@@ -176,6 +176,48 @@ the talk minor (`build_player_chat`). As with DM chat,
 server-side delivery is not yet witness-verified: the test
 server logs no client chat.
 
+## Party
+
+Party actions ride major **14**, built by the client in
+`CNWCMessage::SendPlayerToServerParty_Action(oid, action)`:
+one OBJECTID (plain u32) and a jump table on the action
+argument selecting the wire minor. The server dispatches
+in `CNWSMessage::HandlePlayerToServerParty` on the minor
+(its own jump table over minors 0–0x0d; unlisted minors do
+nothing). Both tables were read out of the client and
+server binaries on 2026-12-02; the semantics are the
+server handler's:
+
+| Minor | Verb | Server behaviour |
+|---|---|---|
+| 2 | Party-list request | reads no body; answers with `SendServerToPlayerParty_List` |
+| 9 | **Invite** | if neither side already carries a party id, the inviter's faction `InviteMember()`s the target |
+| 10 | Ignore inviter | `ReplyToInvitation` reply 2 (inviter lands on the ignored list) |
+| 11 | Decline | `ReplyToInvitation` reply 0; oid may be the sentinel 0x7f000000, and the server substitutes the stored inviter |
+| 12 | **Accept** | `ReplyToInvitation` reply 1: the inviter's faction `AddMember()`s the accepter |
+| 7 | Remove attempt | `CNWSFaction::AttemptRemove` |
+| 8 | Transfer leadership | `CNWSFaction::TransferLeadership` |
+| 13 | Remove associate | `CNWSCreature::RemoveAssociate` (not a party verb proper) |
+
+The oid is the OTHER character's game object id: the
+invitee for an invite, the inviter for accept / decline /
+ignore. Object ids come from the roster (the (31, 03)
+entries each session records). Like chat, these are
+`SendPlayerToServerMessage` products: no total-length
+field.
+
+Implemented: `build_party_invite` / `build_party_accept`
+(protocol.py), `PlayerSession.party_invite` /
+`party_accept` / `party_say`, the MCP tools `player_invite`
+/ `player_accept`, and an incoming-traffic recorder
+(`party_snapshot`) that captures server party messages
+(major 14) and party chat (9, 6) off the wire. Party chat
+is itself a witness: only members can send it and only
+members receive it. Two sessions grouping needs two
+`PlayerSession` instances - the MCP server holds one
+player singleton, so the two-bot grouping test drives the
+session core directly (rig-side driver).
+
 ## Tools
 
 `player_connect` / `player_disconnect` / `player_status` /

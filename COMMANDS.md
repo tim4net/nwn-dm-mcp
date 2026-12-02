@@ -275,7 +275,7 @@ Two payload shapes, from the server senders:
 | Message | Sender | Payload | Notes |
 |---|---|---|---|
 | (6, 5) | `SendPlayerToServerInput_Examine` (0x7ffce0) | OBJECTID | The standard examine request, players and DMs alike; the reply rides the GUI/object update stream |
-| (14, 2/6–0x0d) | `SendPlayerToServerParty_Action` (0x802930) | OBJECTID | Party invite/accept/kick/leave family; the action argument selects the minor |
+| (14, 2/6–0x0d) | `SendPlayerToServerParty_Action` (0x802930) | OBJECTID | Party family; the action argument selects the minor. Mapped 2026-12-02 from both binaries' jump tables + the server handler: 2 = party-list request (no body read), 9 = invite (`InviteMember`), 10 = ignore inviter, 11 = decline, 12 = accept (`ReplyToInvitation` replies 2/0/1), 7 = remove attempt, 8 = transfer leadership, 13 = remove associate. Invite/accept implemented — see PLAYER.md |
 | (41, 1/2) | `SendPlayerToServerPVP_UpdateList` (0x806970) | DWORD | PvP like/dislike list updates |
 | (22, 0) | `SendPlayerToServerQuickChat` (0x8038c0) | WORD | Voice-command emotes |
 | (47, 0) | `SendPlayerToServerShutDownServer` (0x806c50) | BOOL | Server shutdown request |
