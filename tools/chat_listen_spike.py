@@ -59,15 +59,16 @@ def main():
           ("state", "phase", "server_name", "module",
            "selected_character")}), flush=True)
     deadline = time.time() + HOLD_S
-    seen = 0
+    seen_seq = 0
     while time.time() < deadline:
         time.sleep(2)
-        tail = sess.chat_tail(limit=50)
-        for e in tail[seen:]:
+        tail = sess.chat_snapshot(limit=200,
+                                  since_seq=seen_seq)
+        for e in tail:
             print("CHAT:", json.dumps(
                 {k: (v.hex() if isinstance(v, bytes) else v)
                  for k, v in e.items()}, default=str), flush=True)
-        seen = len(tail)
+            seen_seq = max(seen_seq, e.get("seq", 0))
         if sess.state != "in-world":
             print("state left in-world:", sess.state, flush=True)
             break

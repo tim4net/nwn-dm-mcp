@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Party test: the (14, minor) party-action builders against
+the constructions read out of the client and server binaries
+(2026-12-02, PLAYER.md party section), the party chat builder,
+and the incoming-party recorder on a bare session (no
+connection): a fabricated party-list message and a party chat
+message in a DATA payload must land in party_snapshot().
+
+Run: python3 tests/test_party.py
+"""
+import os
+import struct
+import sys
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "src"))
+
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    build_party_accept, build_party_action, build_party_chat,
+    build_party_invite)
+from nwn_dm_mcp.session import PlayerSession  # noqa: E402
+
+OID = 0x7FFFFFFB
+
+
+def msg(major, minor, body):
+    return (b"P" + bytes([major, minor])
+            + struct.pack("<I", 2 + 4 + len(body)) + body)
+
+
+def main():
+    # Send side: 'p' + major 14 + minor + u32 total length
+    # (build_message convention: everything after the dir
+    # byte) + one OBJECTID (u32 LE) + one trailing zero
+    # byte inside the counted body. The length field and
+    # the trailing byte are both required - SetReadMessage
+    # drops bare party messages at its overflow gate, and
+    # without the trailing byte the handler's oid read
+    # overflows its bounds and yields 0 (protocol.py).
+    # Accept is minor 11; decline is 12 (live-pinned).
+    assert build_party_invite(OID) == \
+        b"p\x0e\x09" + struct.pack("<I", 11) + \
+        struct.pack("<I", OID) + b"\x00"
+    assert build_party_accept(OID) == \
+        b"p\x0e\x0b" + struct.pack("<I", 11) + \
+        struct.pack("<I", OID) + b"\x00"
+    assert build_party_action(2, 0) == \
+        b"p\x0e\x02" + struct.pack("<I", 11) + \
+        struct.pack("<I", 0) + b"\x00"
+    assert build_party_chat("hi") == \
+        b"p\x09\x06" + struct.pack("<I", 13) + \
+        struct.pack("<I", 2) + b"hi" + b"\x00"
+
+    # Receive side: the recorder picks party messages (14, *)
+    # and party chat (9, 6) out of a bundled payload, and
+    # ignores everything else.
+    sess = PlayerSession()
+    payload = (
+        msg(0x01, 0x03, b"x" * 20)
+        + msg(0x0E, 0x03, struct.pack("<II", 2, OID))
+        + msg(0x09, 0x06, b"\xfb\xff\xff\x7f" + b"payload")
+        + msg(0x12, 0x06, b"\xfb\xff\xff\x7f" + b"received")
+        + msg(0x09, 0x01, b"talk is not party traffic"))
+    sess._record_party(payload)
+    snap = sess.party_snapshot()
+    assert [ (m["major"], m["minor"]) for m in snap ] == \
+        [(0x0E, 0x03), (0x09, 0x06), (0x12, 0x06)], snap
+    assert snap[0]["body"] == struct.pack("<II", 2, OID).hex()
+
+    sess._record_party(b"")
+    assert len(sess.party_snapshot()) == 3
+
+    print("test_party: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

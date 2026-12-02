@@ -172,9 +172,132 @@ and sending its select.
 
 Player talk is message (9, 1), the same
 SendPlayerToServerMessage product as DM chat (9, 14) with
-the talk minor (`build_player_chat`). As with DM chat,
-server-side delivery is not yet witness-verified: the test
-server logs no client chat.
+the talk minor (`build_player_chat`).
+
+**Receive side (built 2026-12-02).** Server-to-client chat
+is also major 9 (COMMANDS.md SS6 receive table):
+`parse_chat_message` (protocol.py) decodes the short form
+(talk 1, whisper 3: u32 speaker object id + CExoString
+text) and the full form (shout 2, tell 4, party 6, silent
+shout 0x0e, DM talk 0x11, DM whisper 0x13, DM silent shout
+0x1e: object id + text + Vector + the two CExoLocString
+speaker-name forms), plus the bare server tell (5). Both
+session classes record parsed messages into a bounded
+ring (`chat_snapshot`, 200 entries, with ages); a known
+chat minor that fails to parse is still recorded as an
+unparsed stub carrying the raw hex, so the log never
+silently drops a delivery. The MCP tools `dm_chat` /
+`player_chat` read the ring, resolving speaker object ids
+to names through the roster where possible.
+
+**Delivery witness (2026-12-02, spike).** With
+the CD-key generator and the spike's relaxed key auth, the
+second-client witness AUTH.md SS7 once called impossible
+is now routine. The first exhaustive run (DM+player,
+player+player, DM+DM; talk, shout, party, DM chat)
+delivered nothing in any direction - every send was in
+the short form (no length field, no trailing byte), which
+the server silently drops. The two-seat retest the same
+day pinned the cause: ordinary talk (9, 1) in the full
+length-fielded form with a trailing zero byte was heard
+in both directions twice (chat logs 4/4 on both seats,
+zero short-form deliveries); the builders now emit that
+form (`build_player_chat`, `build_dm_chat`,
+`build_party_chat`), and the recorded frames are pinned
+in tests/test_chat_captured.py. DM talk (9, 14) carries
+the same patched form; its live confirmation is still
+owed (the DM phases never ran). The witness layer is
+hardened against the in-world detection race the retest
+exposed - a (31, 03) racing ahead of the entry request
+stranded sessions the server already had in-world:
+sightings are latched and re-evaluated against the
+roster, chat is buffered from session start, and chat
+reads answer in any session state
+(tests/test_witness_race.py). Receipt by a GUI client
+remains untested (it needs a driven GUI seat).
+
+## Party
+
+Party actions ride major **14**, built by the client in
+`CNWCMessage::SendPlayerToServerParty_Action(oid, action)`:
+one OBJECTID (plain u32) and a jump table on the action
+argument selecting the wire minor. The server dispatches
+in `CNWSMessage::HandlePlayerToServerParty` on the minor
+(its own jump table over minors 0–0x0d; unlisted minors do
+nothing). Both tables were read out of the client and
+server binaries on 2026-12-02; the semantics are the
+server handler's:
+
+| Minor | Verb | Server behaviour |
+|---|---|---|
+| 2 | Party-list request | reads no body; answers with `SendServerToPlayerParty_List` |
+| 9 | **Invite** | if neither side already carries a party id, the inviter's faction `InviteMember()`s the target |
+| 10 | Ignore inviter | `ReplyToInvitation` reply 2 (inviter lands on the ignored list) |
+| 11 | **Accept** | `ReplyToInvitation` reply 0: the inviter's faction `AddMember()`s the accepter |
+| 12 | Decline | `ReplyToInvitation` reply 1; oid may be the sentinel 0x7f000000, and the server substitutes the stored inviter |
+| 7 | Remove attempt | `CNWSFaction::AttemptRemove` |
+| 8 | Transfer leadership | `CNWSFaction::TransferLeadership` |
+| 13 | Remove associate | `CNWSCreature::RemoveAssociate` (not a party verb proper) |
+
+The oid is the OTHER character's game object id: the
+invitee for an invite, the inviter for accept / decline /
+ignore. Object ids come from the roster (the (31, 03)
+entries each session records).
+
+**Wire form (the hard part, live-pinned 2026-12-02):**
+party actions are length-fielded `build_message` products
+with ONE trailing zero byte inside the counted body —
+not the bare `SendPlayerToServerMessage` form the client
+sender's buffer arithmetic suggests. The bare form dies
+at `CNWMessage::SetReadMessage`, which reads the body's
+first u32 as the message length and drops the message
+(engine-log warning "m_nReadFragmentsOffset overflows
+read buffer") — a bare party body's first u32 is the
+object id itself. The length-fielded form without the
+trailing byte passes that gate but the handler's oid
+read overflows its bounds (reads are bounded by
+length−3, cursor starts at 4) and yields oid 0 — a
+silent no-op. The reply minors were likewise pinned by
+live feedback, not by the handler's reply-mode labels:
+minor 10 ignores (a re-invite is then refused), minor
+12 declines (rejection feedback pair), and only minor
+11 accepts. Party chat (9, 6) takes the same full form;
+its body is the CExoString (u32 length + text) plus the
+trailing byte. Incoming party chat is recorded off
+major 18 (server-to-player chat), minor 6.
+
+Implemented: `build_party_invite` / `build_party_accept`
+(protocol.py), `PlayerSession.party_invite` /
+`party_accept` / `party_say`, the MCP tools `player_invite`
+/ `player_accept`, and an incoming-traffic recorder
+(`party_snapshot`) that captures server party messages
+(major 14) and party chat (9, 6) off the wire. Party chat
+is itself a witness: only members can send it and only
+members receive it. Two sessions grouping needs two
+`PlayerSession` instances - the MCP server holds one
+player singleton, so the two-bot grouping test drives the
+session core directly (rig-side driver).
+
+**Live witness (2026-12-02, spike):** Eltharion
+Moonwatcher (playbot2) invited Tharivol Ironhelm
+(playbot3); Tharivol accepted on minor 11. The invite
+drew the sent/received feedback pair (ids 36/37 on the
+(18, 11) CC channel), a duplicate invite drew feedback
+34 ("already considering an invitation"), and after the
+accept, party chat crossed between the two sessions in
+both directions — each seat received the other's text,
+which the server only delivers to party members. A
+re-invite after the accept drew feedback 202. Juno
+Boram (the GUI seat) was in-world at the module entry
+during the run, listed in both testers' rosters. One
+caveat: the (14, 1) answer to a (14, 2) list request
+kept reporting a zero member count even with the party
+formed, so the list answer is NOT a reliable grouping
+witness — party chat cross-delivery and the feedback
+ids are. Earlier the same day this exchange produced
+no traffic at all; that failure was the wire form and
+the accept minor, both corrected above (the earlier
+"unverified live" note is superseded).
 
 ## Tools
 
@@ -188,3 +311,28 @@ the vault resref to enter with (default: first in the list).
 The XPS driver (`tools/dm_remote.py`) passes the player
 tools through unchanged; its bridge-DB auto-pairing applies
 to `dm_connect` only.
+
+## GUI client seat (verified 2026-12-02)
+
+The stock GOG client (build 89.8193.37-17, Linux) joined the
+test server with a **generated** CD key and entered the world:
+direct connect, server-vault list, fixture character in-world,
+journal live. In the same session the MCP DM seat was in-world
+alongside it (extended-poll count 2, no cross-talk), which
+completes the shared-session proof in SHARED-SESSION.md: the
+GUI seat is a second character watching, the MCP seat drives.
+A second generated-key player (protocol client, another bot
+account) also joined the same morning; the server log recorded
+all three joins.
+
+The one trap is the key file format. The game binary reads
+`cdkey.ini` in its user directory for a section named after
+the product — `[NWN1]` with `YourKey=<dashed key>`. The
+`[CDKEY]` / `Key1=` layout is the protocol-client convention
+(the MCP loader's); the game ignores it and prompts with an
+"Enter CD-KEY" dialog even when a structurally valid key is
+sitting in the file under the wrong section. With the right
+section there is no prompt: the menu opens straight through
+to multiplayer. A generated key passes this path unchanged —
+the client's local key check is the same checksum the
+generator implements (CDKEY.md).

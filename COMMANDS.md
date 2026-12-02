@@ -233,6 +233,25 @@ therefore rides the object-replication channel, not a
 request/response pair — this is why `dm_who` is still a
 poll-based count.
 
+**PlayModule roster pair (implemented as `dm_roster`,
+2026-12-02).** Outside the client DM handler's dispatch
+table, the server also emits (31, 0x03)
+`SendServerToPlayerPlayModuleCharacterListResponse`, one
+message per in-world character: OBJECTID (PC ids descend
+from 0x7fffffff), CExoString first name, CExoString last
+name, WORD 0xffff (opaque), CResRef portrait (fixed 16-byte
+field), and a 4-byte tail `01 <class id> 01 d1` (second byte
+ground-truthed as the first class against fixture .bics).
+No area or position. The set travels as join pushes (full
+set to the joiner, the new arrival to existing sessions);
+the (31, 0x01) request — the bare schema-less form only;
+the §1 object-list body and the length-fielded form are
+silently dropped, and the answering handler is the
+PlayModule Start of INWORLD.md, not RequestObjectList — is
+answered with a single entry, the most recently joined
+character's. There is no leave message; entries ghost
+through the ~75–95 s reap window.
+
 ### Chat (major 9) — client handler `HandleServerToPlayerChat` (0x75b280)
 
 Receive minors mirror the channels: 1 talk, 2 shout, 3 whisper,
@@ -256,7 +275,7 @@ Two payload shapes, from the server senders:
 | Message | Sender | Payload | Notes |
 |---|---|---|---|
 | (6, 5) | `SendPlayerToServerInput_Examine` (0x7ffce0) | OBJECTID | The standard examine request, players and DMs alike; the reply rides the GUI/object update stream |
-| (14, 2/6–0x0d) | `SendPlayerToServerParty_Action` (0x802930) | OBJECTID | Party invite/accept/kick/leave family; the action argument selects the minor |
+| (14, 2/6–0x0d) | `SendPlayerToServerParty_Action` (0x802930) | OBJECTID | Party family; the action argument selects the minor. Mapped 2026-12-02 from both binaries' jump tables + the server handler, with the reply modes pinned live by feedback: 2 = party-list request (no body read), 9 = invite (`InviteMember`), 10 = ignore inviter (`ReplyToInvitation` reply 2), 11 = accept (reply 0), 12 = decline (reply 1), 7 = remove attempt, 8 = transfer leadership, 13 = remove associate. Wire form is length-fielded with a trailing zero byte in the counted body — the bare form is dropped by `SetReadMessage` (see PLAYER.md). Invite/accept implemented and live-verified — see PLAYER.md |
 | (41, 1/2) | `SendPlayerToServerPVP_UpdateList` (0x806970) | DWORD | PvP like/dislike list updates |
 | (22, 0) | `SendPlayerToServerQuickChat` (0x8038c0) | WORD | Voice-command emotes |
 | (47, 0) | `SendPlayerToServerShutDownServer` (0x806c50) | BOOL | Server shutdown request |
@@ -273,7 +292,16 @@ Top 10, in recommended order:
 
 1. **Incoming chat parser** (major 9 receive, short + full form).
    Hearing is the largest functional gap; parse-only, no new
-   send risk. *Wire-implementable.*
+   send risk. *Wire-implementable.* **BUILT 2026-12-02:**
+   `parse_chat_message` (short + full form + server tell),
+   per-session ring buffers on both session classes, MCP
+   tools `dm_chat` / `player_chat`. Talk delivery was
+   live-verified the same day once the send form was
+   fixed (full length-fielded form + trailing zero byte;
+   the short send form is silently dropped) - recorded
+   frames pinned in tests/test_chat_captured.py; DM talk
+   (9, 14) live confirmation still owed. See PLAYER.md,
+   Chat.
 2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
    extensions of the proven (9, 14) send path. *Wire-implementable.*
 3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
@@ -303,8 +331,12 @@ Top 10, in recommended order:
 
 Classified but not in the top 10:
 
-- **Named player roster** — *wire-hard*: (31, 9) is an empty
-  nudge; the data rides object replication.
+- **Named player roster** — *split*: a presence roster
+  (name, first class, portrait, object id) is
+  *wire-implementable* via the PlayModule (31, 0x01)/(31, 0x03)
+  pair and is built as `dm_roster` (see §6); a roster with
+  area/position stays *wire-hard* — (31, 9) is an empty
+  nudge and positions ride object replication.
 - **Creator lists** (31, 0x06 reply) — *wire-hard*: serialized
   palette blobs.
 - **Impersonate** (31, 0x29) — *wire-hard*: one OBJECTID to send,

@@ -132,16 +132,14 @@ Wire-side (the held DM session):
   BNXR count byte: 1 idle / 2 with one session in-world) plus
   this session's own presence. A named player roster is not yet
   exposed by the reversed protocol surface.
-- `dm_say` - DM chat (wire message 9/14).
-- `dm_chat_tail` / `player_chat_tail` - chat witnessed by each
-  session: incoming major-9 messages (talk, shout, whisper,
-  tell, party, DM channels, server tells) parsed as they
-  arrive - speaker OBJECTID, channel, text. This is the
-  witness path for chat delivery (the server logs no client
-  chat, AUTH.md SS7): say from one seat, read the tail on the
-  other. Speaker names/positions from full-form tails are
-  decoded under stated assumptions pending spike-capture
-  confirmation; speaker id, channel, and text are exact.
+- `dm_say` - DM chat (wire message 9/14). **Caveat:** in
+  two-seat spike tests (2026-12-02) no client chat was
+  delivered to any protocol session - the witnesses' wires
+  carried no major-9 frames at all; receipt by a GUI client
+  is untested (PLAYER.md, Chat).
+- `dm_chat` - read the chat the DM session has heard
+  (incoming chat parser: major-9 receive, ring buffer with
+  ages; `player_chat` is the player-seat twin).
 
 Bridge-side (rows in the world DB's `bridge_action_queue`,
 executed or refused by a server-side consumer on its heartbeat):

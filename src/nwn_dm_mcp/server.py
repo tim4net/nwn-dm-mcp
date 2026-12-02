@@ -20,12 +20,13 @@ messages; diagnostics go to stderr.
 
 Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
-                            dm_who, dm_say, dm_chat_tail
+                            dm_who, dm_roster, dm_say, dm_chat
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
   player (session core):    player_connect, player_disconnect,
                             player_status, player_say,
-                            player_chat_tail
+                            player_chat, player_invite,
+                            player_accept
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -39,6 +40,7 @@ import json
 import os
 import sys
 import threading
+import time
 
 from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
@@ -203,9 +205,8 @@ def tool_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}, received: "
-                 f"{st['chats_received']} "
-                 f"({st['chats_refused']} refused)")
+                 f"{st['chats_sent']}; chats heard: "
+                 f"{st['chats_heard']} (dm_chat)")
     lines.append(f"Bridge DB: "
                  f"{CTX.bridge_db or 'not configured'}")
     if st["last_error"]:
@@ -248,10 +249,74 @@ def tool_who(args):
     if st["state"] == "in-world":
         lines.append(f"Present as DM: '{st['account']}' "
                      f"(in-world for {st['in_world_for_s']} s)")
-    lines.append("Note: a named player roster is not exposed by "
-                 "the protocol surface reversed so far; only the "
-                 "poll count above and this session's own "
-                 "presence are known.")
+    lines.append("Note: the count above is the quick approximate "
+                 "check. For the named roster (each in-world "
+                 "character's name, first class and portrait) "
+                 "use dm_roster.")
+    return _text("\n".join(lines))
+
+
+# First-class ids (the NWScript CLASS_TYPE_* base classes);
+# anything else is reported by number.
+_CLASS_NAMES = {
+    0: "Barbarian", 1: "Bard", 2: "Cleric", 3: "Druid",
+    4: "Fighter", 5: "Monk", 6: "Paladin", 7: "Ranger",
+    8: "Rogue", 9: "Sorcerer", 10: "Wizard",
+}
+
+
+def tool_roster(args):
+    st = CTX.session.status()
+    if st["state"] != "in-world":
+        raise ToolError(
+            "dm_roster needs the DM session in-world "
+            "(dm_connect first): the roster rides the DM "
+            "session's own wire")
+    try:
+        wait = float(args.get("wait_s") or 2.0)
+    except (TypeError, ValueError):
+        raise ToolError("wait_s must be a number of seconds")
+    wait = min(max(wait, 0.0), 10.0)
+    try:
+        CTX.session.request_roster()
+    except SessionError as e:
+        raise ToolError(str(e))
+    if wait:
+        time.sleep(wait)
+    entries = CTX.session.roster_snapshot()
+    lines = [
+        f"Roster for {st['server_name'] or '(unnamed server)'} "
+        f"(module: {st['module'] or '?'}): "
+        f"{len(entries)} character(s) reported in-world."]
+    for e in entries:
+        cls = _CLASS_NAMES.get(e["class_id"])
+        cls_txt = (f"{cls} (class {e['class_id']})" if cls
+                   else f"class {e['class_id']}")
+        fresh = e["age_s"] <= wait + 1.0
+        when = ("reported by this pull" if fresh else
+                f"last reported {e['age_s']} s ago")
+        lines.append(
+            f"- {e['name']} - {cls_txt}, "
+            f"portrait {e['portrait']}, "
+            f"object 0x{e['object_id']:08x} - {when}")
+    if not entries:
+        lines.append("(the server has reported no characters "
+                     "to this session yet)")
+    lines.append(
+        "Notes: the PlayModule roster message (31, 03) carries "
+        "name, portrait, first class and object id only - no "
+        "area or position, so it witnesses presence, not "
+        "location. The list is accumulated from the server's "
+        "join pushes (the full set at connect, each new "
+        "arrival as it joins); a (31, 01) pull refreshes only "
+        "the most recently joined character, so it is a "
+        "freshness probe for the newest arrival, not a "
+        "re-list. There is no leave message: a departed "
+        "character lingers through the server's reap window "
+        "(~75-95 s) - cross-check dm_who's count, since a "
+        "roster entry with no matching connection is a ghost "
+        "(observed live: a playtest character still listed "
+        "after her session had ended).")
     return _text("\n".join(lines))
 
 
@@ -265,68 +330,101 @@ def tool_say(args):
         raise ToolError(str(e))
     return _text(
         "DM chat queued on the session (sent on the next hold-loop "
-        "tick). Witness delivery with dm_chat_tail on this seat "
-        "or player_chat_tail on the paired player seat - the "
-        "server logs no client chat (AUTH.md SS7).")
+        "tick). Delivery caveat (2026-12-02 spike witness): in "
+        "two-seat tests no client chat reached any protocol "
+        "session - the witnesses' wires carried no major-9 frames "
+        "at all, while roster/status/script traffic arrived "
+        "normally (PLAYER.md, Chat). Receipt by a GUI client is "
+        "untested.")
 
 
-def _chat_tail_text(session, label, args):
+def _tool_chat(session, label, args):
+    st = session.status()
     try:
         limit = int(args.get("limit") or 20)
     except (TypeError, ValueError):
-        raise ToolError("'limit' must be an integer")
+        raise ToolError("limit must be a number of messages")
+    limit = min(max(limit, 1), 200)
     since_seq = args.get("since_seq")
     if since_seq is not None:
         try:
             since_seq = int(since_seq)
         except (TypeError, ValueError):
-            raise ToolError("'since_seq' must be an integer")
-    entries = session.chat_tail(limit=limit, since_seq=since_seq)
-    st = session.status()
+            raise ToolError("since_seq must be a number")
+    show_raw = bool(args.get("raw"))
+    names = {e["object_id"]: e["name"]
+             for e in session.roster_snapshot()}
+    entries = session.chat_snapshot(limit=limit,
+                                    since_seq=since_seq)
+    # The witness must not vanish with the connection: chat
+    # is buffered from session start, independent of
+    # in-world detection, so a session that disconnected
+    # (or whose entry confirmation raced) still answers
+    # for what it heard. Only a session that heard nothing
+    # and is not connected has nothing to report.
+    if st["state"] == "disconnected" and not entries \
+            and not session.chat_snapshot(limit=1):
+        raise ToolError(
+            f"the {label} session is not connected and heard "
+            "no chat; chat is heard on a live session "
+            "(connect first)")
     lines = [
-        f"Chat witnessed by the {label} session "
-        f"({st['chats_received']} received, "
-        f"{st['chats_refused']} refused; showing "
-        f"{len(entries)}):"]
-    if not entries:
+        f"Chat heard by the {label} session "
+        f"({st['server_name'] or '(unnamed server)'}, "
+        f"module: {st['module'] or '?'}): "
+        f"{len(entries)} message(s), oldest first."]
+    if st["state"] == "disconnected":
         lines.append(
-            "No chat witnessed yet. Incoming chat is parsed "
-            "while the session is connected; NPC barks and "
-            "player talk appear here as they arrive.")
-        return _text("\n".join(lines))
-    saw_uncertain_tail = False
+            "(session currently disconnected; showing chat "
+            "recorded before the disconnect)")
+    elif st["state"] != "in-world":
+        lines.append(
+            f"(session state: {st['state']}; chat is "
+            "buffered from session start, in-world "
+            "confirmation pending)")
     for e in entries:
-        if e["speaker_id"] is None:
+        speaker = e.get("speaker_name")
+        if not speaker and e.get("speaker_id") is not None:
+            speaker = names.get(e["speaker_id"])
+        if e.get("speaker_id") is None and not speaker:
             who = "server"
-        elif e["speaker_name"]:
-            who = (f"{e['speaker_name']} "
-                   f"(0x{e['speaker_id']:08x})")
+        elif speaker:
+            who = speaker
         else:
-            who = f"0x{e['speaker_id']:08x}"
-        line = f"#{e['seq']} [{e['channel']}] {who}: {e['text']}"
-        if e["position"] is not None:
+            who = f"object 0x{e['speaker_id']:08x}"
+        if e.get("text") is None:
+            body = "(body did not parse; raw below)"
+        else:
+            body = f'"{e["text"]}"'
+        line = (f"- [{e['channel']}] {who}: {body} "
+                f"- {e['age_s']} s ago (seq {e.get('seq')})")
+        if e.get("position"):
             x, y, z = e["position"]
             line += f" @ ({x}, {y}, {z})"
-        if e["form"] == "full" and not e["tail_parsed"]:
-            line += " (tail unparsed)"
-        if e["tail_uncertain"]:
-            saw_uncertain_tail = True
+        if e.get("tail_ok") is False:
+            line += " (full-form tail did not validate)"
+        if show_raw or e.get("text") is None:
+            line += f"\n  raw: {e['raw']}"
         lines.append(line)
-    if saw_uncertain_tail:
-        lines.append(
-            "Note: speaker names and positions come from the "
-            "full-form chat tail, decoded under stated "
-            "assumptions pending spike-capture confirmation "
-            "(speaker id, channel, and text are exact).")
+    if not entries:
+        lines.append("(nothing heard yet on this session)")
+    lines.append(
+        "Notes: these are the chat messages the server "
+        "actually delivered to this session's wire, parsed "
+        "by the incoming chat parser (major 9 receive). "
+        "Talk and whisper are proximity channels - absence "
+        "can mean out of range, not non-delivery. A speaker "
+        "shown as a bare object id carried no name form this "
+        "session could read; dm_roster names the object ids.")
     return _text("\n".join(lines))
 
 
-def tool_chat_tail(args):
-    return _chat_tail_text(CTX.session, "DM", args)
+def tool_dm_chat(args):
+    return _tool_chat(CTX.session, "DM", args)
 
 
-def tool_player_chat_tail(args):
-    return _chat_tail_text(CTX.player, "player", args)
+def tool_player_chat(args):
+    return _tool_chat(CTX.player, "player", args)
 
 
 def _load_cdkey_and_flood(args):
@@ -459,9 +557,8 @@ def tool_player_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}, received: "
-                 f"{st['chats_received']} "
-                 f"({st['chats_refused']} refused)")
+                 f"{st['chats_sent']}; chats heard: "
+                 f"{st['chats_heard']} (player_chat)")
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -477,10 +574,47 @@ def tool_player_say(args):
         raise ToolError(str(e))
     return _text(
         "Player chat queued on the session (wire message 9/1, "
-        "sent on the next hold-loop tick). Witness delivery "
-        "with player_chat_tail on this seat or dm_chat_tail "
-        "on the paired DM seat - the server logs no client "
-        "chat.")
+        "sent on the next hold-loop tick). Delivery caveat "
+        "(2026-12-02 spike witness): in two-seat tests no client "
+        "chat reached any protocol session - the witnesses' "
+        "wires carried no major-9 frames at all, while "
+        "roster/status/script traffic arrived normally "
+        "(PLAYER.md, Chat). Receipt by a GUI client is "
+        "untested.")
+
+
+def _party_object_id(args):
+    try:
+        return int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("needs 'object_id': the other "
+                        "character's game object id (from "
+                        "the roster)")
+
+
+def tool_player_invite(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_invite(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party invitation queued on the player session "
+        f"(wire message 14/9 to object 0x{oid:08x}, sent on "
+        "the next hold-loop tick). The character joins when "
+        "it accepts (player_accept on its session).")
+
+
+def tool_player_accept(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_accept(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party accept queued on the player session (wire "
+        f"message 14/12, inviter object 0x{oid:08x}, sent on "
+        "the next hold-loop tick).")
 
 
 def _bridge_enqueue(action, fields):
@@ -594,8 +728,7 @@ TOOLS = [
         "description": "Who is on the server: a fresh cleartext "
                        "poll (server name, module, BNXR count "
                        "byte) plus this DM session's own presence. "
-                       "A named player roster is not yet exposed "
-                       "by the reversed protocol surface.",
+                       "For the named roster use dm_roster.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -606,11 +739,37 @@ TOOLS = [
         "handler": tool_who,
     },
     {
+        "name": "dm_roster",
+        "description": "Named roster of the characters in-world: "
+                       "sends the PlayModule character-list "
+                       "request (31, 01) on the DM session, waits "
+                       "briefly for the (31, 03) replies, and "
+                       "reports every character the server has "
+                       "reported to this session - name, first "
+                       "class, portrait, game object id, and how "
+                       "fresh the report is. The message carries "
+                       "no area or position. Requires the DM "
+                       "session in-world. Departed characters "
+                       "linger through the server's reap window "
+                       "(~75-95 s); the ages show it.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "wait_s": {"type": "number"},
+            },
+        },
+        "handler": tool_roster,
+    },
+    {
         "name": "dm_say",
         "description": "Send a DM chat message (wire message "
-                       "9/14, per AUTH.md SS7). Witness delivery "
-                       "with dm_chat_tail / player_chat_tail - "
-                       "the server logs no client chat.",
+                       "9/14, per AUTH.md SS7). Delivery caveat "
+                       "(2026-12-02 spike witness): in two-seat "
+                       "tests no client chat reached any protocol "
+                       "session (no major-9 frames on the "
+                       "witnesses' wires); receipt by a GUI "
+                       "client is untested. dm_chat reads what "
+                       "this session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
@@ -619,27 +778,33 @@ TOOLS = [
         "handler": tool_say,
     },
     {
-        "name": "dm_chat_tail",
-        "description": "Read chat witnessed by the DM session: "
-                       "incoming major-9 messages (talk, shout, "
-                       "whisper, tell, party, DM channels, "
-                       "server tells) parsed as they arrive, "
-                       "with speaker OBJECTID, channel, and "
-                       "text. 'limit' caps the entries returned "
-                       "(default 20, max 200); 'since_seq' "
-                       "returns only entries after that "
-                       "sequence number. Speaker names and "
-                       "positions from full-form tails are "
-                       "decoded under stated assumptions pending "
-                       "spike-capture confirmation.",
+        "name": "dm_chat",
+        "description": "Read the chat the DM session has "
+                       "heard: the incoming chat parser's "
+                       "record of server-delivered chat "
+                       "messages (major 9 receive) - channel, "
+                       "speaker (name form when the message "
+                       "carries one, else the object id), "
+                       "text, and age, oldest first. This is "
+                       "the receiving half of chat and the "
+                       "delivery witness for other seats' "
+                       "sends. 'limit' caps the messages "
+                       "returned (default 20, ring holds "
+                       "200); 'since_seq' returns only "
+                       "messages heard after that seq (each "
+                       "entry shows its seq) for polling; "
+                       "'raw' adds each message's raw hex. "
+                       "Recorded chat stays readable after "
+                       "a disconnect.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
                 "since_seq": {"type": "integer"},
+                "raw": {"type": "boolean"},
             },
         },
-        "handler": tool_chat_tail,
+        "handler": tool_dm_chat,
     },
     {
         "name": "dm_jump",
@@ -754,9 +919,13 @@ TOOLS = [
         "name": "player_say",
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
-                       "to be in-world. Witness delivery with "
-                       "player_chat_tail / dm_chat_tail - the "
-                       "server logs no client chat.",
+                       "to be in-world. Delivery caveat "
+                       "(2026-12-02 spike witness): in two-seat "
+                       "tests no client chat reached any protocol "
+                       "session (no major-9 frames on the "
+                       "witnesses' wires); receipt by a GUI "
+                       "client is untested. player_chat reads "
+                       "what this session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
@@ -765,29 +934,61 @@ TOOLS = [
         "handler": tool_player_say,
     },
     {
-        "name": "player_chat_tail",
-        "description": "Read chat witnessed by the player "
-                       "session: incoming major-9 messages "
-                       "(talk, shout, whisper, tell, party, DM "
-                       "channels, server tells) parsed as they "
-                       "arrive, with speaker OBJECTID, channel, "
-                       "and text. This is the witness layer for "
-                       "NPC barks and paired-seat chat checks. "
-                       "'limit' caps the entries returned "
-                       "(default 20, max 200); 'since_seq' "
-                       "returns only entries after that "
-                       "sequence number. Speaker names and "
-                       "positions from full-form tails are "
-                       "decoded under stated assumptions pending "
-                       "spike-capture confirmation.",
+        "name": "player_chat",
+        "description": "Read the chat the player session has "
+                       "heard: the incoming chat parser's "
+                       "record of server-delivered chat "
+                       "messages (major 9 receive) - channel, "
+                       "speaker (name form when the message "
+                       "carries one, else the object id), "
+                       "text, and age, oldest first. This is "
+                       "the receiving half of chat and the "
+                       "delivery witness for other seats' "
+                       "sends. 'limit' caps the messages "
+                       "returned (default 20, ring holds "
+                       "200); 'since_seq' returns only "
+                       "messages heard after that seq (each "
+                       "entry shows its seq) for polling; "
+                       "'raw' adds each message's raw hex. "
+                       "Recorded chat stays readable after "
+                       "a disconnect.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
                 "since_seq": {"type": "integer"},
+                "raw": {"type": "boolean"},
             },
         },
-        "handler": tool_player_chat_tail,
+        "handler": tool_player_chat,
+    },
+    {
+        "name": "player_invite",
+        "description": "Invite an in-world character to the "
+                       "player session's party (wire message "
+                       "14/9 carrying the invitee's game object "
+                       "id; object ids come from the roster). "
+                       "The character joins when it accepts. "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_invite,
+    },
+    {
+        "name": "player_accept",
+        "description": "Accept a party invitation on the "
+                       "player session (wire message 14/12 "
+                       "carrying the inviter's game object id). "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_accept,
     },
 ]
 
