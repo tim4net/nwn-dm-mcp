@@ -235,8 +235,8 @@ server handler's:
 | 2 | Party-list request | reads no body; answers with `SendServerToPlayerParty_List` |
 | 9 | **Invite** | if neither side already carries a party id, the inviter's faction `InviteMember()`s the target |
 | 10 | Ignore inviter | `ReplyToInvitation` reply 2 (inviter lands on the ignored list) |
-| 11 | Decline | `ReplyToInvitation` reply 0; oid may be the sentinel 0x7f000000, and the server substitutes the stored inviter |
-| 12 | **Accept** | `ReplyToInvitation` reply 1: the inviter's faction `AddMember()`s the accepter |
+| 11 | **Accept** | `ReplyToInvitation` reply 0: the inviter's faction `AddMember()`s the accepter |
+| 12 | Decline | `ReplyToInvitation` reply 1; oid may be the sentinel 0x7f000000, and the server substitutes the stored inviter |
 | 7 | Remove attempt | `CNWSFaction::AttemptRemove` |
 | 8 | Transfer leadership | `CNWSFaction::TransferLeadership` |
 | 13 | Remove associate | `CNWSCreature::RemoveAssociate` (not a party verb proper) |
@@ -244,9 +244,29 @@ server handler's:
 The oid is the OTHER character's game object id: the
 invitee for an invite, the inviter for accept / decline /
 ignore. Object ids come from the roster (the (31, 03)
-entries each session records). Like chat, these are
-`SendPlayerToServerMessage` products: no total-length
-field.
+entries each session records).
+
+**Wire form (the hard part, live-pinned 2026-12-02):**
+party actions are length-fielded `build_message` products
+with ONE trailing zero byte inside the counted body —
+not the bare `SendPlayerToServerMessage` form the client
+sender's buffer arithmetic suggests. The bare form dies
+at `CNWMessage::SetReadMessage`, which reads the body's
+first u32 as the message length and drops the message
+(engine-log warning "m_nReadFragmentsOffset overflows
+read buffer") — a bare party body's first u32 is the
+object id itself. The length-fielded form without the
+trailing byte passes that gate but the handler's oid
+read overflows its bounds (reads are bounded by
+length−3, cursor starts at 4) and yields oid 0 — a
+silent no-op. The reply minors were likewise pinned by
+live feedback, not by the handler's reply-mode labels:
+minor 10 ignores (a re-invite is then refused), minor
+12 declines (rejection feedback pair), and only minor
+11 accepts. Party chat (9, 6) takes the same full form;
+its body is the CExoString (u32 length + text) plus the
+trailing byte. Incoming party chat is recorded off
+major 18 (server-to-player chat), minor 6.
 
 Implemented: `build_party_invite` / `build_party_accept`
 (protocol.py), `PlayerSession.party_invite` /
@@ -260,16 +280,26 @@ members receive it. Two sessions grouping needs two
 player singleton, so the two-bot grouping test drives the
 session core directly (rig-side driver).
 
-**Live witness note (2026-12-02):** the invite/accept/
-party-chat exchange was re-run end-to-end between two
-in-world protocol sessions (MCP seat + rig-side, and a
-pure rig-side pair) and **no (14, x) or (9, 6) frame
-arrived at either side** - see the Chat section's
-delivery witness. The verbs are built to the binaries'
-tables and the recorder parses them (unit tests), but
-live grouping between protocol seats is NOT currently
-observed to work on the spike module; treat the party
-surface as unverified live, like chat.
+**Live witness (2026-12-02, spike):** Eltharion
+Moonwatcher (playbot2) invited Tharivol Ironhelm
+(playbot3); Tharivol accepted on minor 11. The invite
+drew the sent/received feedback pair (ids 36/37 on the
+(18, 11) CC channel), a duplicate invite drew feedback
+34 ("already considering an invitation"), and after the
+accept, party chat crossed between the two sessions in
+both directions — each seat received the other's text,
+which the server only delivers to party members. A
+re-invite after the accept drew feedback 202. Juno
+Boram (the GUI seat) was in-world at the module entry
+during the run, listed in both testers' rosters. One
+caveat: the (14, 1) answer to a (14, 2) list request
+kept reporting a zero member count even with the party
+formed, so the list answer is NOT a reliable grouping
+witness — party chat cross-delivery and the feedback
+ids are. Earlier the same day this exchange produced
+no traffic at all; that failure was the wire form and
+the accept minor, both corrected above (the earlier
+"unverified live" note is superseded).
 
 ## Tools
 

@@ -251,11 +251,19 @@ def build_player_chat(text: str) -> bytes:
 
 def build_party_chat(text: str) -> bytes:
     """Party chat message (9, 6)
-    (CNWCMessage::SendPlayerToServerChat_Party). Only party
-    members can send on this channel and only members receive
-    it, which makes it a grouping witness as well as a
-    channel."""
-    return build_chat(9, 6, text)
+    (CNWCMessage::SendPlayerToServerChat_Party), in the
+    full length-fielded form with the trailing zero byte
+    (see build_party_action for the read-bound arithmetic
+    that requires both). The chat body proper is the
+    WriteCExoString form (u32 length + text). Only party
+    members can send on this channel and only members
+    receive it, which makes it a grouping witness as well
+    as a channel - live-verified 2026-12-02: after a
+    minor-11 accept, party chat crossed between the two
+    seats in both directions."""
+    t = text.encode()
+    return build_message(0x09, 0x06,
+                         struct.pack("<I", len(t)) + t + b"\x00")
 
 
 # ---------------------------------------------------------------- party
@@ -278,33 +286,73 @@ def build_party_chat(text: str) -> bytes:
 #             the target (client action 4)
 #   minor 10  ignore the inviter: ReplyToInvitation reply 2
 #             (the inviter lands on your ignored list)
-#   minor 11  decline: ReplyToInvitation reply 0. The oid
+#   minor 11  accept: ReplyToInvitation reply 0 (the
+#             inviter's faction AddMember()s you)
+#   minor 12  decline: ReplyToInvitation reply 1. The oid
 #             may be the sentinel 0x7f000000, in which case
 #             the server substitutes the stored inviter
-#   minor 12  accept: ReplyToInvitation reply 1 (the
-#             inviter's faction AddMember()s you)
 #   minor 7   remove attempt (CNWSFaction::AttemptRemove)
 #   minor 8   transfer leadership (TransferLeadership)
 #   minor 13  remove associate (not a party verb proper)
 #
+# The ReplyToInvitation mode labels were pinned down live
+# on 2026-12-02 by the feedback strings each reply draws:
+# minor 10 leaves the inviter on the accepter's ignored
+# list (a re-invite is then refused with the "ignoring"
+# feedback), minor 12 draws the rejection feedback pair,
+# and only minor 11 forms the party (party chat crosses
+# both ways; a re-invite then draws feedback 202, "already
+# in a party"). An earlier reading of the handler had
+# replies 0/1 labelled decline/accept; the wire disagrees.
+#
 # The oid is the OTHER character's game object id: the
 # invitee for an invite, the inviter for accept / decline /
-# ignore. Like chat, these are SendPlayerToServerMessage
-# products: no total-length field - the receiver parses by
-# the (major, minor) schema.
+# ignore. The wire form is the length-fielded build_message
+# form with ONE trailing zero byte inside the counted body
+# - see build_party_action for why both parts are required.
 
 PARTY_MINOR_LIST = 2
 PARTY_MINOR_INVITE = 9
 PARTY_MINOR_IGNORE = 10
-PARTY_MINOR_DECLINE = 11
-PARTY_MINOR_ACCEPT = 12
+PARTY_MINOR_DECLINE = 12
+PARTY_MINOR_ACCEPT = 11
 
 
 def build_party_action(minor: int, object_id: int) -> bytes:
     """A party action message (14, minor) carrying one
-    OBJECTID (u32 LE)."""
-    return (b"p" + bytes([0x0E, minor])
-            + struct.pack("<I", object_id & 0xFFFFFFFF))
+    OBJECTID (u32 LE), in the length-fielded build_message
+    form with one trailing zero byte inside the counted
+    body. Both parts are required, and both failure modes
+    are silent - live-proven on the spike 2026-12-02:
+
+    - Bare (no length field): CNWMessage::SetReadMessage
+      reads the body's first u32 as the message length and
+      drops the message with an engine-log warning
+      ("m_nReadFragmentsOffset overflows read buffer")
+      when length-3 >= the delivered body length. A bare
+      party body's first u32 is the object id itself
+      (0x7fffff..), so every bare invite/accept died at
+      that gate (one warning per attempt).
+    - Length field but no trailing byte: the message
+      passes SetReadMessage, but the handler's reads are
+      bounded by length-3 with the read cursor starting
+      at 4, so the 4-byte oid read needs length-3 >= 8
+      while the gate needs length-3 < body length; with
+      no trailing byte both cannot hold, the oid reads
+      as 0, and the handler silently does nothing. The
+      trailing byte is the slack the read bounds require
+      (the same off-by-one the resref reads of the
+      character select absorb via their NUL padding).
+
+    With the trailing byte the exchange verifies end to
+    end: invite draws the sent/received feedback pair,
+    a duplicate invite draws feedback 34 ("already
+    considering an invitation"), accept (minor 11) forms
+    the party, and party chat crosses both ways."""
+    return build_message(0x0E, minor,
+                         struct.pack("<I",
+                                     object_id & 0xFFFFFFFF)
+                         + b"\x00")
 
 
 def build_party_invite(object_id: int) -> bytes:

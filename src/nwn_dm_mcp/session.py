@@ -452,14 +452,19 @@ class DMSession:
     def _record_party(self, payload: bytes):
         """Record incoming party traffic in a DATA payload:
         every server party message (major 14) and every party
-        chat message (9, 6), as (major, minor, body bytes).
-        The party list message carries the member object ids,
-        and party chat is only delivered to party members, so
-        these records witness a formed party from the wire."""
+        chat message, as (major, minor, body bytes). Party
+        chat is SENT as (9, 6) but RECEIVED as (18, 6) -
+        server-to-player chat rides major 18 (live-proven
+        2026-12-02 from the loot system message's framing);
+        both are recorded. The party list message carries the
+        member object ids, and party chat is only delivered
+        to party members, so these records witness a formed
+        party from the wire."""
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
-            if maj == 0x0E or (maj, mino) == (0x09, 0x06):
+            if maj == 0x0E or (maj, mino) in ((0x09, 0x06),
+                                             (0x12, 0x06)):
                 body = payload[off + 7:off + total]
                 with self._state_lock:
                     self.party_messages.append((maj, mino, body))
@@ -796,7 +801,9 @@ class PlayerSession(DMSession):
 
     def party_accept(self, object_id: int):
         """Accept a party invitation from the character with
-        this game object id (wire (14, 12))."""
+        this game object id (wire (14, 11) - the accept minor
+        is 11, not 12; 12 is decline. Live-pinned 2026-12-02,
+        see protocol.py's party notes)."""
         self._check_in_world("accept a party invitation")
         self._raw_queue.put(build_party_accept(object_id))
 

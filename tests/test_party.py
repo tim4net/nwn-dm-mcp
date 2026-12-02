@@ -30,16 +30,27 @@ def msg(major, minor, body):
 
 
 def main():
-    # Send side: 'p' + major 14 + minor + one OBJECTID (u32 LE),
-    # no total-length field (a SendPlayerToServerMessage
-    # product, like chat).
+    # Send side: 'p' + major 14 + minor + u32 total length
+    # (build_message convention: everything after the dir
+    # byte) + one OBJECTID (u32 LE) + one trailing zero
+    # byte inside the counted body. The length field and
+    # the trailing byte are both required - SetReadMessage
+    # drops bare party messages at its overflow gate, and
+    # without the trailing byte the handler's oid read
+    # overflows its bounds and yields 0 (protocol.py).
+    # Accept is minor 11; decline is 12 (live-pinned).
     assert build_party_invite(OID) == \
-        b"p\x0e\x09" + struct.pack("<I", OID)
+        b"p\x0e\x09" + struct.pack("<I", 11) + \
+        struct.pack("<I", OID) + b"\x00"
     assert build_party_accept(OID) == \
-        b"p\x0e\x0c" + struct.pack("<I", OID)
-    assert build_party_action(2, 0) == b"p\x0e\x02\x00\x00\x00\x00"
+        b"p\x0e\x0b" + struct.pack("<I", 11) + \
+        struct.pack("<I", OID) + b"\x00"
+    assert build_party_action(2, 0) == \
+        b"p\x0e\x02" + struct.pack("<I", 11) + \
+        struct.pack("<I", 0) + b"\x00"
     assert build_party_chat("hi") == \
-        b"p\x09\x06" + struct.pack("<I", 2) + b"hi"
+        b"p\x09\x06" + struct.pack("<I", 13) + \
+        struct.pack("<I", 2) + b"hi" + b"\x00"
 
     # Receive side: the recorder picks party messages (14, *)
     # and party chat (9, 6) out of a bundled payload, and
@@ -49,15 +60,16 @@ def main():
         msg(0x01, 0x03, b"x" * 20)
         + msg(0x0E, 0x03, struct.pack("<II", 2, OID))
         + msg(0x09, 0x06, b"\xfb\xff\xff\x7f" + b"payload")
+        + msg(0x12, 0x06, b"\xfb\xff\xff\x7f" + b"received")
         + msg(0x09, 0x01, b"talk is not party traffic"))
     sess._record_party(payload)
     snap = sess.party_snapshot()
     assert [ (m["major"], m["minor"]) for m in snap ] == \
-        [(0x0E, 0x03), (0x09, 0x06)], snap
+        [(0x0E, 0x03), (0x09, 0x06), (0x12, 0x06)], snap
     assert snap[0]["body"] == struct.pack("<II", 2, OID).hex()
 
     sess._record_party(b"")
-    assert len(sess.party_snapshot()) == 2
+    assert len(sess.party_snapshot()) == 3
 
     print("test_party: PASS")
     return 0
