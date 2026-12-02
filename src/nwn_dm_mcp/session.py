@@ -529,6 +529,10 @@ class PlayerSession(DMSession):
     server sends the vault character list (P 11 02); the
     session selects a character (p 11 03) and asks to enter
     the world with it (p 02 0f, Login_LoginIFOCharacter).
+    The IFO answer on this build is NeedCharacter (P 02 10)
+    - nothing is ever staged - so the session then falls
+    back to the direct server-vault load (02, 11), the
+    door that actually enters the world (INWORLD.md).
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -599,6 +603,19 @@ class PlayerSession(DMSession):
         return build_player_chat(text)
 
     def _handle_data_payload(self, payload: bytes):
+        # The IFO answer P 02 10 is NeedCharacter (a bare
+        # 3-byte message the walker cannot frame; matched by
+        # signature, as in the DM session): nothing is staged
+        # for a vault character on this build, so fall back to
+        # the direct server-vault load (02, 11) for the
+        # selected character - the same door the DM session
+        # uses (INWORLD.md, PLAYER.md).
+        if self._ifo_sent and not self._direct_load_sent \
+                and self.selected_character \
+                and b"P\x02\x10" in payload:
+            self._send_data(0x4A, build_login_load_character(
+                self.selected_character))
+            self._direct_load_sent = True
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
