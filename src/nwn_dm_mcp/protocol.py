@@ -217,36 +217,33 @@ def parse_frame(buf: bytes) -> dict:
 def build_message(major: int, minor: int, body: bytes) -> bytes:
     """A 'p' message with the u32 length field:
     [dir][major][minor][u32 LE length of everything after the dir
-    byte] + body. (Settings-sync and server messages use this
-    form; CNWCMessage::SendPlayerToServerMessage products do NOT -
-    see build_chat.)"""
+    byte] + body. The form the server actually accepts, including
+    for chat (see build_party_chat / build_player_chat)."""
     return (b"p" + bytes([major, minor])
             + struct.pack("<I", 2 + 4 + len(body)) + body)
 
 
-def build_chat(major: int, minor: int, text: str,
-               inner_len: bool = True) -> bytes:
-    """A SendPlayerToServerMessage product: [dir][major][minor]
-    written over the headroom of the CreateWriteMessage buffer,
-    then the body as written by WriteCExoString (u32 LE length +
-    text). NO total-length field - the receiver parses by the
-    (major, minor) schema. Verified against the buffer arithmetic
-    in SendPlayerToServerChat_* (buffer = textlen + 4 of body)."""
-    t = text.encode()
-    body = (struct.pack("<I", len(t)) + t) if inner_len else t
-    return b"p" + bytes([major, minor]) + body
-
-
 def build_dm_chat(text: str) -> bytes:
     """DM chat message (9, 14)
-    (CNWCMessage::SendPlayerToServerChat_DungeonMaster)."""
-    return build_chat(9, 14, text)
+    (CNWCMessage::SendPlayerToServerChat_DungeonMaster), in the
+    full length-fielded form with the trailing zero byte. The
+    short form (no length field, no trailing byte) is silently
+    dropped by the server — live-verified 2026-12-02 in the
+    two-seat talk test: short form never heard in either
+    direction, full form heard both directions twice."""
+    t = text.encode()
+    return build_message(0x09, 0x0E,
+                         struct.pack("<I", len(t)) + t + b"\x00")
 
 
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
-    (CNWCMessage::SendPlayerToServerChat_Talk)."""
-    return build_chat(9, 1, text)
+    (CNWCMessage::SendPlayerToServerChat_Talk), in the full
+    length-fielded form with the trailing zero byte — same
+    finding as build_dm_chat (live-verified 2026-12-02)."""
+    t = text.encode()
+    return build_message(0x09, 0x01,
+                         struct.pack("<I", len(t)) + t + b"\x00")
 
 
 def build_party_chat(text: str) -> bytes:
