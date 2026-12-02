@@ -10,10 +10,16 @@ the probes ran, and matching disassembly of the client binary.
 **Verdict: the DM login, flood, character-list, select, and
 entry-request steps all work. The session still does not
 reach in-world state, because no character is ever loaded for
-it server-side. Two independent doors lead to a character
-load; both are blocked on the server side of the test rig,
-for different reasons (below). The client now performs the
-full select + entry choreography (this change), so the
+it server-side. The staging question has moved: a third door
+was found this session — (02, 02) with a typed resref reaches
+`LoadCharacterStart` directly, with no `+0xd0` gate — but the
+load then fails inside the server's resource manager
+(`LoadCreatureData` returns the hardcoded error 0xf917; it
+cannot open the .bic). The same failure hits the player path
+with a listed .bic, so it is environmental, not DM-specific.
+The (31, 01) candidate is ruled out, and the (02, 04) upload
+door is still open but unattempted. The client now performs
+the full select + entry choreography (this change), so the
 remaining work is server-side.**
 
 ## What the server actually sends after the flood
@@ -89,8 +95,9 @@ uploads), so that capture is still owed.
 
 ## Door 2: vault select + IFO entry (11, 03) → (2, 15) — the staged character is missing
 
-The server-vault flow (the one the working player bots
-use, PLAYER.md):
+The server-vault flow (the one the player bots use,
+PLAYER.md — select + IFO works, entry itself is
+blocked the same way; see the staging probe section):
 
 1. `p 11 03` select — reaches `HandlePlayerToServer
    CharListMessage` (minor 3); the server answers with
@@ -104,7 +111,15 @@ use, PLAYER.md):
    read underflow; any body byte (an earlier probe sent
    four) makes it bail silently. Sent bare, it reaches
    `HandlePlayerToServerLoginMessage` (minor 0x0F) and the
-   server replies `P 02 10` (login confirm).
+   server replies `P 02 10`. **Correction (Dec 1 evening):
+   `P 02 10` is `SendServerToPlayerLogin_NeedCharacter`,
+   not an entry confirmation** — the IFO handler sends it
+   when `+0xd0 == -1` (no staged character), and only
+   calls `LoadCharacterStart` when `+0xd0 != -1` (with an
+   empty CResRef). The client's `_ifo_confirmed` flag and
+   the "entry confirmation" wording elsewhere in this
+   document are misnamed and should be read as "server
+   answered NeedCharacter".
 3. The handler then calls `LoadCharacterStart` **only if**
    the player object has a staged character
    (`player + 0xd0 != -1` — the IFO handler,
@@ -213,8 +228,12 @@ populated module list would not list for a DM.
   `AddResourceDirectory` / `CResGFF` calls; the later
   probes showed both. Cause unknown — possibly a
   first-use race in the resource-manager key table after
-  the 22:05 UTC module reload — but the player list is
-  not stably empty, and the flip does not affect the DM
+  the 22:05 UTC module reload. **Update (Dec 1 night):
+  the player list came back empty again at 23:50:53 UTC
+  after the 23:45 UTC container restart, and a two-bot
+  run minutes later also listed nothing — so the list
+  is not stably non-empty either, and the race is still
+  an open variable.** The flip does not affect the DM
   path, which never scans.
 
 **The DM entry chain, server-side (static, from the
@@ -231,6 +250,166 @@ which no client message observed so far sets. That
 staging trigger is the remaining open question for
 in-world DM entry — not the list, which is settled.
 
+## The staging probe — traced 2026-12-01 (night)
+
+Frida trace v18–v21 of the spike `nwserver` (build
+8193.37, new container PID after a restart at ~23:45
+UTC, UDP 5122) with hooks on `LoadCharacterStart`,
+`LoadDMCharacter`, `LoadServerCharacter`,
+`LoadLocalCharacter`, `LoadCharacterFromIFO`,
+`LoadCreatureData`, `Validate*`, `LoadCharacterFinish`,
+`SendCharacterQuery`, `Login_Fail`, `QuarantineInvalidCharacter`,
+`ReadStatsFromGff`, `AddResourceDirectory` /
+`RemoveResourceDirectory`, and `CExoResMan::GetResObject`,
+plus DM and player probe scripts sending the candidate
+messages. **Lesson from the run: launch traces with
+`setsid nohup` — a trace started without it died
+mid-session when its SSH parent was reaped, and one
+probe ran untraced.**
+
+### (31, 01) — closed, negative
+
+`PlayModuleCharacterList_Start` (0x664ea0) sets
+**player+0x78 (0 → 1)**, not +0xd0. Confirmed in two
+traces: the slot at +0x78 flips, `+0xd0` stays -1, no
+staging response, no `LoadCharacterStart`. The
+morning's gate "passes" are fully explained by another
+session's character answering our (31, 01).
+
+### `+0xd0` is CreatureSize
+
+Static analysis of the only writers, now confirmed
+against the trace: `+0xd0` is the character's
+**CreatureSize** DWORD, read out of the .bic GFF
+(field name `"CreatureSize"`). The only writers in the
+binary are `LoadCharacterFromIFO` (0x596400),
+`LoadCreatureData` (0x59afa0), and
+`StorePlayerCharacters` (0x60d200, reset/set on save).
+Nothing outside the load/save chain writes it. -1
+means "no character creature loaded for this player".
+
+### (02, 02) — the door is open; the load fails inside it
+
+`HandlePlayerToServerLoginMessage` dispatches minors
+2, 0x0e, 0x11 through a bitmask (0x24004) straight to
+`LoadCharacterStart` with the resref from the message —
+**no `+0xd0` gate**. The wire form is a TYPED field:
+`ReadCResRef` calls `ExpectType(0xd)` before reading
+the 16-byte resref, so the body must be
+`[0x0d][16-byte CResRef]` (17 bytes). A bare 16-byte
+body bails silently at the underflow check; a
+`[0x00][16-byte]` body does the same. Minor 0x04 is
+the upload path (DWORD length + VOIDPtr body); minor
+0x0f (IFO) gates on +0xd0.
+
+Verified live, three times (DM, two different .bics):
+`(02, 02)` with the type byte reaches
+`LoadCharacterStart` (type 0x2, buf NULL, len 0) →
+`LoadServerCharacter` creates a creature and
+`SetGameObject`s it → `LoadCreatureData` returns
+**0xf917** → creature rolled back
+(`SetGameObject(NULL)`) → `Login_Fail(0, 0)`.
+`+0xd0` stays -1. The bare IFO sent after still hits
+the gate and dies.
+
+**0xf917 = 63767 is the hardcoded GFF-open-failure
+code** (`LoadCreatureData` at 0x59b4f3 does
+`mov $0xf917,%r15d` when the `CResGFF` fails to open
+the .bic). `ReadStatsFromGff` never fires — the
+failure is at GFF open, not stats parsing.
+`GetResObject` never fires either — the failure is
+inside `CResGFF` construction / `CRes::Demand`, i.e.
+the resource manager cannot locate the .bic.
+
+**Root cause found:** the load registers only the bare
+directory `SERVERVAULT:` — the public-id part is
+EMPTY. `LoadCharacterStart` formats `"SERVERVAULT:%s"`
+from the connection's player info, but for the DM
+connection that field is NULL/empty, so the format
+yields `"SERVERVAULT:"`. The .bic files live in
+`servervault/<public-id>/` subdirectories, invisible
+to a bare-root registration. The type-2 path goes
+through `LoadServerCharacter(resref, 0)`, which itself
+only refreshes bare `SERVERVAULT:` (remove + re-add).
+The per-account registration branch (which formats
+`SERVERVAULT:%s` and calls
+`LoadServerCharacter(resref, 1)`) is not taken by
+type 2. Copying a .bic to the servervault top level
+did NOT fix it — the resman key-table lookup fails
+even with the file at the registered root.
+
+### Player path fails identically — environmental, not DM-specific
+
+A player bot (public id with a valid `kitteh.bic` in
+its vault subdir) got an **empty** character list
+(`chars=[]`) at 23:50:53 UTC even though the list path
+registers `SERVERVAULT:<public-id>` — transiently
+(add at .617, remove at .618). Select (11, 03) still
+reached `SendUpdateCharResponse`, but the (02, 02)
+load failed identically: `LoadCreatureData` ret
+0xf917, `Login_Fail`. The player IFO (length-fielded
+form) hit the +0xd0 gate and died. This contradicts
+the earlier record that the player list "demonstrably"
+reads the vault (kitteh case) — that was observed at
+~16:38 CT Dec 1 and does not hold now. A "first-use
+race" after module reload was noted once before (first
+probe empty, next three listed kitteh); the list has
+not been re-tested since the 23:45 UTC container
+restart, so warm-up remains an open variable. The
+two-bot simultaneous login still passes
+(`twobot_test.py`: both bots connected, lobby, clean
+disconnect) — but both lists are empty.
+
+**Current blocker, restated:** the spike's resource
+manager cannot open .bic files from the servervault at
+all right now — DM and player, all files, list and
+load alike. Files are present, readable (container
+runs as root, files 644, dirs 755), and valid GFFs.
+Open questions: the key-table callback's indexing
+behavior for the bare `SERVERVAULT:` root vs
+per-account subdirs; a first-use race after restart;
+whether the live server's load works the same way
+(it does — players enter daily — so a live-vs-spike
+comparison is the sharpest next step).
+
+### +0xd0 write-watch (Glimmer's addition 1) — not achieved
+
+The gdb hardware watchpoint attempt failed: the
+command file was written on the VM, not the XPS, so
+gdb attached to the nwserver host PID, found no
+command file, and detached (gdb also warned the
+target is in a different PID namespace). The Frida
+trace still gives handler-level +0xd0 readings (all
+-1). The watch as specified — catch the writer during
+a successful player entry — could not run because no
+entry succeeds on this spike right now; once a load
+succeeds, the writer is `LoadCreatureData` by
+construction (see the CreatureSize section), so the
+watch is only interesting if some OTHER writer
+appears. Redo with Frida `MemoryAccessMonitor`
+(in-process, no PID-namespace issue) once a load can
+succeed; the gdb command file must live on the XPS.
+
+### Disassembly drop for Glimmer (addition 2) — done
+
+20 functions extracted from the spike nwserver
+disassembly (objdump, build 8193.37) plus a README
+with the findings above, at
+`shared-for-glimmer/dm-staging-disassembly/` on the
+XPS (21 files). Kept out of the public repo.
+Function list: `SendServerToPlayerCharList`,
+`HandlePlayerToServerCharListMessage`,
+`HandlePlayerToServerLoginMessage`,
+`LoadCharacterStart` (wrapper + internal),
+`LoadDMCharacter`, `LoadServerCharacter`,
+`LoadLocalCharacter`, `LoadCharacterFromIFO`,
+`LoadCreatureData`, `PlayModuleCharacterList_Start`,
+`SendServerToPlayerLogin_NeedCharacter`,
+`SendServerToPlayerUpdateCharResponse`, `CResGFF`
+ctor, `CRes::Demand`, `ReadCResRef`, `ExpectType`,
+`MessageReadUnderflow`, `MessageReadOverflow`,
+`AddCharListRequest` (internal).
+
 ## What changed in the client
 
 `DMSession` now performs the returning-DM choreography
@@ -242,8 +421,11 @@ in-world DM entry — not the list, which is settled.
   `character` argument / `NWN_DM_CHARACTER`, else the
   first listed,
 - sends the entry request (p 02 0f, empty body),
-- records the server's entry confirmation (P 02 10) and
-  reports `characters` / `selected_character` /
+- records the server's response (P 02 10 — see the
+  correction above: this is `NeedCharacter`, not an
+  entry confirmation; the `ifo_confirmed` flag name is
+  a misnomer retained for now) and reports
+  `characters` / `selected_character` /
   `ifo_confirmed` / `phase` through `dm_status` and the
   `dm_connect` result.
 
@@ -254,20 +436,33 @@ flow with no further client work.
 
 ## Still owed (server-side / rig)
 
-- Find what stages a DM character (`player + 0xd0`)
-  from the client side, so the IFO handler's gate lets
-  `LoadCharacterStart` → `LoadDMCharacter` fire. The
-  list question is settled (the DM list is empty by
-  construction — see the trace section); the staging
-  trigger is the remaining blocker. Candidates: the
-  (31, 01) `PlayModuleCharacterList_Start` handler, a
-  select form not yet tried, or the (2, 04) upload door
-  (see below).
+- **The resman wall.** Diagnose why the spike's
+  resource manager cannot open .bic files from the
+  servervault (list and load, DM and player). Sharpest
+  next step: compare against the live server, where
+  players enter daily — same build, working load. Also
+  re-test the player list after warm-up (first-use race
+  after restart is still an open variable), and test
+  whether the (02, 02) load works when the per-account
+  directory is registered first (e.g. by a player-list
+  request immediately before the load, or a minor 0x0e /
+  0x11 variant, which share the bitmask path). The
+  (31, 01) candidate is closed; the staging trigger is
+  no longer the question — the (02, 02) door reaches
+  `LoadCharacterStart` without any staging, and the
+  blocker is the .bic lookup.
 - Re-run the bridge consumer's DM-jump matrix rows (the
   three rows blocked on "no DM avatar in world") once a
   DM avatar exists.
 - Capture a genuine (2, 04) upload at the net layer if
   the upload door is ever needed (first-entry on a server
-  where the DM has no vault character at all).
+  where the DM has no vault character at all). The
+  (02, 04) door is still open: minor 0x04 reads a DWORD
+  length + VOIDPtr body and passes the buffer to
+  `LoadCharacterStart`, staging via `TEMP:temp_char`.
+  Not re-attempted in this session — the engine reader
+  rejects the oracle-built form and capturing the
+  accepted wire form needs a live client observed
+  mid-upload.
 - A witness for "our avatar exists" that is stronger
   than P 31 03 (see the caveat above).
