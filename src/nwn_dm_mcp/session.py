@@ -20,11 +20,13 @@ import queue
 import socket
 import threading
 import time
+from collections import deque
 
 from . import hydrogen
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
+                       CHAT_CHANNELS,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
                        build_character_select,
@@ -35,7 +37,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
-                       parse_character_list, parse_frame,
+                       parse_character_list, parse_chat_message,
+                       parse_frame,
                        parse_play_module_character)
 
 class SessionError(Exception):
@@ -164,6 +167,12 @@ class DMSession:
         # chat (9, 6)), recorded as (major, minor, body) by
         # _record_party: the witness that grouping happened.
         self.party_messages = []
+        # Incoming chat (major 9), parsed by _record_chat into
+        # a bounded ring, newest last: what this session has
+        # heard. This is the receiving half of chat - the
+        # witness that another seat's sent chat was delivered
+        # (AUTH.md SS7).
+        self.chat_log = deque(maxlen=200)
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -192,6 +201,7 @@ class DMSession:
         self.characters = []
         self.roster = {}
         self.party_messages = []
+        self.chat_log = deque(maxlen=200)
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -361,8 +371,22 @@ class DMSession:
                             kinds.add((0x31, 0x03))
                         if b"P\x01\x03" in payload:
                             kinds.add((0x01, 0x03))
+                    # A (31, 03) only confirms THIS session's
+                    # entry when the session actually asked to
+                    # enter (select/IFO or a direct load). The
+                    # server also pushes (31, 03) for OTHER
+                    # characters to sessions still sitting in
+                    # the character-list lobby; flipping on
+                    # those masked a real entry failure during
+                    # the 2026-12-02 party test (lobby sessions
+                    # reported in-world with no character
+                    # loaded, so their party messages went
+                    # nowhere).
                     if (0x31, 0x03) in kinds \
-                            and not self._in_world_evt.is_set():
+                            and not self._in_world_evt.is_set() \
+                            and (self._ifo_sent
+                                 or self._direct_load_sent
+                                 or self._select_sent):
                         self.in_world_at = time.time()
                         with self._state_lock:
                             self.state = "in-world"
@@ -448,6 +472,49 @@ class DMSession:
         return [{"major": maj, "minor": mino, "body": body.hex()}
                 for maj, mino, body in msgs]
 
+    def _record_chat(self, payload: bytes):
+        """Record every incoming chat message (major 9) in a
+        DATA payload into self.chat_log. Parsed entries carry
+        channel, speaker and text (protocol.parse_chat_message);
+        a message on a known chat minor whose body does not
+        parse is still recorded - channel, raw bytes, no text -
+        because a delivery witness that silently drops its
+        failures is worth nothing."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x09 \
+                    or mino not in CHAT_CHANNELS:
+                continue
+            raw = payload[off:off + total]
+            entry = parse_chat_message(raw)
+            if entry is None:
+                entry = {"channel": CHAT_CHANNELS[mino],
+                         "minor": mino, "speaker_id": None,
+                         "speaker_name": None, "text": None,
+                         "unparsed": True}
+            entry = dict(entry)
+            entry["received_at"] = time.time()
+            entry["raw"] = raw.hex()
+            with self._state_lock:
+                self.chat_log.append(entry)
+
+    def chat_snapshot(self, limit: int = 20) -> list:
+        """The chat this session has heard: one dict per
+        message, oldest first, at most `limit` of the most
+        recent, each with age_s (seconds since it arrived).
+        The ring is bounded (200); older messages are gone,
+        not archived."""
+        now = time.time()
+        with self._state_lock:
+            entries = [dict(e) for e in self.chat_log]
+        if limit and len(entries) > limit:
+            entries = entries[-limit:]
+        for e in entries:
+            e["age_s"] = round(now - e.pop("received_at"), 1)
+            if isinstance(e.get("position"), tuple):
+                e["position"] = [round(v, 2)
+                                 for v in e["position"]]
+        return entries
+
     def roster_snapshot(self) -> list:
         """The recorded roster: one dict per character the
         server has reported, freshest data last-writer-wins,
@@ -472,6 +539,7 @@ class DMSession:
         confirmation (P 02 10) when it arrives (INWORLD.md)."""
         self._record_roster(payload)
         self._record_party(payload)
+        self._record_chat(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -574,6 +642,7 @@ class DMSession:
                 "frames_in": self.frames_in,
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
+                "chats_heard": len(self.chat_log),
                 "last_error": self.last_error,
             }
         st["connected_for_s"] = (
@@ -741,6 +810,7 @@ class PlayerSession(DMSession):
     def _handle_data_payload(self, payload: bytes):
         self._record_roster(payload)
         self._record_party(payload)
+        self._record_chat(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue

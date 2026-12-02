@@ -20,12 +20,13 @@ messages; diagnostics go to stderr.
 
 Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
-                            dm_who, dm_roster, dm_say
+                            dm_who, dm_roster, dm_say, dm_chat
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
                             dm_inspect
   player (session core):    player_connect, player_disconnect,
                             player_status, player_say,
-                            player_invite, player_accept
+                            player_chat, player_invite,
+                            player_accept
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -204,7 +205,8 @@ def tool_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}")
+                 f"{st['chats_sent']}; chats heard: "
+                 f"{st['chats_heard']} (dm_chat)")
     lines.append(f"Bridge DB: "
                  f"{CTX.bridge_db or 'not configured'}")
     if st["last_error"]:
@@ -328,10 +330,77 @@ def tool_say(args):
         raise ToolError(str(e))
     return _text(
         "DM chat queued on the session (sent on the next hold-loop "
-        "tick). Caveat: server-side delivery of client chat is "
-        "not yet witness-verified (AUTH.md SS7) - the test "
-        "server logs no client chat and CD-key auth prevents a "
-        "fabricated witness client.")
+        "tick). Delivery caveat (2026-12-02 spike witness): in "
+        "two-seat tests no client chat reached any protocol "
+        "session - the witnesses' wires carried no major-9 frames "
+        "at all, while roster/status/script traffic arrived "
+        "normally (PLAYER.md, Chat). Receipt by a GUI client is "
+        "untested.")
+
+
+def _tool_chat(session, label, args):
+    st = session.status()
+    if st["state"] == "disconnected":
+        raise ToolError(
+            f"the {label} session is not connected; chat is "
+            "heard on a live session (connect first)")
+    try:
+        limit = int(args.get("limit") or 20)
+    except (TypeError, ValueError):
+        raise ToolError("limit must be a number of messages")
+    limit = min(max(limit, 1), 200)
+    show_raw = bool(args.get("raw"))
+    names = {e["object_id"]: e["name"]
+             for e in session.roster_snapshot()}
+    entries = session.chat_snapshot(limit=limit)
+    lines = [
+        f"Chat heard by the {label} session "
+        f"({st['server_name'] or '(unnamed server)'}, "
+        f"module: {st['module'] or '?'}): "
+        f"{len(entries)} message(s), oldest first."]
+    for e in entries:
+        speaker = e.get("speaker_name")
+        if not speaker and e.get("speaker_id") is not None:
+            speaker = names.get(e["speaker_id"])
+        if e.get("speaker_id") is None and not speaker:
+            who = "server"
+        elif speaker:
+            who = speaker
+        else:
+            who = f"object 0x{e['speaker_id']:08x}"
+        if e.get("text") is None:
+            body = "(body did not parse; raw below)"
+        else:
+            body = f'"{e["text"]}"'
+        line = (f"- [{e['channel']}] {who}: {body} "
+                f"- {e['age_s']} s ago")
+        if e.get("position"):
+            x, y, z = e["position"]
+            line += f" @ ({x}, {y}, {z})"
+        if e.get("tail_ok") is False:
+            line += " (full-form tail did not validate)"
+        if show_raw or e.get("text") is None:
+            line += f"\n  raw: {e['raw']}"
+        lines.append(line)
+    if not entries:
+        lines.append("(nothing heard yet on this session)")
+    lines.append(
+        "Notes: these are the chat messages the server "
+        "actually delivered to this session's wire, parsed "
+        "by the incoming chat parser (major 9 receive). "
+        "Talk and whisper are proximity channels - absence "
+        "can mean out of range, not non-delivery. A speaker "
+        "shown as a bare object id carried no name form this "
+        "session could read; dm_roster names the object ids.")
+    return _text("\n".join(lines))
+
+
+def tool_dm_chat(args):
+    return _tool_chat(CTX.session, "DM", args)
+
+
+def tool_player_chat(args):
+    return _tool_chat(CTX.player, "player", args)
 
 
 def _load_cdkey_and_flood(args):
@@ -464,7 +533,8 @@ def tool_player_status(args):
                      f"{st['selected_character']}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
-                 f"{st['chats_sent']}")
+                 f"{st['chats_sent']}; chats heard: "
+                 f"{st['chats_heard']} (player_chat)")
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -480,9 +550,13 @@ def tool_player_say(args):
         raise ToolError(str(e))
     return _text(
         "Player chat queued on the session (wire message 9/1, "
-        "sent on the next hold-loop tick). Caveat: server-side "
-        "delivery of client chat is not yet witness-verified "
-        "(the test server logs no client chat).")
+        "sent on the next hold-loop tick). Delivery caveat "
+        "(2026-12-02 spike witness): in two-seat tests no client "
+        "chat reached any protocol session - the witnesses' "
+        "wires carried no major-9 frames at all, while "
+        "roster/status/script traffic arrived normally "
+        "(PLAYER.md, Chat). Receipt by a GUI client is "
+        "untested.")
 
 
 def _party_object_id(args):
@@ -665,17 +739,43 @@ TOOLS = [
     {
         "name": "dm_say",
         "description": "Send a DM chat message (wire message "
-                       "9/14, per AUTH.md SS7). Note: server-side "
-                       "delivery of client chat is not yet "
-                       "witness-verified - the test server logs no "
-                       "client chat and key auth prevents a "
-                       "fabricated witness.",
+                       "9/14, per AUTH.md SS7). Delivery caveat "
+                       "(2026-12-02 spike witness): in two-seat "
+                       "tests no client chat reached any protocol "
+                       "session (no major-9 frames on the "
+                       "witnesses' wires); receipt by a GUI "
+                       "client is untested. dm_chat reads what "
+                       "this session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
             "required": ["text"],
         },
         "handler": tool_say,
+    },
+    {
+        "name": "dm_chat",
+        "description": "Read the chat the DM session has "
+                       "heard: the incoming chat parser's "
+                       "record of server-delivered chat "
+                       "messages (major 9 receive) - channel, "
+                       "speaker (name form when the message "
+                       "carries one, else the object id), "
+                       "text, and age, oldest first. This is "
+                       "the receiving half of chat and the "
+                       "delivery witness for other seats' "
+                       "sends. 'limit' caps the messages "
+                       "returned (default 20, ring holds "
+                       "200); 'raw' adds each message's raw "
+                       "hex.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer"},
+                "raw": {"type": "boolean"},
+            },
+        },
+        "handler": tool_dm_chat,
     },
     {
         "name": "dm_jump",
@@ -790,16 +890,43 @@ TOOLS = [
         "name": "player_say",
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
-                       "to be in-world. Note: server-side delivery "
-                       "of client chat is not yet "
-                       "witness-verified - the test server logs no "
-                       "client chat.",
+                       "to be in-world. Delivery caveat "
+                       "(2026-12-02 spike witness): in two-seat "
+                       "tests no client chat reached any protocol "
+                       "session (no major-9 frames on the "
+                       "witnesses' wires); receipt by a GUI "
+                       "client is untested. player_chat reads "
+                       "what this session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
             "required": ["text"],
         },
         "handler": tool_player_say,
+    },
+    {
+        "name": "player_chat",
+        "description": "Read the chat the player session has "
+                       "heard: the incoming chat parser's "
+                       "record of server-delivered chat "
+                       "messages (major 9 receive) - channel, "
+                       "speaker (name form when the message "
+                       "carries one, else the object id), "
+                       "text, and age, oldest first. This is "
+                       "the receiving half of chat and the "
+                       "delivery witness for other seats' "
+                       "sends. 'limit' caps the messages "
+                       "returned (default 20, ring holds "
+                       "200); 'raw' adds each message's raw "
+                       "hex.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "limit": {"type": "integer"},
+                "raw": {"type": "boolean"},
+            },
+        },
+        "handler": tool_player_chat,
     },
     {
         "name": "player_invite",

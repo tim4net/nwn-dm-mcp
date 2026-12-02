@@ -132,10 +132,14 @@ Wire-side (the held DM session):
   BNXR count byte: 1 idle / 2 with one session in-world) plus
   this session's own presence. A named player roster is not yet
   exposed by the reversed protocol surface.
-- `dm_say` - DM chat (wire message 9/14). **Caveat:** server-side
-  delivery is not yet witness-verified - the test server logs no
-  client chat, and CD-key auth prevents a fabricated witness
-  client (AUTH.md SS7).
+- `dm_say` - DM chat (wire message 9/14). **Caveat:** in
+  two-seat spike tests (2026-12-02) no client chat was
+  delivered to any protocol session - the witnesses' wires
+  carried no major-9 frames at all; receipt by a GUI client
+  is untested (PLAYER.md, Chat).
+- `dm_chat` - read the chat the DM session has heard
+  (incoming chat parser: major-9 receive, ring buffer with
+  ages; `player_chat` is the player-seat twin).
 
 Bridge-side (rows in the world DB's `bridge_action_queue`,
 executed or refused by a server-side consumer on its heartbeat):

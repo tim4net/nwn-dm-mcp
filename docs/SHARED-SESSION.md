@@ -75,6 +75,16 @@ unverified (AUTH.md §7): the cleartext poll count exposed
 by `dm_who`, both sessions' own state, and the server's
 engine log.
 
+*Addendum (2026-12-02, later):* the incoming chat parser
+shipped (`dm_chat` / `player_chat`) and the chat witness
+was then run head-on across DM+player, player+player and
+DM+DM seat pairs. Result: no client chat is delivered to
+protocol sessions on the spike module in any direction
+(no major-9 frames on the receiving wires at all), so
+chat remains unusable as a shared-session witness - the
+poll/roster/log witnesses above are still the proof
+surface. Detail: PLAYER.md, Chat.
+
 1. **Baseline.** No seats connected: poll count byte 1.
 2. **DM in.** `dm_connect` lands the DM avatar in-world;
    count byte 2.

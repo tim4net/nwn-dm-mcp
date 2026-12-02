@@ -319,6 +319,158 @@ def build_party_accept(object_id: int) -> bytes:
     return build_party_action(PARTY_MINOR_ACCEPT, object_id)
 
 
+# ------------------------------------------------------- chat receive
+
+# Server -> client chat (major 9), client handler
+# HandleServerToPlayerChat. The receive minors mirror the
+# channels but are NOT the send minors: 0x0e is a DM-channel
+# send and a silent-shout receive (COMMANDS.md SS6).
+CHAT_CHANNELS = {
+    0x01: "talk",
+    0x02: "shout",
+    0x03: "whisper",
+    0x04: "tell",
+    0x05: "server tell",
+    0x06: "party",
+    0x0E: "silent shout",
+    0x11: "DM talk",
+    0x13: "DM whisper",
+    0x1E: "DM silent shout",
+}
+
+# Payload shapes from the server senders (COMMANDS.md SS6):
+# short form (talk, whisper) is speaker + text; the full form
+# (shout, tell, party, DM channels) adds the speaker position,
+# two name LocStrings and a trailing string; server tell is a
+# bare CExoString with no speaker.
+_CHAT_SHORT_FORM = frozenset((0x01, 0x03))
+_CHAT_FULL_FORM = frozenset(
+    (0x02, 0x04, 0x06, 0x0E, 0x11, 0x13, 0x1E))
+
+
+def _read_exo_string(body: bytes, pos: int):
+    """Read one CExoString (u32 LE length + bytes) at pos.
+    Returns (text, new_pos); raises ValueError when the field
+    does not fit."""
+    if pos + 4 > len(body):
+        raise ValueError("short string header")
+    (n,) = struct.unpack_from("<I", body, pos)
+    if n > 16384 or pos + 4 + n > len(body):
+        raise ValueError("string overruns message")
+    return body[pos + 4:pos + 4 + n].decode(
+        "utf-8", errors="replace"), pos + 4 + n
+
+
+def _read_loc_string(body: bytes, pos: int):
+    """Read one CExoLocString in its serialized form: u32
+    total size of everything after that field, u32 string
+    ref, u32 substring count, then per substring a u32
+    language id, a u32 length and the bytes. Returns (text,
+    new_pos) with text the first substring (the display
+    form); raises ValueError when the structure does not
+    validate exactly."""
+    if pos + 4 > len(body):
+        raise ValueError("short loc string header")
+    (total,) = struct.unpack_from("<I", body, pos)
+    end = pos + 4 + total
+    if total < 8 or end > len(body):
+        raise ValueError("loc string size does not fit")
+    p = pos + 4
+    _ref, count = struct.unpack_from("<II", body, p)
+    p += 8
+    if count > 16:
+        raise ValueError("loc string substring count")
+    text = None
+    for _ in range(count):
+        if p + 8 > end:
+            raise ValueError("loc substring header overruns")
+        _lang, n = struct.unpack_from("<II", body, p)
+        p += 8
+        if p + n > end:
+            raise ValueError("loc substring overruns")
+        if text is None:
+            text = body[p:p + n].decode("utf-8",
+                                        errors="replace")
+        p += n
+    if p != end:
+        raise ValueError("loc string has trailing bytes")
+    return text, end
+
+
+def _parse_chat_tail(body: bytes, pos: int):
+    """The full-form chat tail after speaker + text: Vector
+    speaker position, BOOL, LocString, LocString, BOOL,
+    CExoString (COMMANDS.md SS6; the two LocStrings carry
+    the speaker's name forms, the BOOLs' and trailing
+    string's exact roles were not pinned by the decompile).
+    The BOOL width is not pinned either, so accept the
+    width (1 or 4 bytes) under which both LocStrings
+    validate and the trailing string ends exactly at the
+    message end. Returns a dict, or None when neither
+    width validates."""
+    for boolw in (1, 4):
+        try:
+            p = pos
+            x, y, z = struct.unpack_from("<fff", body, p)
+            p += 12 + boolw
+            name, p = _read_loc_string(body, p)
+            name2, p = _read_loc_string(body, p)
+            p += boolw
+            trailing, p = _read_exo_string(body, p)
+            if p != len(body):
+                continue
+            return {"position": (x, y, z),
+                    "speaker_name": name,
+                    "speaker_name2": name2,
+                    "trailing": trailing,
+                    "tail_ok": True}
+        except (ValueError, struct.error, IndexError):
+            continue
+    return None
+
+
+def parse_chat_message(payload: bytes):
+    """Parse one server -> client chat message (P 09 minor),
+    given with its 7-byte message header like the other
+    server-message parsers. Returns a dict with channel,
+    minor, speaker_id (None for a server tell), text, and -
+    on the full form, when the tail validates - position,
+    speaker_name / speaker_name2 (the two name LocStrings)
+    and trailing. A full-form message whose tail does not
+    validate still returns its core fields with
+    tail_ok False: the text is the witness that matters.
+    Returns None for non-chat messages, unknown minors and
+    bodies whose core fields do not parse."""
+    if len(payload) < 7 or payload[0] != 0x50 \
+            or payload[1] != 0x09:
+        return None
+    minor = payload[2]
+    channel = CHAT_CHANNELS.get(minor)
+    if channel is None:
+        return None
+    body = payload[7:]
+    try:
+        if minor == 0x05:
+            text, _pos = _read_exo_string(body, 0)
+            return {"channel": channel, "minor": minor,
+                    "speaker_id": None, "speaker_name": None,
+                    "text": text}
+        (speaker_id,) = struct.unpack_from("<I", body, 0)
+        text, pos = _read_exo_string(body, 4)
+    except (ValueError, struct.error, IndexError):
+        return None
+    entry = {"channel": channel, "minor": minor,
+             "speaker_id": speaker_id, "speaker_name": None,
+             "text": text}
+    if minor in _CHAT_FULL_FORM:
+        tail = _parse_chat_tail(body, pos)
+        if tail is None:
+            entry["tail_ok"] = False
+        else:
+            entry.update(tail)
+    return entry
+
+
 def build_character_select(flag: int, resref: str) -> bytes:
     """Character select / list-update message (11, 3), the
     product of CNWCMessage::
@@ -354,35 +506,59 @@ def build_login_load_character(resref: str) -> bytes:
 
 def parse_character_list(payload: bytes) -> list:
     """Parse a server character-list message (P 11 02) into
-    (name, resref) pairs. Entry layout (observed live,
-    PLAYER.md): u16 count, then per entry a CExoString name,
-    four zero bytes, and the 16-byte CResRef field, followed by
-    per-entry tail data (portrait and flags). The scan is
-    tolerant: it looks for the name/zeros/resref pattern rather
-    than trusting tail lengths."""
+    (name, resref) pairs. Entry layout (ground-truthed against
+    live captures, 2026-12-02): u16 count, then per entry a
+    CExoString FIRST name, a CExoString LAST name, the 16-byte
+    CResRef field, and a 25-byte tail (portrait marker
+    0x11 0xff 0xff, the 16-byte portrait resref, and trailing
+    fields). The returned name is "First Last" joined.
+
+    The previous layout note claimed "name, four zero bytes,
+    resref" - the four zero bytes were the EMPTY last name's
+    length field, so the parse silently returned [] for any
+    character with a last name, which stalled player entry
+    (no list entry -> no select -> no load) for exactly the
+    characters that have one. Regression captures for both
+    shapes live in tests/test_character_list.py."""
     out = []
     if len(payload) < 9 or payload[1] != 0x11 or payload[2] != 0x02:
         return out
     body = payload[7:]
+    if len(body) < 2:
+        return out
+    count = int.from_bytes(body[0:2], "little")
     pos = 2  # u16 count
-    while pos + 4 <= len(body):
+
+    def exo(pos):
+        if pos + 4 > len(body):
+            return None, pos
         nlen = int.from_bytes(body[pos:pos + 4], "little")
-        if not (1 <= nlen <= 32) or pos + 4 + nlen + 20 > len(body):
+        if nlen > 64 or pos + 4 + nlen > len(body):
+            return None, pos
+        raw = body[pos + 4:pos + 4 + nlen]
+        if not all(32 <= c < 127 for c in raw):
+            return None, pos
+        return raw.decode(), pos + 4 + nlen
+
+    for _ in range(count):
+        first, pos = exo(pos)
+        if first is None:
             break
-        name = body[pos + 4:pos + 4 + nlen]
-        if not all(32 <= c < 127 for c in name):
+        last, pos = exo(pos)
+        if last is None:
             break
-        after = pos + 4 + nlen
-        if body[after:after + 4] != b"\x00" * 4:
+        if pos + 16 > len(body):
             break
-        resref = body[after + 4:after + 20].split(b"\x00")[0]
+        resref = body[pos:pos + 16].split(b"\x00")[0]
         if not resref or not all(32 <= c < 127 for c in resref):
             break
-        out.append((name.decode(), resref.decode()))
-        # Skip the per-entry tail (flags + 16-byte portrait
-        # field + trailing fields, 25 bytes in the observed
-        # layout) to land on the next entry.
-        pos = after + 20 + 25
+        pos += 16
+        name = (first + " " + last).strip()
+        out.append((name, resref.decode()))
+        # Skip the per-entry tail (portrait marker + 16-byte
+        # portrait field + trailing fields, 25 bytes in the
+        # observed layout) to land on the next entry.
+        pos += 25
     return out
 
 

@@ -172,9 +172,51 @@ and sending its select.
 
 Player talk is message (9, 1), the same
 SendPlayerToServerMessage product as DM chat (9, 14) with
-the talk minor (`build_player_chat`). As with DM chat,
-server-side delivery is not yet witness-verified: the test
-server logs no client chat.
+the talk minor (`build_player_chat`).
+
+**Receive side (built 2026-12-02).** Server-to-client chat
+is also major 9 (COMMANDS.md SS6 receive table):
+`parse_chat_message` (protocol.py) decodes the short form
+(talk 1, whisper 3: u32 speaker object id + CExoString
+text) and the full form (shout 2, tell 4, party 6, silent
+shout 0x0e, DM talk 0x11, DM whisper 0x13, DM silent shout
+0x1e: object id + text + Vector + the two CExoLocString
+speaker-name forms), plus the bare server tell (5). Both
+session classes record parsed messages into a bounded
+ring (`chat_snapshot`, 200 entries, with ages); a known
+chat minor that fails to parse is still recorded as an
+unparsed stub carrying the raw hex, so the log never
+silently drops a delivery. The MCP tools `dm_chat` /
+`player_chat` read the ring, resolving speaker object ids
+to names through the roster where possible.
+
+**Delivery witness (2026-12-02, spike, negative).** With
+the CD-key generator and the spike's relaxed key auth, the
+second-client witness AUTH.md SS7 once called impossible
+is now routine - and it was run exhaustively: DM+player,
+player+player (MCP seats, rig-side probes, and a pure
+rig-side pair in one process), and DM+DM on the DM channel
+(a bot account holding a DM-class login with the DM
+password). Sends exercised: talk (9, 1), shout (9, 2),
+party invite/accept (14, 9 / 14, 12), party chat (9, 6),
+DM chat (9, 14). **No message was delivered in any
+direction.** Payload dumps on the receiving sessions show
+no major-9 or major-14 frames arriving at all, while
+roster pushes (31, 03), server status (1, 3) and module
+script messages (12, 0b - the PRC on-enter texts) arrive
+normally; the engine log likewise records only
+server-generated channel-5 lines (area PVP notices), never
+client chat. Working hypothesis (unproven): chat and
+party routing in the server is scoped by area/faction
+state that a direct-loaded protocol character never
+acquires - the full GUI entry flow places the character
+in an area; the (02, 11) direct load registers the
+connection without that placement - and NWNX_Chat on the
+spike reroutes chat through the module layer besides.
+Receipt of our sends by a GUI client is untested (it
+needs a driven GUI seat). The parser stands ready: the
+first major-9 frame any session receives will be recorded
+and readable through `dm_chat` / `player_chat`.
 
 ## Party
 
@@ -217,6 +259,17 @@ members receive it. Two sessions grouping needs two
 `PlayerSession` instances - the MCP server holds one
 player singleton, so the two-bot grouping test drives the
 session core directly (rig-side driver).
+
+**Live witness note (2026-12-02):** the invite/accept/
+party-chat exchange was re-run end-to-end between two
+in-world protocol sessions (MCP seat + rig-side, and a
+pure rig-side pair) and **no (14, x) or (9, 6) frame
+arrived at either side** - see the Chat section's
+delivery witness. The verbs are built to the binaries'
+tables and the recorder parses them (unit tests), but
+live grouping between protocol seats is NOT currently
+observed to work on the spike module; treat the party
+surface as unverified live, like chat.
 
 ## Tools
 

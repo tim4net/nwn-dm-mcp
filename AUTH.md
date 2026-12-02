@@ -229,7 +229,7 @@ Two operational facts learned:
   12, proving the server validates the CD key against a
   registered store (key auth is real; no fabricated witnesses).
 
-## 7. Chat — implemented per static RE; delivery unverifiable here
+## 7. Chat — implemented per static RE; delivery witness negative on the spike (2026-12-02)
 
 Construction (in `dm_client.py` as `build_dm_chat`):
 
@@ -276,15 +276,41 @@ with the witnesses available on the spike. This is the one
 unverified link; everything else in this document is
 gate-verified.
 
+**Addendum (2026-12-02): the witness now exists - and the
+answer is negative on the spike.** The CD-key generator
+(CDKEY.md) plus the spike's relaxed key auth (master
+hostnames mapped to localhost, mode if-reachable) retired
+the "only one CD key" blocker above: generated-key bot
+accounts log in freely, and a bot account can even hold a
+DM-class login with the DM password. The incoming chat
+parser was built (COMMANDS.md SS8 item 1) and two-seat
+delivery was tested exhaustively - DM+player,
+player+player, DM+DM; talk, shout, party chat, DM chat.
+No client chat reached any protocol session in any
+direction: receiving sessions' payload dumps contain no
+major-9 (or major-14 party) frames at all, while roster,
+status and module script messages arrive normally, and
+the engine log's only CHAT lines remain the
+server-generated channel-5 notices. So the unverified
+link is now a verified non-delivery *to protocol
+sessions* on this module; whether the server accepts our
+sends and delivers them to a GUI client remains
+unobserved (needs a driven GUI seat as the witness). The
+likely mechanism is area/faction-scoped routing that a
+direct-loaded character never enters, with NWNX_Chat's
+module-layer rerouting on the spike as a contributing
+unknown. Full detail: PLAYER.md, Chat.
+
 ## 8. What this means for the MCP wrap (unchanged plan)
 
 The session layer is complete and pure-Python (given the
 pre-overhaul libhydrogen build): poll → kx → BNCS/BNCR/BNVS →
 frames → in-world presence → hold. The MCP server can be built
 on `dm_client.py`'s `NWNSession` directly. Remaining unknowns
-worth a spike each: flood bisection (§6), chat delivery witness
-(needs a second registered key or a module-side chat hook on the
-test module), DM action messages beyond chat.
+worth a spike each: flood bisection (§6), chat delivery to a
+GUI-client witness (the protocol-seat witness ran 2026-12-02
+and was negative - §7 addendum), DM action messages beyond
+chat.
 
 ## 9. The player login (addendum)
 
