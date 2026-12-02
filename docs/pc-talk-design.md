@@ -55,20 +55,17 @@ codec, not the semantics.
    short + full form). Parse-only, no new send risk, and it
    witnesses NPC barks and player talk for every later test.
 3. **Then (build order #8):** area list (31, 0x08)→(31, 0x07)
-   and object list (31, 0x01)→(31, 0x02) per COMMANDS.md §6.
-   This is the named-roster path: OBJECTID + LocString name
-   per object gives per-character name/position witnesses and
-   the OBJECTID addressing `pc_talk_to` needs. Note the
-   campaign spike module currently refuses bridge `inspect`
-   ('unknown action: inspect' — inhabitant-only poller), so
-   until the DM-action consumer build is loaded, the object
-   list is the only per-character witness; and even then PCs
-   cannot be tag-addressed.
-   Cross-check question for Saskia: her paired-seat note names
-   a (31, 01)/(31, 03) pair for the roster tool; COMMANDS.md
-   §6 tables the object-list reply as minor 0x02 (0x04/0x05
-   are search-by-id/tag results). Which minor did the spike
-   capture show — 0x02, or is 0x03 a distinct reply?
+   and object list (31, 0x01)→(31, 0x03) — minor 0x03 per
+   Saskia's live spike capture (2026-12-02); COMMANDS.md §6's
+   0x02 is a different DM-handler message, so §6 needs a
+   correction. This is the named-roster path: OBJECTID +
+   LocString name per object gives per-character name/position
+   witnesses and the OBJECTID addressing `pc_talk_to` needs.
+   Note the campaign spike module currently refuses bridge
+   `inspect` ('unknown action: inspect' — inhabitant-only
+   poller), so until the DM-action consumer build is loaded,
+   the object list is the only per-character witness; and even
+   then PCs cannot be tag-addressed.
 
 ## Single-writer rule (paired seats)
 
