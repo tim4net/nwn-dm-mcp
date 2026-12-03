@@ -87,3 +87,128 @@ belongs to the xps-1 supervisor. Do not `dm_connect` from
 the VM while the seat is held — the game server allows one
 session per account, and the second login is refused (or,
 worse, would fight the supervisor's reconnect loop).
+
+## The event feed (frame-driven wake)
+
+Polling the session — or tailing the server log a minute
+behind — is no longer how Saskia hears the world. The
+session layer now emits an event **the moment a frame is
+parsed** (`src/nwn_dm_mcp/events.py`): qualifying chat,
+roster joins, and party traffic are appended to a per-seat
+JSONL stream, and `tools/seat_feed.py` serves that stream
+on localhost in the Discord-gateway shape:
+
+```
+GET /events?since=<seq>&wait=<secs>   long-poll (wait ≤ 30)
+    -> {"seat": ..., "events": [{"idx", "event"}...],
+        "last": <newest seq>}
+GET /health                            {"ok", "seat",
+                                        "last_seq", ...}
+```
+
+An event carries `seq` (stream position; it survives server
+restarts, so a consumer's `since` stays meaningful), `ts`
+(the frame-parse time), `seat`, and `kind`:
+
+- `chat` — `channel`, `speaker`, `text`, `reason`
+  (`addressed` or `mention`), position when the tail had one.
+- `join` — `character`, `object_id`, `class_id`, `self`.
+  The join-time full roster push reports everyone already
+  in-world, the seat included; refreshes of known entries
+  are not events. **There are no leave events** — the wire
+  has no leave message (PLAYER.md, Perception).
+- `party` — `major`, `minor`, raw `body` hex.
+
+What qualifies is the seat's `SeatEventConfig`: channels
+that reach only their addressee qualify on arrival (for the
+DM seat: tells, server tells, and the DM channels; for a
+player seat: tells and server tells), and any other channel
+whose text names the seat (case-insensitive substring over
+the configured mention names) qualifies as a `mention`. The
+seat's own chat echo never qualifies.
+
+The DM seat's configuration lives in the MCP server env
+file (`~/.config/nwn-dm-mcp/env` on xps-1):
+
+```
+NWN_DM_EVENTS_FILE=/home/saskia/.cache/nwn-dm-driver/events/dm-seat.jsonl
+NWN_DM_SEAT_NAME=saskia-dm
+NWN_DM_OWN_NAMES=Merrick du Pelades,Merrick,Saskia
+NWN_DM_MENTION_NAMES=Saskia,Merrick
+```
+
+(`<prefix>_ALWAYS_CHANNELS` and `<prefix>_MENTION=0` tune
+the rule set; the player family is `NWN_PLAYER_*`, and the
+same names exist as `dm_connect` / `player_connect`
+arguments: `events_file`, `seat_name`, `own_names`,
+`mention_names`. Emission is off when no events file is
+configured.) Changing the env file takes effect when the
+MCP server process restarts — the driver daemon's `stop`
+command does that; the supervisor's next status check
+starts a fresh one. Restart it only while the seat is
+disconnected: a server restart drops a held session.
+
+The DM feed runs as a systemd user unit from the template
+in this directory:
+
+```
+cp seat/nwn-seat-feed@.service ~/.config/systemd/user/
+mkdir -p ~/.config/nwn-seat-feed
+cp seat/feed/dm-seat.json ~/.config/nwn-seat-feed/
+systemctl --user daemon-reload
+systemctl --user enable --now nwn-seat-feed@dm-seat
+curl -s http://127.0.0.1:8795/health
+```
+
+Saskia's side consumes it with the `saskia-dm-seat-watch`
+hook: a 5 s short-poll over SSH (`curl` against xps-1's
+localhost), waking her with the new events. End to end —
+frame → stream → feed → wake — is seconds. The older 60 s
+server-log watcher (`rougaroux-chat-watcher`) still runs:
+it watches the **live** server (nwn-server, 5121), a
+different world from the spike seat, so the two lanes
+cannot see the same event today. If a seat ever runs on
+the live server, both lanes could deliver one line; the
+log watcher's own dedupe (event-second + text) stops its
+double-fires, and the feed worker checks the seat's heard
+chat for an identical recent answer before speaking, so a
+line is answered once.
+
+### Cloning this for a bot's player seat
+
+The same emission + feed serves a bot's player seat with
+config changes only — no code changes. The operator:
+
+1. **Configures the seat's server env** (or passes the
+   connect arguments) with the player family:
+   `NWN_PLAYER_EVENTS_FILE=<a JSONL path of their own>`,
+   `NWN_PLAYER_SEAT_NAME=<bot>-player`,
+   `NWN_PLAYER_OWN_NAMES=<their character's name forms>`,
+   `NWN_PLAYER_MENTION_NAMES=<names that address them>`.
+   Player defaults qualify tells and server tells on
+   arrival, plus mentions on any channel.
+2. **Runs their own feed instance**: copy
+   `seat/feed/player-seat.example.json` to
+   `~/.config/nwn-seat-feed/<bot>-player.json`, set `seat`,
+   `events_file` (matching step 1) and a free `port`
+   (8795 is Saskia's DM seat; the Discord gateway uses
+   8791–8794), then
+   `systemctl --user enable --now nwn-seat-feed@<bot>-player`
+   (template unit above; on a host without systemd, run
+   `tools/seat_feed.py --config <file>` under whatever
+   supervisor the host has).
+3. **Subscribes their watcher** the way Saskia's does:
+   short-poll or long-poll
+   `GET /events?since=<last seq>&wait=<secs>` on their
+   feed port (through an SSH tunnel if the agent lives
+   elsewhere — the fleet's `feed_poller.py` pattern),
+   persist `last` between polls, and wake on new events.
+   A join event with `"self": true` is their own seat
+   landing; roster joins of others arrive the moment the
+   server pushes them.
+
+The one gate that is NOT part of this recipe: a
+direct-loaded protocol creature is not placed in an area
+(PLAYER.md, Movement), so a bot seat today hears and can
+answer, but cannot yet walk. Placement is a module-side
+fix; the feed does not depend on it.

@@ -23,6 +23,7 @@ import time
 from collections import deque
 
 from . import hydrogen
+from .events import join_event, party_event, qualify_chat
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
@@ -193,6 +194,14 @@ class DMSession:
         # 5-byte body carries no object or position data.
         self.stream_ticks = 0
         self._area_loaded_sent = False
+        # Seat event emission (events.py): when configured,
+        # the recorders below hand qualifying items to the
+        # sink the moment they are parsed - the frame-time
+        # event stream a wake hook long-polls. Unconfigured
+        # (the default) the session records exactly as before.
+        # Set via configure_events(); survives reconnects.
+        self.event_config = None
+        self.event_sink = None
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -444,6 +453,29 @@ class DMSession:
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
 
+    # ---------------------------------------------------- seat events
+
+    def configure_events(self, config, sink):
+        """Attach (or, with None, detach) this seat's event
+        emission: a SeatEventConfig saying what qualifies and
+        the EventSink that streams it (events.py). Called by
+        the server layer at connect time from configuration;
+        rigs may call it directly. Emission happens in the
+        recorders, on the hold thread, at frame-parse time."""
+        self.event_config = config
+        self.event_sink = sink
+
+    def _emit(self, event, ts=None):
+        """Hand one built event to the sink. Never raises:
+        the sink already swallows write errors, and a bug in
+        qualification must not kill the hold loop either."""
+        if event is None or self.event_sink is None:
+            return
+        try:
+            self.event_sink.emit(event, ts=ts)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ roster
 
     def _record_roster(self, payload: bytes):
@@ -460,6 +492,8 @@ class DMSession:
         character lingers in the server's list through its
         reap window (~75-95 s), and roster_snapshot ages say
         how fresh each entry is."""
+        known = set(self.roster)
+        fresh = []
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50 or (maj, mino) != (0x31, 0x03):
                 continue
@@ -468,9 +502,20 @@ class DMSession:
             if entry is None:
                 continue
             entry = dict(entry)
+            if entry["object_id"] not in known:
+                fresh.append(entry)
             entry["seen_at"] = time.time()
             with self._state_lock:
                 self.roster[entry["object_id"]] = entry
+        # A push for a character this seat had not recorded
+        # is a join, emitted at frame time (events.py). The
+        # join-time full set therefore reports everyone who
+        # was already in-world, the seat itself included
+        # (tagged "self"); a refresh of a known entry is not
+        # news. There is no leave event - the wire has none.
+        for entry in fresh:
+            self._emit(join_event(self.event_config, entry),
+                       ts=entry["seen_at"])
 
     def request_roster(self):
         """Ask the server for the PlayModule character list
@@ -505,6 +550,8 @@ class DMSession:
                 body = payload[off + 7:off + total]
                 with self._state_lock:
                     self.party_messages.append((maj, mino, body))
+                self._emit(party_event(self.event_config,
+                                       maj, mino, body))
 
     def party_snapshot(self) -> list:
         """The recorded incoming party traffic: one dict per
@@ -538,6 +585,12 @@ class DMSession:
             entry["raw"] = raw.hex()
             with self._state_lock:
                 self.chat_log.append(entry)
+            # Frame-time emission for the seat's wake feed
+            # (events.py): qualifying chat - addressed to
+            # the seat, or naming it - leaves the session
+            # the moment it is parsed, not on a later poll.
+            self._emit(qualify_chat(self.event_config, entry),
+                       ts=entry["received_at"])
 
     def chat_snapshot(self, limit: int = 20) -> list:
         """The chat this session has heard: one dict per
@@ -802,6 +855,9 @@ class DMSession:
         st["want_character"] = self._want_character
         st["character_list_received"] = self._list_received
         st["direct_load_sent"] = self._direct_load_sent
+        st["seat_events"] = (self.event_sink.stats()
+                             if self.event_sink is not None
+                             else None)
         if self.state == "in-world":
             st["phase"] = "in-world"
         elif self._ifo_sent or self._direct_load_sent:

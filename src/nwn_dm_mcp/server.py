@@ -33,6 +33,12 @@ hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
 NWN_DM_PASS_FILE, NWN_PLAYER_PASS_FILE, NWN_CDKEY_INI,
 NWN_FLOOD_FILE, NWN_BRIDGE_DB,
 plus HYDROGEN_LIB for the pre-overhaul LibHydrogen build.
+
+Seat event emission (events.py) is configured per session with
+the NWN_DM_* / NWN_PLAYER_* families: <prefix>_EVENTS_FILE (the
+switch), <prefix>_SEAT_NAME, <prefix>_OWN_NAMES,
+<prefix>_MENTION_NAMES, <prefix>_ALWAYS_CHANNELS,
+<prefix>_MENTION - or the matching connect arguments.
 """
 import argparse
 import hmac
@@ -44,6 +50,8 @@ import time
 
 from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
+from .events import (DM_ALWAYS_CHANNELS, PLAYER_ALWAYS_CHANNELS,
+                     EventSink, SeatEventConfig, config_from_env)
 from .poll import poll_server
 from .protocol import load_cdkey_token
 from .session import DMSession, PlayerSession, SessionError
@@ -68,6 +76,63 @@ CTX = Context()
 def _env(name):
     v = os.environ.get(name)
     return v if v else None
+
+
+def _configure_seat_events(session, prefix, args, seat_default,
+                           dm):
+    """Attach a seat's frame-time event emission (events.py)
+    from connect arguments or environment, before connect:
+
+        events_file    arg or <prefix>_EVENTS_FILE - the
+                       switch; unset means emission off
+        seat_name      arg or <prefix>_SEAT_NAME
+        own_names      arg (comma list) or <prefix>_OWN_NAMES
+        mention_names  arg (comma list) or
+                       <prefix>_MENTION_NAMES
+
+    Reconfigures on every connect, so a reconnect picks up
+    the current configuration; with no events file the
+    session is explicitly detached."""
+    path = args.get("events_file") or _env(f"{prefix}_EVENTS_FILE")
+    if not path:
+        session.configure_events(None, None)
+        return None
+    config, _env_sink = config_from_env(prefix, seat_default, dm)
+    if config is None:
+        # The file came from the arguments alone: build the
+        # config from arguments + the kind's defaults.
+        config = SeatEventConfig(
+            seat=seat_default,
+            always_channels=(DM_ALWAYS_CHANNELS if dm
+                             else PLAYER_ALWAYS_CHANNELS))
+    own = tuple(n.strip() for n in
+                (args.get("own_names")
+                 or _env(f"{prefix}_OWN_NAMES") or "")
+                .split(",") if n.strip()) or config.own_names
+    mentions = tuple(
+        n.strip() for n in
+        (args.get("mention_names")
+         or _env(f"{prefix}_MENTION_NAMES") or "")
+        .split(",") if n.strip()) or config.mention_names \
+        or own
+    config = SeatEventConfig(
+        seat=args.get("seat_name") or config.seat,
+        own_names=own, mention_names=mentions,
+        always_channels=config.always_channels,
+        mention=config.mention,
+        emit_joins=config.emit_joins,
+        emit_party=config.emit_party)
+    sink = EventSink(path)
+    session.configure_events(config, sink)
+    return sink
+
+
+def _seat_events_line(se):
+    dropped = f", {se['dropped']} dropped" if se["dropped"] \
+        else ""
+    return (f"Seat events: {se['file']} "
+            f"(last seq {se['last_seq']}, "
+            f"{se['emitted']} emitted{dropped})")
 
 
 def _text(s, is_error=False):
@@ -151,6 +216,8 @@ def tool_connect(args):
             "'character' or set NWN_DM_CHARACTER - the DM "
             "vault list is empty by construction, so there "
             "is no default to fall back to")
+    _configure_seat_events(CTX.session, "NWN_DM", args,
+                           f"{account}-dm", dm=True)
     try:
         st = CTX.session.connect(
             host, port, account, public_id,
@@ -225,6 +292,8 @@ def tool_status(args):
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
                  f"{st['chats_heard']} (dm_chat)")
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
     lines.append(f"Bridge DB: "
                  f"{CTX.bridge_db or 'not configured'}")
     if st["last_error"]:
@@ -488,6 +557,8 @@ def tool_player_connect(args):
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
+    _configure_seat_events(CTX.player, "NWN_PLAYER", args,
+                           f"{account}-player", dm=False)
     try:
         st = CTX.player.connect(
             host, port, account, public_id, password, cdkey,
@@ -554,6 +625,8 @@ def tool_player_status(args):
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
                  f"{st['chats_heard']} (player_chat)")
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -812,6 +885,8 @@ TOOLS = [
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "bridge_db": _STR,
                 "character": _STR,
+                "events_file": _STR, "seat_name": _STR,
+                "own_names": _STR, "mention_names": _STR,
                 "in_world_timeout": {"type": "number"},
             },
         },
@@ -996,6 +1071,8 @@ TOOLS = [
                 "account": _STR, "public_id": _STR,
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "character": _STR,
+                "events_file": _STR, "seat_name": _STR,
+                "own_names": _STR, "mention_names": _STR,
                 "in_world_timeout": {"type": "number"},
             },
         },
