@@ -595,6 +595,30 @@ def tool_player_shout(args):
         "tail (player_perception reads it).")
 
 
+def tool_player_tell(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("player_tell needs a non-empty 'text'")
+    player_id = args.get("player_id")
+    if not isinstance(player_id, int) or player_id < 0:
+        raise ToolError(
+            "player_tell needs a non-negative integer "
+            "'player_id' - the target connection's server "
+            "player slot (the engine log's 'Joined as "
+            "Player N' is wire id N-1)")
+    try:
+        CTX.player.tell(player_id, text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Player tell queued on the session (wire message "
+        "9/4, by-id form). Live-verified 2026-12-03 on the "
+        "spike: the target seat records the tell and the "
+        "server logs CHAT [ch 4]. Addressing is by server "
+        "player id, not character name or roster object "
+        "id - see PLAYER.md, Chat.")
+
+
 def tool_player_perception(args):
     st = CTX.player.status()
     if st["state"] == "disconnected":
@@ -1052,6 +1076,32 @@ TOOLS = [
             "required": ["text"],
         },
         "handler": tool_player_shout,
+    },
+    {
+        "name": "player_tell",
+        "description": "Send a player tell (wire message "
+                       "9/4) to the connection holding the "
+                       "given server player id - the 0-based "
+                       "slot the engine log prints one "
+                       "higher ('Joined as Player N' is "
+                       "wire id N-1). Requires the player "
+                       "session in-world. Live-verified "
+                       "2026-12-03 on the spike (target "
+                       "seat's census + the server's CHAT "
+                       "[ch 4] log line). By-name tells are "
+                       "not supported: the server's "
+                       "first-name resolver matched none of "
+                       "the name forms offered (PLAYER.md, "
+                       "Chat).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "player_id": {"type": "integer"},
+                "text": _STR,
+            },
+            "required": ["player_id", "text"],
+        },
+        "handler": tool_player_tell,
     },
     {
         "name": "player_perception",

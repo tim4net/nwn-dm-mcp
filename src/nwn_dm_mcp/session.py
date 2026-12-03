@@ -30,7 +30,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
-                       build_dm_chat, build_frame,
+                       build_chat_tell, build_dm_chat, build_frame,
                        build_input_walk_to, build_login_ifo,
                        build_login_load_character,
                        build_party_accept, build_party_chat,
@@ -987,6 +987,17 @@ class PlayerSession(DMSession):
         source of its own position (perception_snapshot)."""
         self._check_in_world("shout")
         self._raw_queue.put(build_chat_shout(text))
+
+    def tell(self, player_id: int, text: str):
+        """Send a tell (wire (9, 4)) to the connection
+        holding server player id `player_id` - the 0-based
+        slot the engine log prints one higher ("Joined as
+        Player N" is wire id N-1; protocol.build_chat_tell
+        has the full wire story). Live-verified 2026-12-03
+        on the spike: the target seat's census records the
+        tell and the server logs CHAT [ch 4]."""
+        self._check_in_world("send a tell")
+        self._raw_queue.put(build_chat_tell(player_id, text))
 
     # ------------------------------------------------------------ movement
 

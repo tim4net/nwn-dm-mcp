@@ -181,7 +181,7 @@ noted. Minor 14 is the already-implemented DM channel.
 | 1 | Talk | CExoString |
 | 2 | Shout | CExoString |
 | 3 | Whisper | CExoString |
-| 4 | Tell | BOOL by-name flag, then DWORD player id + CExoString — or (TellName form) CExoString target name + CExoString |
+| 4 | Tell | The by-name BOOL is a BIT in the trailing bit region (last body byte, 0x80 mask), not a byte in the stream. By-id (bit clear): DWORD server player id + CExoString. By-name (bit set): CExoString target first name + CExoString — server resolver matched no offered name form on the spike; by-id is the shipped form (`build_chat_tell`, live-verified 2026-12-03) |
 | 6 | Party | CExoString |
 | 14 | Dungeon Master | CExoString (**implemented** as `dm_say`) |
 
@@ -318,10 +318,14 @@ Top 10, in recommended order:
    extensions of the proven (9, 14) send path. *Wire-implementable.*
    **Shout BUILT + VERIFIED 2026-12-03** (`build_chat_shout`,
    `player_shout`): delivered to protocol and GUI seats;
-   whisper (9, 3) sends verified the same day. **Tell still
-   open:** twenty send constructions produced no delivery
-   and no server chat-log line (the receiving half is
-   proven); talk (9, 1) sends likewise die before the
+   whisper (9, 3) sends verified the same day. **Tell SOLVED
+   2026-12-03** (`build_chat_tell`, `player_tell`): the
+   by-name BOOL is a bit in the trailing bit region, not a
+   byte in the stream - the twenty earlier constructions
+   all carried a flag byte and died pre-relay. By-id form
+   live-verified (target census + CHAT [ch 4] log);
+   by-name reaches the resolver but matched no name form
+   offered. Talk (9, 1) sends still die before the
    handler. See PLAYER.md, Chat.
 3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
    0x23 possess / 0x24 invulnerable / 0x25 rest / 0x26 limbo /

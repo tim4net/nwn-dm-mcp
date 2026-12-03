@@ -261,6 +261,59 @@ def build_chat_shout(text: str) -> bytes:
                          struct.pack("<I", len(t)) + t + b"\x00")
 
 
+def build_chat_tell(player_id: int, text: str) -> bytes:
+    """Player tell message (9, 4), BY-ID form
+    (CNWCMessage::SendPlayerToServerChat_Tell).
+
+    Wire form, ground-truthed 2026-12-03 against the
+    server binary (nwserver, symbols intact) and verified
+    live on the spike (probe rounds 7-8: delivery to the
+    target seat's census + the server's CHAT [ch 4] log
+    line, both):
+
+        body = DWORD target player id + CExoString text
+               + one trailing bit-region byte (0x00)
+
+    The handler (CNWSMessage::
+    HandlePlayerToServerChatMessage, minor 4) reads FIRST
+    a BOOL by-name flag - then either a CExoString target
+    name (flag set, resolved by
+    CServerExoApp::ResolvePlayerByFirstName) or a DWORD
+    player id (flag clear) - and only then the text
+    CExoString every channel reads. The BOOL is not a
+    byte in the byte stream: ReadBOOL is ReadUnsigned(1),
+    a single BIT taken from the message's trailing bit
+    region (SetReadMessage aims the bit cursor at the
+    body's last byte; bit 0 is its 0x80 mask). The byte
+    stream therefore carries NO flag at all, and the
+    trailing byte this builder appends is that bit region
+    (0x00 = by-id). Twenty earlier constructions all put
+    a flag BYTE in the byte stream, shifting every field
+    after it, and left the bit byte 0x00 - so the server
+    read them all as by-id with a garbled id and dropped
+    them before its chat relay.
+
+    `player_id` is the server's player slot for the
+    target connection: the 0-based index the engine log
+    prints one higher ("Joined as Player N" in the log
+    is wire id N-1). It is NOT the roster object id -
+    tells addressed to an object id reach the relay (the
+    CHAT [ch 4] line fires) but deliver to nobody.
+
+    The by-name form (name CExoString + text + trailing
+    byte 0x80) takes the handler's name path - no CHAT
+    log line, so the resolver runs - but
+    ResolvePlayerByFirstName matched none of the name
+    forms offered on the spike (exact first name,
+    trailing-space full name, vault resref; probe round
+    8), so by-name is not built here; see PLAYER.md,
+    Chat."""
+    t = text.encode()
+    return build_message(0x09, 0x04,
+                         struct.pack("<I", player_id & 0xFFFFFFFF)
+                         + struct.pack("<I", len(t)) + t + b"\x00")
+
+
 def build_party_chat(text: str) -> bytes:
     """Party chat message (9, 6)
     (CNWCMessage::SendPlayerToServerChat_Party), in the

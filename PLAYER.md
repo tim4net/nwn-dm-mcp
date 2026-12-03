@@ -269,17 +269,44 @@ The SEND side split by channel:
   every other probe - byte-identically, so the queue
   is not the difference.) The send dies before the
   chat handler.
-- **Tell (9, 4) does not - yet.** Twenty send
-  constructions (by-name with no flag / byte flag /
-  bit-shifted flag both directions / u32 flag; by-id
-  with a byte or u32 flag against the roster object id,
-  the high-bit id, and - in a final sweep - every
-  player-slot integer 0-10) produced no delivery and no
-  server chat-log line. The receiving half is proven by
-  the GUI tell above, so this is a send-construction
-  problem, not a delivery block; the remaining route to
-  the true form is a byte-level diff against a real
-  client's send (the design's GUI-diff step).
+- **Tell (9, 4) SOLVED 2026-12-03 (later that day) -
+  by-id.** Twenty send constructions had failed, and
+  the byte-level diff that cracked it came from the
+  server binary itself (nwserver, symbols intact), not
+  a GUI capture. The handler reads the by-name BOOL
+  FIRST - but the BOOL is a single BIT in the message's
+  trailing bit region (ReadBOOL = ReadUnsigned(1) =
+  ReadBits(1); SetReadMessage aims the bit cursor at
+  the body's last byte, bit 0 = the 0x80 mask), NOT a
+  byte in the byte stream. Every failed construction
+  put a flag BYTE in the stream, shifting the target
+  and text fields after it, and left the trailing byte
+  0x00 - so all twenty were read as by-id with a
+  garbled id and died before the relay. The working
+  form is `build_chat_tell`: DWORD server player id +
+  CExoString text + trailing bit byte 0x00, exposed as
+  `PlayerSession.tell` / the `player_tell` tool. The
+  player id is the server's 0-based connection slot -
+  the engine log's "Joined as Player N" is wire id
+  N-1 - and is NOT the roster object id (oid-addressed
+  tells reach the relay, CHAT [ch 4] logs, and deliver
+  to nobody). Verified live three times (probe rounds
+  7-9): the target seat's census records the tell
+  parsed as channel "tell" AND the server logs
+  `CHAT [ch 4]` for it. The by-name form (name +
+  text + trailing byte 0x80) provably takes the
+  handler's name path - it is the one variant that
+  produced no CHAT log line, i.e. it died inside
+  ResolvePlayerByFirstName - but the resolver matched
+  none of the name forms offered (exact first name,
+  trailing-space full name, vault resref, 0xff bit
+  byte, two-byte bit region; probe round 8), so
+  by-name remains unbuilt and by-id is the shipped
+  form. Whisper's place in the diff that led here: it
+  is NOT a targeted send on the wire at all - its body
+  is text only, a proximity channel like talk - which
+  is why it worked all along; tell is the only chat
+  send whose body carries a target.
 - **DM channel (9, 14)** sent from the live DM seat was
   not received by player seats - consistent with the
   channel's DM-only scoping, not a block.
