@@ -218,6 +218,82 @@ needs a driven GUI seat). The parser stands ready: the
 first major-9 frame any session receives will be recorded
 and readable through `dm_chat` / `player_chat`.
 
+**Update (2026-12-03, the decisive re-test).** The
+Dec 2 negative is superseded for RECEIVING. With a
+listening protocol seat (playbot1/Legal1) parked
+in-world on the current spike build, all of these were
+delivered to it as major-9 frames and parsed by
+`parse_chat_message`:
+
+- a GUI player's **tell** (9, 4) - the decisive frame:
+  global, no area or party confounds. Sent by Tharivol
+  Ironhelm at Saskia's request and confirmed by him
+  in-channel; the server chat log shows it as
+  `CHAT [ch 4]`. The tail carried his true position
+  (35.366, 41.372) - the server's own location record
+  for him at that minute agrees to the centimetre.
+- a GUI player's **shout** (9, 2) ("Ironhelm is back
+  at the dais."), delivered to both protocol seats.
+- a protocol seat's **shout** (9, 2), delivered to the
+  other protocol seat and to GUI clients (a GUI player
+  answered it in-world), and echoed back to the sender.
+
+The full-form tail on the wire is NOT the Dec 1
+decompile's LocString layout: it is Vector position,
+then the speaker's two name forms as plain CExoStrings,
+then one trailing byte (0xd1; a seat's own echo carries
+0xd0). `_parse_chat_tail` now accepts that form first
+and keeps the decompile layout as fallback; the live
+captures are pinned in tests/test_chat_captured.py.
+Chat speaker ids are the roster object ids with the
+high bit set (0x7ffffffe -> 0xfffffffe).
+
+The SEND side split by channel:
+
+- **Shout (9, 2) works** from a protocol seat
+  (`build_chat_shout`, the length-fielded form with the
+  trailing zero byte): the server log shows
+  `CHAT [ch 2]` and delivery is proven both ways.
+- **Party (9, 6) works** (Dec 2, above).
+- **Whisper (9, 3) works.** The same plain construction
+  as talk, sent at zero range: delivered to the
+  listening seat and logged as `CHAT [ch 3]`. So
+  proximity alone is not what kills talk (below) -
+  whisper is a proximity channel too, at the same spot,
+  from the same un-placed creature.
+- **Talk (9, 1) does not.** Sent at zero range (both
+  fixtures stand at (0, 0, 0); see Movement) to a
+  listening seat: nothing arrived, and no `CHAT [ch 1]`
+  line appears in the server log. (The sends rode the
+  say() queue; the hold loop sends the raw queue -
+  every other probe - byte-identically, so the queue
+  is not the difference.) The send dies before the
+  chat handler.
+- **Tell (9, 4) does not - yet.** Twenty send
+  constructions (by-name with no flag / byte flag /
+  bit-shifted flag both directions / u32 flag; by-id
+  with a byte or u32 flag against the roster object id,
+  the high-bit id, and - in a final sweep - every
+  player-slot integer 0-10) produced no delivery and no
+  server chat-log line. The receiving half is proven by
+  the GUI tell above, so this is a send-construction
+  problem, not a delivery block; the remaining route to
+  the true form is a byte-level diff against a real
+  client's send (the design's GUI-diff step).
+- **DM channel (9, 14)** sent from the live DM seat was
+  not received by player seats - consistent with the
+  channel's DM-only scoping, not a block.
+
+The Dec 2 hypothesis survives in refined form: the
+channels that fail for a protocol seat (talk in, all
+input - see Movement) are the ones a PLACED character
+uses; the direct load never places the creature (it
+stands at the area origin, (0, 0, 0), and never enters
+the module's location-persistence table). Shout and
+party evidently route around placement - shout is
+logged and relayed by NWNX_Chat module-wide on this
+server - and receiving is placement-independent.
+
 ## Party
 
 Party actions ride major **14**, built by the client in
@@ -301,11 +377,115 @@ no traffic at all; that failure was the wire form and
 the accept minor, both corrected above (the earlier
 "unverified live" note is superseded).
 
+## Perception
+
+What a protocol player seat can perceive, established by
+full frame censuses on the current spike build
+(2026-12-03; witness rigs in the runtime botwork dir):
+
+- **The roster** (31, 03) pushes: who is in-world -
+  name, first class, portrait, object id. No area, no
+  position. A join mid-session pushes the new arrival;
+  a leave pushes nothing.
+- **Heard chat, with positions.** Full-form deliveries
+  (shout, tell, party, DM channels) carry the speaker's
+  true position and both name forms (see Chat). A seat
+  therefore perceives a speaker, positioned, at the
+  moment they speak. A seat's OWN position is available
+  the same way: the server echoes a shout back to its
+  sender, tail included - the only wire source of own
+  position a protocol seat has.
+- **Server text messages** (18, 0x0b): module/server
+  texts (the PRC on-enter notices, script feedback)
+  arrive and are recorded.
+- **The (54, 2) housekeeping tick**: a 12-byte message
+  (5-byte body: four zero bytes and one slowly varying
+  byte) every ~6 s - but only after the client answers
+  **(4, 3) AreaLoaded** (bare form). The player session
+  now sends that answer itself when it enters the
+  world. The tick carries no object or position data.
+- **Nothing else.** No area message (major 4) is ever
+  received, and no object create/update traffic of any
+  kind - a second creature joining, leaving, or (in the
+  GUI seats' case) moving in the same area produced no
+  frames beyond the roster push. There is no object
+  directory and no position stream.
+
+`perception_snapshot()` (MCP: `player_perception`)
+assembles the above: own identity (name matched from
+the vault list, object id from the roster), the
+character list, heard speaker positions, server texts,
+and the stream state. The design's perception contract
+(docs/movement-design.md SS6) asked for own oid + area,
+a streamed own position, an object directory, and
+action feedback; the wire offers the first (oid only -
+no area), a sampled-not-streamed own position (shout
+echo), and neither of the last two.
+
+## Movement
+
+Movement is major 6 (Input); the design
+(docs/movement-design.md) is approved: destinations,
+not steering, no client-side pathfinding, walk default,
+1.0 m arrival radius, DriveControl out of v1,
+blocking-with-timeout verbs. Built on that design:
+`build_input_walk_to` / `build_input_follow` /
+`build_input_turn_on_spot` (protocol.py) and
+`PlayerSession.move_to` (MCP: `player_move`) - send +
+watch + report, the watch reading position from shout
+echoes or an injected provider.
+
+**Live status (spike, 2026-12-03): the creature does
+not move.** Seven WalkTo constructions (length-fielded
+and bare; flag group zeroed in both BOOL packings and
+with the first flag byte set; area field OBJECT_INVALID,
+zero, and - degenerately - the creature's own id;
+destinations 4 m away and, separately, a GUI player's
+proven standing spot 55 m away) were each followed by
+~45 s of position polling. Delta every time: 0.00 m.
+No construction drew a server-log line or a read
+warning. FollowMe could not be tested (no GUI player
+was in-world by then; following the other fixture,
+which stands at the same origin point, would prove
+nothing).
+
+The evidence points past the wire form at the
+creature's state. A direct-loaded protocol creature:
+
+- stands at **(0, 0, 0)** - the area origin - however
+  long it stays in-world (shout-echo measured, both
+  fixtures, every session). The GUI entry flow places
+  a PC at the module's starting location; the direct
+  load skips that step entirely.
+- **never enters the module's location-persistence
+  table** (arc1_player_location holds GUI players'
+  heartbeat rows; no protocol account appears), so
+  whatever module machinery keys on entry placement
+  never sees it either.
+- receives **no area or object stream** (Perception).
+
+Working conclusion: input processing - like talk
+routing - is gated on the placed-PC state the direct
+load never reaches, and no (6, 1) construction can be
+expected to fire until the creature is placed. The
+next experiments, in order: (1) place the creature by
+a module-side route (an entry-placement fix in the
+module's enter flow, or a bridge jump - the fixtures'
+empty Tag blocks the bridge's tag addressing today)
+and re-run one known construction; (2) the design's
+GUI-diff, capturing a real client's input bytes at its
+own endpoint. `move_to` stands ready for either: its
+watch is position-based, so the day a placed creature
+answers, the same verb verifies arrival unchanged.
+
 ## Tools
 
 `player_connect` / `player_disconnect` / `player_status` /
 `player_say` mirror the DM tools over a separate session
-singleton. Differences from `dm_connect`: the password is
+singleton. `player_shout`, `player_perception` and
+`player_move` (2026-12-03) expose the verified shout
+channel, the perception snapshot and the movement verb
+above. Differences from `dm_connect`: the password is
 optional (no file required when the server has no player
 password; `password_file` argument or `NWN_PLAYER_PASS_FILE`
 when it does), and an optional `character` argument names

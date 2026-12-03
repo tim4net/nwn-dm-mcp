@@ -348,12 +348,13 @@ def tool_say(args):
         raise ToolError(str(e))
     return _text(
         "DM chat queued on the session (sent on the next hold-loop "
-        "tick). Delivery caveat (2026-12-02 spike witness): in "
-        "two-seat tests no client chat reached any protocol "
-        "session - the witnesses' wires carried no major-9 frames "
-        "at all, while roster/status/script traffic arrived "
-        "normally (PLAYER.md, Chat). Receipt by a GUI client is "
-        "untested.")
+        "tick). Delivery status (2026-12-03 spike tests): a "
+        "DM-channel send from this seat was not received by "
+        "player seats - consistent with DM-channel scoping to "
+        "DM sessions. Chat RECEIVING works on protocol seats: "
+        "tells and shouts from GUI and protocol senders are "
+        "delivered and readable via dm_chat / player_chat "
+        "(PLAYER.md, Chat).")
 
 
 def _tool_chat(session, label, args):
@@ -568,13 +569,100 @@ def tool_player_say(args):
         raise ToolError(str(e))
     return _text(
         "Player chat queued on the session (wire message 9/1, "
-        "sent on the next hold-loop tick). Delivery caveat "
-        "(2026-12-02 spike witness): in two-seat tests no client "
-        "chat reached any protocol session - the witnesses' "
-        "wires carried no major-9 frames at all, while "
-        "roster/status/script traffic arrived normally "
-        "(PLAYER.md, Chat). Receipt by a GUI client is "
-        "untested.")
+        "sent on the next hold-loop tick). Delivery status "
+        "(2026-12-03 spike tests): TALK sends from a protocol "
+        "seat are NOT delivered - at zero range to a listening "
+        "seat, nothing arrived and the server chat log shows "
+        "no talk line; the shout channel (player_shout) is "
+        "the working voice. Receiving works: player_chat "
+        "hears tells, shouts and party chat delivered to "
+        "this seat (PLAYER.md, Chat).")
+
+
+def tool_player_shout(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("player_shout needs a non-empty 'text'")
+    try:
+        CTX.player.shout(text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Player shout queued on the session (wire message "
+        "9/2). Live-verified 2026-12-03: delivered to "
+        "protocol seats and GUI clients alike, and echoed "
+        "back to this seat with its own position in the "
+        "tail (player_perception reads it).")
+
+
+def tool_player_perception(args):
+    st = CTX.player.status()
+    if st["state"] == "disconnected":
+        raise ToolError("the player session is not connected; "
+                        "perception needs a live session")
+    snap = CTX.player.perception_snapshot()
+    lines = [
+        f"Perception for the player session "
+        f"({snap['server_name'] or '(unnamed server)'}, "
+        f"module: {snap['module'] or '?'}), "
+        f"state {snap['state']}."]
+    own = snap["own"]
+    lines.append(
+        f"Own character: {own['name'] or '(unknown)'} "
+        f"(resref {own['resref'] or '?'}, object "
+        f"{own['object_id'] and hex(own['object_id']) or '?'}). "
+        "Own position is not streamed; it is read from "
+        "shout echoes (see heard_positions after a shout).")
+    lines.append(f"Characters in-world "
+                 f"({len(snap['characters'])}):")
+    for e in snap["characters"]:
+        lines.append(
+            f"- {e['name']} (object "
+            f"0x{e['object_id']:08x}, class {e['class_id']}, "
+            f"reported {e['age_s']} s ago)")
+    if snap["heard_positions"]:
+        lines.append("Heard positions (speakers, at the "
+                     "moment they spoke):")
+        for h in snap["heard_positions"]:
+            x, y, z = h["position"]
+            lines.append(
+                f"- {h['speaker_name'] or h['speaker_id']} "
+                f"@ ({x}, {y}, {z}) via {h['channel']} "
+                f"{h['age_s']} s ago: \"{h['text']}\"")
+    if snap["server_texts"]:
+        lines.append("Server texts heard:")
+        for t in snap["server_texts"]:
+            lines.append(f"- ({t['age_s']} s ago) {t['text']}")
+    lines.append(
+        f"Stream: area_loaded_sent="
+        f"{snap['stream']['area_loaded_sent']}, "
+        f"(54, 2) ticks={snap['stream']['ticks_54_2']}.")
+    return _text("\n".join(lines))
+
+
+def tool_player_move(args):
+    try:
+        x = float(args.get("x"))
+        y = float(args.get("y"))
+        z = float(args.get("z") or 0.0)
+    except (TypeError, ValueError):
+        raise ToolError("player_move needs numeric 'x' and "
+                        "'y' (and optional 'z')")
+    timeout = float(args.get("timeout") or 30.0)
+    try:
+        res = CTX.player.move_to(x, y, z, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Move outcome: {res['outcome']} "
+        f"(from {res['from']}, destination "
+        f"{res['destination']}, end {res['end']}, "
+        f"{res['elapsed_s']} s, {res['samples']} position "
+        "samples). Note the 2026-12-03 spike finding: a "
+        "direct-loaded creature stands un-placed at the "
+        "area origin and the server does not process its "
+        "input, so 'stuck' at the origin is the expected "
+        "result there today (PLAYER.md, Movement).")
 
 
 def _party_object_id(args):
@@ -911,13 +999,13 @@ TOOLS = [
         "name": "player_say",
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
-                       "to be in-world. Delivery caveat "
-                       "(2026-12-02 spike witness): in two-seat "
-                       "tests no client chat reached any protocol "
-                       "session (no major-9 frames on the "
-                       "witnesses' wires); receipt by a GUI "
-                       "client is untested. player_chat reads "
-                       "what this session has heard.",
+                       "to be in-world. Delivery status "
+                       "(2026-12-03): protocol-seat TALK sends "
+                       "are not delivered (zero-range test, no "
+                       "server chat-log line) - use "
+                       "player_shout, the verified channel. "
+                       "player_chat reads what this session "
+                       "has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
@@ -948,6 +1036,64 @@ TOOLS = [
             },
         },
         "handler": tool_player_chat,
+    },
+    {
+        "name": "player_shout",
+        "description": "Send a player shout (wire message "
+                       "9/2). Requires the player session "
+                       "in-world. Live-verified 2026-12-03: "
+                       "delivered to protocol seats and GUI "
+                       "clients, and echoed back to this seat "
+                       "with the seat's own position in the "
+                       "tail.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": _STR},
+            "required": ["text"],
+        },
+        "handler": tool_player_shout,
+    },
+    {
+        "name": "player_perception",
+        "description": "What the player session can "
+                       "currently perceive: the in-world "
+                       "roster (names, classes, object ids - "
+                       "no positions), positions of speakers "
+                       "heard (full-form chat carries the "
+                       "speaker's true position), server text "
+                       "messages, and the stream state. Own "
+                       "position is not streamed; it appears "
+                       "in the heard positions after the seat "
+                       "shouts (the echo).",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_player_perception,
+    },
+    {
+        "name": "player_move",
+        "description": "Move the player session's character "
+                       "to a destination (wire message 6/1, "
+                       "destinations not steering; the server "
+                       "pathfinds). Blocking-with-timeout: "
+                       "watches the seat's own position (shout "
+                       "echoes) and reports arrived / stuck / "
+                       "timeout / unverifiable. Spike finding "
+                       "2026-12-03: a direct-loaded creature "
+                       "stands un-placed at the area origin "
+                       "and its input is not processed, so "
+                       "expect 'stuck' there until entry "
+                       "placement exists (PLAYER.md, "
+                       "Movement).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "z": {"type": "number"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["x", "y"],
+        },
+        "handler": tool_player_move,
     },
     {
         "name": "player_invite",

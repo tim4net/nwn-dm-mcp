@@ -270,6 +270,19 @@ Two payload shapes, from the server senders:
   the two BOOLs and the trailing string was not pinned down.
 - Server tell (5) is a bare CExoString (no speaker).
 
+**Live correction (2026-12-03, spike captures):** the
+full-form tail as actually written by the server is
+Vector position, then the two name forms as plain
+**CExoStrings** (first, last), then ONE trailing byte
+(0xd1; a seat's own shout echo carries 0xd0) - no BOOLs,
+no LocStrings. The speaker position is genuine (a GUI
+tell's tail matched the server's location record for
+that player to the centimetre). Chat speaker ids are
+the roster object ids with the high bit set. The parser
+accepts the live form first and the decompile layout as
+fallback; captures are pinned in
+tests/test_chat_captured.py.
+
 ## 7. Adjacent families (not DM-specific, listed for completeness)
 
 | Message | Sender | Payload | Notes |
@@ -295,12 +308,21 @@ Top 10, in recommended order:
    send risk. *Wire-implementable.* **BUILT 2026-12-02:**
    `parse_chat_message` (short + full form + server tell),
    per-session ring buffers on both session classes, MCP
-   tools `dm_chat` / `player_chat`. Live delivery witness
-   on the spike came back negative in every direction (no
-   major-9 frames reach protocol sessions at all) - see
-   PLAYER.md, Chat.
+   tools `dm_chat` / `player_chat`. **SOLVED 2026-12-03:**
+   the decisive re-test (a GUI player's tell to a listening
+   protocol seat) was DELIVERED and parsed, as were GUI and
+   protocol shouts both ways; the parser's tail now matches
+   the live form (see the SS6 correction). The Dec 2
+   negative witness is superseded - PLAYER.md, Chat.
 2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
    extensions of the proven (9, 14) send path. *Wire-implementable.*
+   **Shout BUILT + VERIFIED 2026-12-03** (`build_chat_shout`,
+   `player_shout`): delivered to protocol and GUI seats;
+   whisper (9, 3) sends verified the same day. **Tell still
+   open:** twenty send constructions produced no delivery
+   and no server chat-log line (the receiving half is
+   proven); talk (9, 1) sends likewise die before the
+   handler. See PLAYER.md, Chat.
 3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
    0x23 possess / 0x24 invulnerable / 0x25 rest / 0x26 limbo /
    0x2b toggle AI). One OBJECTID body each; replaces most of

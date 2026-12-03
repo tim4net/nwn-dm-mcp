@@ -246,6 +246,21 @@ def build_player_chat(text: str) -> bytes:
                          struct.pack("<I", len(t)) + t + b"\x00")
 
 
+def build_chat_shout(text: str) -> bytes:
+    """Player shout message (9, 2)
+    (CNWCMessage::SendPlayerToServerChat_Shout), in the
+    full length-fielded form with the trailing zero byte -
+    live-verified 2026-12-03 on the spike: a protocol
+    seat's shout was delivered to a second protocol seat
+    and to GUI clients, and the server echoes it back to
+    the sender with the full-form tail (speaker position +
+    name strings), which makes a shout a position probe
+    for the sending seat itself."""
+    t = text.encode()
+    return build_message(0x09, 0x02,
+                         struct.pack("<I", len(t)) + t + b"\x00")
+
+
 def build_party_chat(text: str) -> bytes:
     """Party chat message (9, 6)
     (CNWCMessage::SendPlayerToServerChat_Party), in the
@@ -443,16 +458,34 @@ def _read_loc_string(body: bytes, pos: int):
 
 
 def _parse_chat_tail(body: bytes, pos: int):
-    """The full-form chat tail after speaker + text: Vector
-    speaker position, BOOL, LocString, LocString, BOOL,
-    CExoString (COMMANDS.md SS6; the two LocStrings carry
-    the speaker's name forms, the BOOLs' and trailing
-    string's exact roles were not pinned by the decompile).
-    The BOOL width is not pinned either, so accept the
-    width (1 or 4 bytes) under which both LocStrings
-    validate and the trailing string ends exactly at the
-    message end. Returns a dict, or None when neither
-    width validates."""
+    """The full-form chat tail after speaker + text.
+
+    Live-observed form (spike, 2026-12-03, three captures
+    from two speakers, one cross-checked against the
+    server's own location record to the centimetre):
+    Vector speaker position, then the speaker's two name
+    forms as plain CExoStrings (first, last), then ONE
+    trailing byte (0xd1 in every capture; role unknown).
+    The Dec 1 decompile reading (BOOL, LocString, LocString,
+    BOOL, CExoString - COMMANDS.md SS6) is kept as a
+    fallback: accept the BOOL width (1 or 4) under which
+    both LocStrings validate and the trailing string ends
+    exactly at the message end. Returns a dict, or None
+    when no form validates."""
+    try:
+        p = pos
+        x, y, z = struct.unpack_from("<fff", body, p)
+        p += 12
+        name, p = _read_exo_string(body, p)
+        name2, p = _read_exo_string(body, p)
+        if len(body) - p in (0, 1):
+            return {"position": (x, y, z),
+                    "speaker_name": name,
+                    "speaker_name2": name2,
+                    "trailing": body[p:].hex(),
+                    "tail_ok": True}
+    except (ValueError, struct.error, IndexError):
+        pass
     for boolw in (1, 4):
         try:
             p = pos
@@ -685,3 +718,68 @@ def parse_play_module_character(payload: bytes):
         "portrait": portrait,
         "class_id": tail[1],
     }
+
+
+# ------------------------------------------------------- input / movement
+
+# Player movement rides major 6 (Input): the client sends
+# DESTINATIONS and the server pathfinds (design:
+# docs/movement-design.md, from the client binary's
+# SendPlayerToServerInput_* senders and the matching server
+# handlers). The builders below follow the surveyed write
+# order. LIVE STATUS (spike, 2026-12-03): seven WalkTo
+# constructions were sent to a direct-loaded protocol
+# creature and none produced movement or a server-log
+# trace; the creature stands at (0, 0, 0) - the direct
+# load never runs the entry placement that puts a
+# GUI-entered PC at the module start - and is absent from
+# the module's location-persistence table. The working
+# conclusion is that input is not processed for a creature
+# in that un-placed state, not that one of the seven
+# bodies was necessarily the wrong one; the flag bytes in
+# the (6, 1) body also remain unpinned by meaning (the
+# design's GUI-diff step). Treat these builders as
+# construction-verified only until a placed creature
+# answers one. See PLAYER.md, Movement.
+
+OBJECT_INVALID = 0x7F000000
+
+
+def build_input_walk_to(area_oid: int, x: float, y: float,
+                        z: float = 0.0,
+                        target_oid: int = OBJECT_INVALID,
+                        mid: bytes = b"\x00\x00\x00\x00") -> bytes:
+    """WalkToWayPoint (6, 1): OBJECTID (read by the handler
+    just before it fetches the creature's current area -
+    the design reads it as the area oid, validated against
+    where the creature stands), Vector destination, the
+    BYTE/BOOL/BOOL/BYTE flag group (queue + gait options,
+    meanings unpinned - `mid` carries the four bytes
+    verbatim, zeroed by default), OBJECTID walk-to-object
+    target (OBJECT_INVALID for a plain ground click). Sent
+    in the length-fielded form with the trailing zero byte
+    (the A5 construction of the 2026-12-03 probes)."""
+    body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
+            + struct.pack("<fff", x, y, z)
+            + bytes(mid)
+            + struct.pack("<I", target_oid & 0xFFFFFFFF))
+    return build_message(0x06, 0x01, body + b"\x00")
+
+
+def build_input_follow(object_id: int) -> bytes:
+    """FollowMe (6, 27): OBJECTID to follow, then the
+    constant INT -5 (part of the wire form, not a
+    parameter). Length-fielded with the trailing zero
+    byte, like the other input builders. Not yet
+    live-verified (see the family note above)."""
+    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<i", -5))
+    return build_message(0x06, 0x1B, body + b"\x00")
+
+
+def build_input_turn_on_spot(x: float, y: float) -> bytes:
+    """TurnOnSpot (6, 28): face a point (FLOAT x, FLOAT y)
+    without moving. Length-fielded with the trailing zero
+    byte. Not yet live-verified."""
+    return build_message(0x06, 0x1C,
+                         struct.pack("<ff", x, y) + b"\x00")

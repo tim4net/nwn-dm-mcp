@@ -26,11 +26,12 @@ from . import hydrogen
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
-                       CHAT_CHANNELS,
+                       CHAT_CHANNELS, OBJECT_INVALID,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
-                       build_character_select,
-                       build_dm_chat, build_frame, build_login_ifo,
+                       build_character_select, build_chat_shout,
+                       build_dm_chat, build_frame,
+                       build_input_walk_to, build_login_ifo,
                        build_login_load_character,
                        build_party_accept, build_party_chat,
                        build_party_invite,
@@ -129,6 +130,11 @@ class DMSession:
     # different route and may legitimately stay connected in
     # the character-list lobby (PLAYER.md).
     _require_in_world = True
+    # The DM fail-fast in connect() (a configured character
+    # is required) applies to the DM session only: a player
+    # session legitimately defaults to the first listed
+    # character.
+    _character_required = True
 
     def __init__(self):
         self._state_lock = threading.Lock()
@@ -173,6 +179,20 @@ class DMSession:
         # witness that another seat's sent chat was delivered
         # (AUTH.md SS7).
         self.chat_log = deque(maxlen=200)
+        # Server text messages (18, 0x0b): module/server
+        # texts pushed to the seat (on-enter notices,
+        # feedback strings), recorded by
+        # _record_server_messages. Part of the perception
+        # record: the module layer can reach a protocol
+        # seat with text even though no object stream
+        # follows (2026-12-03 census).
+        self.server_messages = deque(maxlen=50)
+        # Post-AreaLoaded housekeeping ticks (54, 2),
+        # counted by _record_server_messages. The stream
+        # starts only after the client answers (4, 3); the
+        # 5-byte body carries no object or position data.
+        self.stream_ticks = 0
+        self._area_loaded_sent = False
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -191,7 +211,7 @@ class DMSession:
                 public_id: str, password: str, cdkey: str,
                 flood_frames: list, in_world_timeout: float = 25.0,
                 character: str = None):
-        if not character:
+        if not character and self._character_required:
             # Fail fast: the DM vault list is empty by
             # construction on this build, so without a
             # configured character the direct load is never
@@ -215,6 +235,9 @@ class DMSession:
         self.roster = {}
         self.party_messages = []
         self.chat_log = deque(maxlen=200)
+        self.server_messages = deque(maxlen=50)
+        self.stream_ticks = 0
+        self._area_loaded_sent = False
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -534,6 +557,100 @@ class DMSession:
                                  for v in e["position"]]
         return entries
 
+    def _record_server_messages(self, payload: bytes):
+        """Record server text messages (18, 0x0b) - the
+        module/server text channel (on-enter notices,
+        script feedback) - and count the post-AreaLoaded
+        housekeeping ticks (54, 2). Both ride DATA payloads
+        the chat and roster recorders ignore; together they
+        complete the census of what reaches a protocol seat
+        (2026-12-03: these, roster pushes, chat, and the
+        small status ticks are the whole list)."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            if (maj, mino) == (0x12, 0x0B):
+                raw = payload[off:off + total]
+                entry = {"received_at": time.time(),
+                         "text": _printable_text(raw[7:]),
+                         "raw": raw.hex()}
+                with self._state_lock:
+                    self.server_messages.append(entry)
+            elif (maj, mino) == (0x36, 0x02):
+                with self._state_lock:
+                    self.stream_ticks += 1
+
+    def perception_snapshot(self) -> dict:
+        """What this session can currently perceive of the
+        world, assembled from everything the wire actually
+        delivers to a protocol seat (spike census,
+        2026-12-03; PLAYER.md, Perception):
+
+        - the PlayModule roster: who is in-world (name,
+          first class, portrait, object id) - no area, no
+          position;
+        - heard chat: full-form deliveries carry the
+          speaker's true position (cross-checked against
+          the server's own location record), so a speaker
+          is perceivable, positioned, at the moment they
+          speak - and a seat that shouts hears its own
+          echo, which is its only wire source of its own
+          position;
+        - server text messages (18, 0x0b);
+        - the (54, 2) tick stream state.
+
+        NOT delivered on this build: an area identity or
+        object directory for the seat's area, object
+        create/update traffic of any kind (a co-area join
+        or leave produced nothing beyond the roster push),
+        and any own-position stream."""
+        now = time.time()
+        own_name = None
+        for name, resref in self.characters:
+            if self.selected_character \
+                    and resref.lower() \
+                    == self.selected_character.lower():
+                own_name = name
+                break
+        own_oid = None
+        if own_name:
+            for e in self.roster.values():
+                if e["name"] == own_name:
+                    own_oid = e["object_id"]
+        heard = []
+        with self._state_lock:
+            chat_entries = [dict(e) for e in self.chat_log]
+            server_texts = [dict(e) for e in self.server_messages]
+            ticks = self.stream_ticks
+            area_loaded = self._area_loaded_sent
+        for e in chat_entries:
+            if e.get("position"):
+                heard.append({
+                    "speaker_name": e.get("speaker_name"),
+                    "speaker_id": e.get("speaker_id"),
+                    "position": [round(v, 2)
+                                 for v in e["position"]],
+                    "text": e.get("text"),
+                    "channel": e.get("channel"),
+                    "age_s": round(now - e["received_at"], 1),
+                })
+        texts = [{"text": e["text"],
+                  "age_s": round(now - e["received_at"], 1)}
+                 for e in server_texts]
+        return {
+            "state": self.state,
+            "server_name": self.server_name,
+            "module": self.module,
+            "own": {"name": own_name,
+                    "resref": self.selected_character,
+                    "object_id": own_oid},
+            "characters": self.roster_snapshot(),
+            "heard_positions": heard,
+            "server_texts": texts,
+            "stream": {"area_loaded_sent": area_loaded,
+                       "ticks_54_2": ticks},
+        }
+
     def roster_snapshot(self) -> list:
         """The recorded roster: one dict per character the
         server has reported, freshest data last-writer-wins,
@@ -559,6 +676,7 @@ class DMSession:
         self._record_roster(payload)
         self._record_party(payload)
         self._record_chat(payload)
+        self._record_server_messages(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -697,6 +815,30 @@ class DMSession:
         return st
 
 
+def _dist2d(a, b) -> float:
+    """Planar distance between two (x, y, ...) points."""
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+
+
+def _printable_text(body: bytes) -> str:
+    """Best-effort text of a server text message body: the
+    longest run of printable ASCII (the wire form carries a
+    small binary header - strref and friends - ahead of the
+    text, which may itself carry <c...> colour tags)."""
+    best = ""
+    run = []
+    for b in body:
+        if 0x20 <= b < 0x7F:
+            run.append(chr(b))
+        else:
+            if len(run) > len(best):
+                best = "".join(run)
+            run = []
+    if len(run) > len(best):
+        best = "".join(run)
+    return best.strip()
+
+
 def _walk_messages(payload: bytes):
     """Yield (offset, dir, major, minor, total_len) per message
     in a frame payload (same framing rule as
@@ -744,6 +886,7 @@ class PlayerSession(DMSession):
     """
 
     _require_in_world = False
+    _character_required = False
 
     def __init__(self):
         super().__init__()
@@ -836,10 +979,112 @@ class PlayerSession(DMSession):
         self._check_in_world("send party chat")
         self._raw_queue.put(build_party_chat(text))
 
+    def shout(self, text: str):
+        """Send a shout (wire (9, 2)). The server delivers
+        it to the area's seats (on this module, evidently
+        further) AND echoes it back to the sender with the
+        full-form tail - the echo is the seat's only wire
+        source of its own position (perception_snapshot)."""
+        self._check_in_world("shout")
+        self._raw_queue.put(build_chat_shout(text))
+
+    # ------------------------------------------------------------ movement
+
+    def _echo_position(self, marker: str, wait_s: float = 8.0):
+        """Own position from a shout echo (see shout()):
+        send the marker, wait for the server's echo of it
+        in the heard-chat ring, return its (x, y, z) or
+        None."""
+        self.shout(marker)
+        t0 = time.time()
+        while time.time() - t0 < wait_s:
+            for e in self.chat_snapshot(50):
+                if e.get("text") == marker \
+                        and e.get("position") is not None:
+                    return tuple(e["position"])
+            time.sleep(0.5)
+        return None
+
+    def move_to(self, x, y, z=0.0, timeout=30.0,
+                arrive_radius=1.0, area_oid=OBJECT_INVALID,
+                position_provider=None, poll_s=2.0,
+                stuck_after=6.0):
+        """pc_move_to (docs/movement-design.md SS5): send
+        WalkToWayPoint (6, 1) for a destination, then watch
+        own position until arrival, stuck, or timeout -
+        blocking-with-timeout, the approved v1 shape (walk
+        only: the run option lives in the body's unpinned
+        flag group).
+
+        Position comes from `position_provider` (a callable
+        returning (x, y, z) or None) when given - tests and
+        rigs with a ground-truth feed inject one - and
+        otherwise from shout echoes, one short probe shout
+        per sample (visible in other clients' chat logs on
+        a populated server; prefer a provider there).
+
+        Returns {outcome, from, destination, end,
+        elapsed_s, samples}; outcome is arrived / stuck
+        (no movement for 6 s while still outside the
+        radius) / timeout / unverifiable (no position
+        sample could be read at all).
+
+        LIVE STATUS (spike, 2026-12-03): the send is
+        accepted silently and the creature does not move -
+        a direct-loaded creature stands un-placed at the
+        area origin, absent from the module's location
+        table, and input is not processed for it
+        (PLAYER.md, Movement). The watch reports 'stuck'
+        there today; the verb is ready for the day a
+        placed creature answers."""
+        self._check_in_world("move")
+        dest = (float(x), float(y), float(z))
+
+        def sample():
+            if position_provider is not None:
+                p = position_provider()
+                return tuple(p) if p is not None else None
+            return self._echo_position(
+                f"pcpos-{int(time.time() * 1000) % 100000000}")
+
+        start = sample()
+        self._raw_queue.put(build_input_walk_to(
+            area_oid, dest[0], dest[1], dest[2]))
+        t0 = time.time()
+        last_pos = start
+        last_move_at = time.time()
+        samples = 0
+        got_any = start is not None
+        outcome = None
+        while time.time() - t0 < timeout:
+            time.sleep(poll_s)
+            pos = sample()
+            if pos is None:
+                continue
+            got_any = True
+            samples += 1
+            if last_pos is None \
+                    or _dist2d(pos, last_pos) > 0.05:
+                last_pos = pos
+                last_move_at = time.time()
+            if _dist2d(pos, dest) <= arrive_radius:
+                outcome = "arrived"
+                break
+            if time.time() - last_move_at >= stuck_after:
+                outcome = "stuck"
+                break
+        if outcome is None:
+            outcome = "timeout" if got_any else "unverifiable"
+        return {"outcome": outcome, "from": start,
+                "destination": dest, "end": last_pos,
+                "elapsed_s": round(time.time() - t0, 1),
+                "samples": samples}
+
     def _handle_data_payload(self, payload: bytes):
         self._record_roster(payload)
         self._record_party(payload)
         self._record_chat(payload)
+        self._record_server_messages(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
@@ -858,6 +1103,16 @@ class PlayerSession(DMSession):
                 with self._state_lock:
                     self.state = "in-world"
                 self._in_world_evt.set()
+                if not self._area_loaded_sent:
+                    # Answer the area load the way the real
+                    # client does: (4, 3) AreaLoaded, bare
+                    # form. Live census (2026-12-03): the
+                    # server starts its (54, 2) housekeeping
+                    # stream to the seat only after this
+                    # answer, and treats the client as
+                    # loading until it arrives.
+                    self._area_loaded_sent = True
+                    self._raw_queue.put(AREA_LOADED)
 
     def _maybe_select(self):
         if self._select_sent or not self.characters:
@@ -912,3 +1167,11 @@ class PlayerSession(DMSession):
 # underflow check. The player session keeps its own form
 # (PLAYER.md); the two were verified separately.
 DM_LOGIN_IFO = b"p\x02\x0f"
+
+# The AreaLoaded answer (4, 3), bare form: the client sends
+# it once it has the area; live census (2026-12-03) shows the
+# server's (54, 2) housekeeping stream to a seat starts only
+# after this answer. The length-fielded form was also sent
+# in the same probe window; the bare form alone was later
+# shown sufficient (the stream began the same second).
+AREA_LOADED = b"p\x04\x03"
