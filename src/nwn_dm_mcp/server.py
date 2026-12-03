@@ -139,13 +139,24 @@ def tool_connect(args):
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
+    character = args.get("character") or _env("NWN_DM_CHARACTER")
+    if not character:
+        # Fail fast, before the login: the DM vault list is
+        # empty by construction on this build, so without a
+        # configured character the direct load is never sent
+        # and the session idles in the lobby until the
+        # in-world timeout (Dec 3, 2026).
+        raise ToolError(
+            "DM entry needs a character resref: pass "
+            "'character' or set NWN_DM_CHARACTER - the DM "
+            "vault list is empty by construction, so there "
+            "is no default to fall back to")
     try:
         st = CTX.session.connect(
             host, port, account, public_id,
             password, cdkey, flood_frames,
             in_world_timeout=in_world_timeout,
-            character=args.get("character")
-            or _env("NWN_DM_CHARACTER"))
+            character=character)
     except SessionError as e:
         raise ToolError(str(e))
     lines = [
@@ -203,6 +214,13 @@ def tool_status(args):
     if st.get("selected_character"):
         lines.append(f"Selected character: "
                      f"{st['selected_character']}")
+    if st["host"]:
+        # Entry diagnosability (Dec 3, 2026): a lobby stall
+        # shows up here without a trace.
+        lines.append(
+            f"DM character: {st.get('want_character') or '(none configured)'}; "
+            f"list received: {'yes' if st.get('character_list_received') else 'no'}; "
+            f"direct load sent: {'yes' if st.get('direct_load_sent') else 'no'}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
@@ -663,14 +681,17 @@ TOOLS = [
         "name": "dm_connect",
         "description": "Connect the DM session to a NWN:EE server "
                        "and log in (fresh BNCS/BNVS), replay the "
-                       "settings flood, select the DM vault "
-                       "character from the server's list (the "
+                       "settings flood, load the DM character "
+                       "directly from the server vault (the "
                        "'character' argument or NWN_DM_CHARACTER "
-                       "names the resref; default is the first "
-                       "listed), send the entry request, and hold "
-                       "the in-world session open. Credentials "
-                       "come from arguments or environment, never "
-                       "from the repo.",
+                       "names the resref - REQUIRED, there is no "
+                       "default: the DM vault list is empty by "
+                       "construction on this build, so a session "
+                       "with no configured character idles in the "
+                       "lobby forever), send the entry request, "
+                       "and hold the in-world session open. "
+                       "Credentials come from arguments or "
+                       "environment, never from the repo.",
         "inputSchema": {
             "type": "object",
             "properties": {

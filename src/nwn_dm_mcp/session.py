@@ -179,6 +179,7 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        self._list_received = False
         # hold-thread-owned frame bookkeeping
         self._next_id = 0
         self._last_ack = 0xFFFF
@@ -190,6 +191,18 @@ class DMSession:
                 public_id: str, password: str, cdkey: str,
                 flood_frames: list, in_world_timeout: float = 25.0,
                 character: str = None):
+        if not character:
+            # Fail fast: the DM vault list is empty by
+            # construction on this build, so without a
+            # configured character the direct load is never
+            # sent and the session idles in the lobby until
+            # the in-world timeout (Dec 3, 2026: two
+            # dm_connect attempts burned 120 s each this way).
+            raise SessionError(
+                "DM entry needs a character resref: pass "
+                "'character' or set NWN_DM_CHARACTER - the DM "
+                "vault list is empty by construction, so there "
+                "is no default to fall back to")
         with self._state_lock:
             if self.state not in ("disconnected",):
                 raise SessionError(
@@ -207,6 +220,7 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        self._list_received = False
         try:
             # A cleartext poll first: names the server for status,
             # and fails fast if the target does not answer at all.
@@ -554,6 +568,7 @@ class DMSession:
             if d != 0x50:
                 continue
             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
+                self._list_received = True
                 chars = parse_character_list(
                     payload[off:off + total])
                 if chars:
@@ -662,6 +677,13 @@ class DMSession:
             {"name": n, "resref": r} for n, r in self.characters]
         st["selected_character"] = self.selected_character
         st["ifo_confirmed"] = self._ifo_confirmed
+        # Entry diagnosability (Dec 3, 2026): a lobby stall is
+        # diagnosable from dm_status alone - was the list
+        # received, was a direct load sent, and was a
+        # character even configured?
+        st["want_character"] = self._want_character
+        st["character_list_received"] = self._list_received
+        st["direct_load_sent"] = self._direct_load_sent
         if self.state == "in-world":
             st["phase"] = "in-world"
         elif self._ifo_sent or self._direct_load_sent:
