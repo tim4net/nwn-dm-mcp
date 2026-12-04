@@ -43,7 +43,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
-                       parse_frame,
+                       parse_frame, parse_object_update,
                        parse_play_module_character)
 
 class SessionError(Exception):
@@ -197,6 +197,18 @@ class DMSession:
         # seat with text even though no object stream
         # follows (2026-12-03 census).
         self.server_messages = deque(maxlen=50)
+        # The game-object stream (5, 1), decoded by
+        # _record_object_stream into a per-object table:
+        # object_id -> {kind, wire_oid, position, target,
+        # seen_at, updates}. The stream is elicited by
+        # (3, 2) ModuleLoaded after the load (see _tick);
+        # its records are event-driven - an entry sync for
+        # the area's objects, then an update per change -
+        # so an entry here is where the object was when it
+        # last changed, not a live feed (PLAYER.md,
+        # Perception).
+        self.object_stream = {}
+        self.object_stream_messages = 0
         # Post-AreaLoaded housekeeping ticks (54, 2),
         # counted by _record_server_messages. The stream
         # starts only after the client answers (4, 3); the
@@ -256,6 +268,8 @@ class DMSession:
         self.party_messages = []
         self.chat_log = deque(maxlen=200)
         self.server_messages = deque(maxlen=50)
+        self.object_stream = {}
+        self.object_stream_messages = 0
         self.stream_ticks = 0
         self._area_loaded_sent = False
         self.selected_character = None
@@ -713,6 +727,78 @@ class DMSession:
                 with self._state_lock:
                     self.stream_ticks += 1
 
+    def _record_object_stream(self, payload: bytes):
+        """Record every game-object update (5, 1) in a DATA
+        payload into self.object_stream, decoded by
+        protocol.parse_object_update: area-object ids from
+        the entry sync, and per-creature records carrying
+        the creature's position (and movement target while
+        it has one). A record with a position replaces the
+        stored position AND target (a positioned update
+        with no target group is an arrival - the target is
+        spent); a record without one only refreshes the
+        object's seen stamp. Records the parser cannot
+        decode are counted in the message total but add no
+        entries - the census and the table never invent
+        objects."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or (maj, mino) != (0x05, 0x01):
+                continue
+            raw = payload[off:off + total]
+            records = parse_object_update(raw)
+            now = time.time()
+            with self._state_lock:
+                self.object_stream_messages += 1
+                if not records:
+                    continue
+                for rec in records:
+                    if rec["kind"] == "area_object":
+                        oid = rec["object_id"]
+                        entry = self.object_stream.get(oid)
+                        if entry is None:
+                            entry = {"object_id": oid,
+                                     "wire_oid": oid,
+                                     "kind": "area",
+                                     "position": None,
+                                     "target": None,
+                                     "updates": 0}
+                            self.object_stream[oid] = entry
+                    else:
+                        oid = rec["object_id"]
+                        entry = self.object_stream.get(oid)
+                        if entry is None:
+                            entry = {"object_id": oid,
+                                     "wire_oid": rec["wire_oid"],
+                                     "kind": "creature",
+                                     "position": None,
+                                     "target": None,
+                                     "updates": 0}
+                            self.object_stream[oid] = entry
+                        if rec["kind"] == "update_object" \
+                                and rec["position"] is not None:
+                            entry["position"] = \
+                                list(rec["position"])
+                            entry["target"] = (
+                                list(rec["target"])
+                                if rec["target"] is not None
+                                else None)
+                    entry["seen_at"] = now
+                    entry["updates"] += 1
+
+    def object_stream_snapshot(self) -> list:
+        """The decoded object stream: one dict per object
+        the stream has reported, freshest last-writer-wins,
+        each with age_s (seconds since its last update).
+        Sorted by object id descending, like the roster."""
+        now = time.time()
+        with self._state_lock:
+            entries = [dict(e)
+                       for e in self.object_stream.values()]
+        for e in entries:
+            e["age_s"] = round(now - e.pop("seen_at"), 1)
+        entries.sort(key=lambda e: -e["object_id"])
+        return entries
+
     def perception_snapshot(self) -> dict:
         """What this session can currently perceive of the
         world, assembled from everything the wire actually
@@ -732,13 +818,18 @@ class DMSession:
           own position comes from the module's location
           record, see PLAYER.md, Placement);
         - server text messages (18, 0x0b);
-        - the (54, 2) tick stream state.
+        - the (54, 2) tick stream state;
+        - the game-object stream (5, 1), once elicited by
+          (3, 2) ModuleLoaded: the area's object ids on
+          entry, and other creatures' positions as they
+          change (decoded by _record_object_stream -
+          event-driven, so a position is where the
+          creature was when it last changed).
 
-        NOT delivered on this build: an area identity or
-        object directory for the seat's area, object
-        create/update traffic of any kind (a co-area join
-        or leave produced nothing beyond the roster push),
-        and any own-position stream."""
+        NOT delivered on this build: (3, 1) ModuleInfo or
+        (4, 1) ClientArea (the real client's module-load
+        phase owns those), a continuous position feed, and
+        any own-position stream."""
         now = time.time()
         own_name = None
         for name, resref in self.characters:
@@ -772,6 +863,8 @@ class DMSession:
         texts = [{"text": e["text"],
                   "age_s": round(now - e["received_at"], 1)}
                  for e in server_texts]
+        with self._state_lock:
+            stream_messages = self.object_stream_messages
         return {
             "state": self.state,
             "server_name": self.server_name,
@@ -780,10 +873,14 @@ class DMSession:
                     "resref": self.selected_character,
                     "object_id": own_oid},
             "characters": self.roster_snapshot(),
+            "objects": self.object_stream_snapshot(),
             "heard_positions": heard,
             "server_texts": texts,
             "stream": {"area_loaded_sent": area_loaded,
-                       "ticks_54_2": ticks},
+                       "ticks_54_2": ticks,
+                       "object_messages_5_1": stream_messages,
+                       "module_loaded_sent":
+                           self._module_loaded_sent},
         }
 
     def roster_snapshot(self) -> list:
@@ -812,6 +909,7 @@ class DMSession:
         self._record_party(payload)
         self._record_chat(payload)
         self._record_server_messages(payload)
+        self._record_object_stream(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -1321,6 +1419,7 @@ class PlayerSession(DMSession):
         self._record_party(payload)
         self._record_chat(payload)
         self._record_server_messages(payload)
+        self._record_object_stream(payload)
         self._record_levelup(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):

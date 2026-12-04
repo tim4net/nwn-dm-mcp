@@ -554,12 +554,45 @@ full frame censuses on the current spike build
   (3, 1) ModuleInfo and (4, 1) ClientArea never arrive
   in any variant (the real client receives them in its
   module-load phase, which the flood+load sequence
-  does not reproduce), there is still no *live* object
-  directory, and no continuous position stream -
-  updates arrive on change only. Parsing (5, 1) bodies
-  into the perception snapshot is future work; today
-  the frames arrive and are counted by the censuses,
-  not yet decoded.
+  does not reproduce), and no continuous position
+  stream - updates arrive on change only.
+- **The (5, 1) stream is decoded (2026-12-04, later) -
+  the live object directory.** A (5, 1) body is a
+  sequence of typed records plus a trailing bit-region
+  byte (protocol.parse_object_update; byte fixtures
+  from the live captures are pinned in
+  tests/test_object_stream.py, ground-truthed against
+  the module location record of a bridge-driven
+  walk): a leading section of (object id, WORD 0x8000)
+  pairs - the area objects' ids, synced to the area's
+  occupants when a creature loads in; UpdateObject
+  records (CHAR 0x55, per the server binary's
+  WriteGameObjUpdate_UpdateObject) carrying the
+  creature's object id (roster id with the high bit
+  set), a DWORD field mask, and - when the mask's low
+  bits are set - its position: x and y as u16 words,
+  the WriteFLOAT 16-bit quantization (centimetre steps
+  over the area range; the walk's final update read
+  (50.90, 37.39) against the record's (50.906,
+  37.396)), three opaque bytes and a float32 (1.0 in
+  every sample - the sender's visual-transform
+  scale). While the creature has a path target, a
+  target group follows (the pathfinding destination -
+  (50.90, 37.39) for a bridge move commanded to
+  (50.0, 37.44)); a positioned update with no target
+  group marks arrival. PlayerUpdate records (CHAR
+  0x49) name a subject creature; their bodies
+  (spell-panel and action data) are not decoded. The
+  mask's 0x40 group (6 bytes) is likewise undecoded.
+  Sessions keep a per-object table
+  (object_stream_snapshot): kind (area / creature),
+  last position and target, update count and age -
+  `perception_snapshot()` surfaces it as `objects`,
+  and `player_perception` labels it as the live
+  stream, distinct from the roster (presence only),
+  heard chat positions, the module location record
+  (own position) and the static area directory
+  (authored state, next bullet).
 - **The static area directory (built 2026-12-04).**
   What the wire never enumerates, the module files
   author: every area's placeables, doors, waypoints,
@@ -584,13 +617,16 @@ full frame censuses on the current spike build
 `perception_snapshot()` (MCP: `player_perception`)
 assembles the above: own identity (name matched from
 the vault list, object id from the roster), the
-character list, heard speaker positions, server texts,
-and the stream state. The design's perception contract
+character list, the decoded object stream (`objects`),
+heard speaker positions, server texts, and the stream
+state. The design's perception contract
 (docs/movement-design.md SS6) asked for own oid + area,
 a streamed own position, an object directory, and
-action feedback; the wire offers the first (oid only -
-no area) and none of the rest - own position is served
-from the module's location record instead (Movement).
+action feedback; the wire now offers the object
+directory for OTHER objects (the decoded stream,
+above) - own position is still served from the
+module's location record instead (Movement), and no
+area identity arrives for the seat itself.
 
 ## Movement
 

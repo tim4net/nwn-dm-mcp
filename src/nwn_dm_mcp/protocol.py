@@ -800,6 +800,178 @@ def parse_play_module_character(payload: bytes):
     }
 
 
+# ------------------------------------------------------- object stream
+
+# Server -> client game-object updates (major 5, minor 1),
+# CNWSMessage::SendServerToPlayerGameObjUpdate. The gate
+# that elicits the stream is (3, 2) ModuleLoaded after the
+# character load (session.MODULE_LOADED); the layout below
+# was reversed 2026-12-04 from live spike captures with
+# ground truth (a bridge-driven walk, witnessed by the
+# module's own location record) and cross-checked against
+# the server binary's writers
+# (WriteGameObjUpdate_UpdateObject @0x5c7510 writes
+# CHAR 0x55; WriteGameObjUpdate_PlayerUpdate @0x5ab360
+# writes CHAR 0x49).
+#
+# A (5, 1) body is a sequence of typed records plus ONE
+# trailing bit-region byte (the BOOL field bits, as in
+# the chat builders):
+#
+#   - an optional leading section of (OBJECTID, WORD)
+#     pairs with WORD 0x8000 - the area-object sync sent
+#     to an area's occupants when a creature loads in:
+#     the area objects' ids, no positions;
+#   - UpdateObject records (CHAR 0x55): BYTE 0x05,
+#     OBJECTID (creatures carry the roster id with the
+#     high bit set, as in the chat tails), a DWORD field
+#     mask, then field groups per the mask:
+#       mask & 0x07: the position group - x and y as
+#         u16 words (WriteFLOAT at 16 bits: the value
+#         quantized in centimetre steps over the area
+#         range; cm-accurate against the location
+#         record in every capture), 3 opaque bytes and
+#         a float32 (1.0 in every sample - the sender's
+#         visual-transform scale write);
+#       a movement-target group, present while the
+#         creature has a path target: a DWORD (nonzero
+#         when a target follows), a BYTE, and the target
+#         x/y in the same u16 form - the pathfinding
+#         destination, NOT the raw commanded point (a
+#         bridge move to (50.0, 37.44) carried target
+#         (50.90, 37.39), where the creature stopped);
+#         the cleared form is the zero DWORD + BYTE;
+#       mask & 0x40: a 6-byte group (ff ff .. .. .. ..),
+#         not decoded.
+#   - PlayerUpdate records (CHAR 0x49): OBJECTID, then a
+#     variable body (spell-panel and action data - one
+#     sample carries the queued move action's destination
+#     as full floats). Only the subject oid is decoded;
+#     the record is treated as the message's last.
+#
+# Anything not understood stops the walk: the records
+# decoded so far stand, the rest is reported as an
+# unparsed tail - a witness that drops its failures is
+# worth nothing (same rule as the chat parser).
+
+
+def _obj_word_pos(body, pos):
+    """One quantized position pair: two u16 LE words,
+    centimetres (see the family note above)."""
+    x, y = struct.unpack_from("<HH", body, pos)
+    return (x / 100.0, y / 100.0)
+
+
+def parse_object_update(payload: bytes):
+    """Parse one server -> client game-object update
+    message (P 05 01), given with its 7-byte message
+    header like the other server-message parsers.
+    Returns a list of record dicts:
+
+        {"kind": "area_object", "object_id"}
+        {"kind": "update_object", "object_id", "wire_oid",
+         "mask", "position": (x, y) | None,
+         "target": (x, y) | None}
+        {"kind": "player_update", "object_id", "wire_oid"}
+
+    object_id is the roster-form id (high bit cleared);
+    wire_oid is the id as it arrived. Returns None for
+    non-(5, 1) messages; a (5, 1) whose body does not
+    parse at all returns an empty list."""
+    if len(payload) < 7 or payload[0] != 0x50 \
+            or payload[1] != 0x05 or payload[2] != 0x01:
+        return None
+    body = payload[7:]
+    if not body:
+        return []
+    # The final byte is the message's bit region, not a
+    # record byte.
+    end = len(body) - 1
+    records = []
+    pos = 0
+    # Leading (oid, 0x8000) area-object pairs.
+    while pos + 6 <= end:
+        (oid,) = struct.unpack_from("<I", body, pos)
+        (word,) = struct.unpack_from("<H", body, pos + 4)
+        if word != 0x8000 or oid & 0x80000000 or oid == 0:
+            break
+        records.append({"kind": "area_object",
+                        "object_id": oid})
+        pos += 6
+    while pos < end:
+        rtype = body[pos]
+        if rtype == 0x49:
+            # PlayerUpdate: subject oid only; the body is
+            # variable and undecoded, and the record is
+            # the message's last in every capture.
+            if pos + 5 > end:
+                break
+            (wire,) = struct.unpack_from("<I", body, pos + 1)
+            records.append({
+                "kind": "player_update",
+                "object_id": wire & 0x7FFFFFFF,
+                "wire_oid": wire})
+            break
+        if rtype != 0x55:
+            break
+        # UpdateObject record.
+        if pos + 10 > end:
+            break
+        (wire,) = struct.unpack_from("<I", body, pos + 2)
+        (mask,) = struct.unpack_from("<I", body, pos + 6)
+        rec = {"kind": "update_object",
+               "object_id": wire & 0x7FFFFFFF,
+               "wire_oid": wire, "mask": mask,
+               "position": None, "target": None}
+        p = pos + 10
+        ok = True
+        if mask & 0x07 == 0x07:
+            # Position group (11 bytes): x, y words, 3
+            # opaque bytes, a float32 (1.0 in every
+            # sample). The float is the alignment check:
+            # if it is not a plausible scale, the group
+            # is not what the captures pinned - drop the
+            # position rather than invent one.
+            if p + 11 > end:
+                ok = False
+            else:
+                (scale,) = struct.unpack_from(
+                    "<f", body, p + 7)
+                if 0.05 < scale < 20.0:
+                    rec["position"] = _obj_word_pos(body, p)
+                p += 11
+        # Optional groups, in either order, until the
+        # record's bytes run out: the movement-target
+        # group and (mask & 0x40) the undecoded 6-byte
+        # group (ff ff ..).
+        while ok and p < end:
+            if body[p] in (0x55, 0x49):
+                break  # the next record starts here
+            if body[p] == 0xFF and p + 1 < end \
+                    and body[p + 1] == 0xFF:
+                if mask & 0x40 and p + 6 <= end:
+                    p += 6
+                    continue
+                break
+            if p + 5 <= end:
+                (flag,) = struct.unpack_from("<I", body, p)
+                if flag:
+                    if p + 9 > end:
+                        ok = False
+                        break
+                    rec["target"] = _obj_word_pos(body, p + 5)
+                    p += 9
+                else:
+                    p += 5
+                continue
+            break
+        records.append(rec)
+        if not ok or p <= pos:
+            break
+        pos = p
+    return records
+
+
 # ------------------------------------------------------- input / movement
 
 # Player movement rides major 6 (Input): the client sends

@@ -1203,6 +1203,29 @@ def tool_player_perception(args):
             f"- {e['name']} (object "
             f"0x{e['object_id']:08x}, class {e['class_id']}, "
             f"reported {e['age_s']} s ago)")
+    if snap.get("objects"):
+        names = {e["object_id"]: e["name"]
+                 for e in snap["characters"]}
+        lines.append(
+            "Object stream (LIVE, from (5, 1) game-object "
+            "updates - event-driven: a position is where "
+            "the object was when it last changed, not a "
+            "continuous feed):")
+        for o in snap["objects"]:
+            label = names.get(o["object_id"])
+            head = (f"- {label} " if label else "- ")
+            head += f"object 0x{o['object_id']:08x} " \
+                    f"({o['kind']})"
+            if o["position"] is not None:
+                x, y = o["position"]
+                head += f" @ ({x}, {y})"
+                if o["target"] is not None:
+                    tx, ty = o["target"]
+                    head += f" -> moving to ({tx}, {ty})"
+            else:
+                head += " (no position reported)"
+            head += f" - updated {o['age_s']} s ago"
+            lines.append(head)
     if snap["heard_positions"]:
         lines.append("Heard positions (speakers, at the "
                      "moment they spoke):")
@@ -1219,7 +1242,11 @@ def tool_player_perception(args):
     lines.append(
         f"Stream: area_loaded_sent="
         f"{snap['stream']['area_loaded_sent']}, "
-        f"(54, 2) ticks={snap['stream']['ticks_54_2']}.")
+        f"(54, 2) ticks={snap['stream']['ticks_54_2']}, "
+        f"(5, 1) object messages="
+        f"{snap['stream'].get('object_messages_5_1', 0)}, "
+        f"module_loaded_sent="
+        f"{snap['stream'].get('module_loaded_sent')}.")
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 
@@ -1858,10 +1885,16 @@ TOOLS = [
         "description": "What the player session can "
                        "currently perceive: the in-world "
                        "roster (names, classes, object ids - "
-                       "no positions), positions of speakers "
-                       "heard (full-form chat carries the "
-                       "speaker's true position), server text "
-                       "messages, and the stream state. Own "
+                       "no positions), the live object stream "
+                       "((5, 1) game-object updates, elicited "
+                       "by (3, 2) ModuleLoaded: other "
+                       "creatures' positions as they change, "
+                       "with movement targets, plus the "
+                       "area's object ids), positions of "
+                       "speakers heard (full-form chat "
+                       "carries the speaker's true "
+                       "position), server text messages, and "
+                       "the stream state. Own "
                        "position is not streamed; it appears "
                        "in the heard positions after the seat "
                        "shouts (the echo). When a world DB "
