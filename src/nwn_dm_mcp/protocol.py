@@ -854,10 +854,23 @@ def build_input_turn_on_spot(x: float, y: float) -> bytes:
 
 
 def build_levelup_begin() -> bytes:
-    """Level-up Begin request (1D, 04): empty body. The
-    server's answer carries which classes the character
-    may take (see the family note above)."""
-    return build_message(0x1D, 0x04, b"")
+    """Level-up Begin request (1D, 04): the BARE form -
+    'p', major, minor and nothing else. The real client
+    sends exactly 3 bytes (tap capture, Glimmer's Lueur
+    level-up, 2026-12-04T13:01:37Z: dispatch len=3,
+    handler buflen=0). The length-fielded form this
+    builder used before leaves the u32 length in the
+    handler's buffer (buflen=3, cursor=4 on the L2 run -
+    a read past the end), the handler's underflow check
+    aborts it, and the level-up state is never armed:
+    no Begin reply is sent and a following submission
+    reaches the handler's CanLevelUp()-false branch
+    with a null state pointer and crashes the server
+    (L2, 2026-12-04T05:57Z). Same lesson as the DM IFO
+    message: handlers that read nothing want the bare
+    form. The server's answer to a clean Begin carries
+    which classes the character may take."""
+    return b"p" + bytes([0x1D, 0x04])
 
 
 def build_levelup_submission(class_id, hit_die,
@@ -871,7 +884,14 @@ def build_levelup_submission(class_id, hit_die,
                              companion_name="",
                              domains=None, school=None) -> bytes:
     """Level-up submission (1D, 00). Body fields in the
-    server handler's exact read order:
+    order the real client sends them - proven by the
+    tap capture of Glimmer's Lueur Wizard 1->2 level-up
+    (2026-12-04T13:09:19Z), parsed field-by-field
+    against her ground-truth sheet (CHARGEN_RESEARCH.md
+    SS3): the capture overturns the order this builder
+    was first written with (skill points before feats,
+    school last), which came from the handler's static
+    read sequence and misaligns the server's parse:
 
       BYTE class taken;
       BYTE ability gain - ONLY when `ability_gain` is
@@ -884,8 +904,12 @@ def build_levelup_submission(class_id, hit_die,
         changed) + one CHAR (signed) rank change per set
         bit, ascending - rows >= 32 cannot be signalled
         through the DWORD and raise ValueError;
-      WORD skill points remaining;
       BYTE feat count + WORD feat ids;
+      WORD skill points remaining;
+      BYTE spell school - only when `school` is given
+        (classes that pick a school; in the capture the
+        Wizard's school byte - 0, Generalist - sits
+        here, between the points word and the spells);
       spell changes for spell levels 0..9, each: BYTE
         added count + DWORD ids, BYTE removed count +
         DWORD ids (`spells_added` / `spells_removed` are
@@ -893,9 +917,15 @@ def build_levelup_submission(class_id, hit_die,
       INT familiar type + CExoString familiar name;
       INT animal-companion type + CExoString name;
       BYTE domain x2 - only when `domains` is given
-        (classes that pick domains);
-      BYTE spell school - only when `school` is given
-        (classes that pick a school);
+        (classes that pick domains; placed here, after
+        the companion, per the first derivation - no
+        capture attributes the domain bytes yet);
+      one final choice byte (0 in the capture): the
+        handler reads one byte after the companion on
+        the common path to its overflow/underflow checks
+        (ReadBYTE @0x6686a4), and the real client's
+        submission carries it - omitting it leaves the
+        handler one byte short;
       one trailing zero byte (the message's bit region,
         as in the chat builders).
 
@@ -934,10 +964,12 @@ def build_levelup_submission(class_id, hit_die,
     body += struct.pack("<I", mask)
     for row in sorted(changes):
         body += struct.pack("<b", changes[row])
-    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
     body += struct.pack("<B", len(feats))
     for feat in feats:
         body += struct.pack("<H", int(feat) & 0xFFFF)
+    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
+    if school is not None:
+        body += struct.pack("<B", int(school) & 0xFF)
     for level in range(10):
         added = [int(s) for s in spells_added.get(level, [])]
         removed = [int(s) for s in spells_removed.get(level, [])]
@@ -960,8 +992,7 @@ def build_levelup_submission(class_id, hit_die,
         if len(d) != 2:
             raise ValueError("domains must be a pair")
         body += struct.pack("<BB", d[0] & 0xFF, d[1] & 0xFF)
-    if school is not None:
-        body += struct.pack("<B", int(school) & 0xFF)
+    body += b"\x00"   # the post-companion choice byte
     return build_message(0x1D, 0x00, body + b"\x00")
 
 

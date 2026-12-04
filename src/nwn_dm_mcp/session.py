@@ -1347,19 +1347,30 @@ class PlayerSession(DMSession):
                  timeout=20.0):
         """Level the in-world character up (wire major
         0x1D; PLAYER.md, Level-up). Sends the Begin request
-        (1D, 04), waits for the server's Begin reply (the
-        valid-class list), sends the submission (1D, 00)
-        built by protocol.build_levelup_submission, and
+        (1D, 04) in its bare form, waits for the server's
+        Begin reply (the valid-class list), and - ONLY if
+        that reply arrived - sends the submission (1D, 00)
+        built by protocol.build_levelup_submission, then
         waits for the verdict: (1D, 01) Confirmation or
         (1D, 02) Deny. Returns a dict: outcome
-        ("confirmed" / "denied" / "no-verdict"), the Begin
-        reply body (bytes, or None if none arrived), and the
-        level-up events recorded during the call. A missing
-        Begin reply is not fatal - the submission goes out
-        anyway after a short wait (the handler accepts it
-        standalone in the decompiled flow), but the verdict
-        wait is strict: no verdict inside `timeout` seconds
-        is reported, never guessed."""
+        ("confirmed" / "denied" / "no-verdict" /
+        "no-begin-reply"), the Begin reply body (bytes, or
+        None), and the level-up events recorded during the
+        call.
+
+        The Begin-reply gate is a crash guard, not a
+        courtesy. A submission that reaches the handler
+        while its level-up state was never armed
+        segfaults the server in the handler's
+        CanLevelUp()-false branch - proven by the L2 run
+        (2026-12-04T05:57Z), where the old length-fielded
+        Begin died in the handler's read-underflow check
+        (tap: buflen=3, cursor=4) and the submission six
+        seconds later killed the spike. The Begin reply is
+        the only wire witness that the state is armed, so
+        no reply means no submission, ever. The verdict
+        wait is strict: no verdict inside `timeout`
+        seconds is reported, never guessed."""
         self._check_in_world("level up")
         t0 = time.time()
         mark = len(self.levelup_events)
@@ -1375,6 +1386,11 @@ class PlayerSession(DMSession):
             if begin_body is not None:
                 break
             time.sleep(0.1)
+        if begin_body is None:
+            return {"outcome": "no-begin-reply",
+                    "begin_reply": None,
+                    "events": self.levelup_events[mark:],
+                    "elapsed_s": round(time.time() - t0, 1)}
         self._raw_queue.put(build_levelup_submission(
             class_id, hit_die, skill_changes=skill_changes,
             skill_points_remaining=skill_points_remaining,
