@@ -554,12 +554,32 @@ full frame censuses on the current spike build
   (3, 1) ModuleInfo and (4, 1) ClientArea never arrive
   in any variant (the real client receives them in its
   module-load phase, which the flood+load sequence
-  does not reproduce), there is still no object
+  does not reproduce), there is still no *live* object
   directory, and no continuous position stream -
   updates arrive on change only. Parsing (5, 1) bodies
   into the perception snapshot is future work; today
   the frames arrive and are counted by the censuses,
   not yet decoded.
+- **The static area directory (built 2026-12-04).**
+  What the wire never enumerates, the module files
+  author: every area's placeables, doors, waypoints,
+  creatures, triggers, stores, and encounters sit in
+  the .are/.git pairs with name, tag, resref,
+  position, and facing. `tools/area_directory.py`
+  parses an extracted module into
+  `data/area_directory.json` (the spike module: 205
+  areas, 19,786 authored objects), and
+  `player_perception` appends the seat's current area
+  (from its module location record) as a clearly
+  labeled STATIC section - authored state, distinct
+  from the live stream: a listed object was there
+  when the module was built and may since have moved,
+  opened, or been destroyed in play. Sanity anchor:
+  dmfi_start_area (the Hall of Heroes) lists "The Real
+  Heroes' Stone" (x3_plc_gg001) at (35.409, 47.385,
+  0) - its dais position from cycle #1;
+  tests/test_area_directory.py pins the area, its
+  counts, and the stone.
 
 `perception_snapshot()` (MCP: `player_perception`)
 assembles the above: own identity (name matched from

@@ -588,6 +588,91 @@ def _world_location(db_path, account, charname):
             "facing": row[5], "updated_at": row[6]}
 
 
+_AREA_DIRECTORY = None  # False once a load attempt failed
+
+
+def _area_directory():
+    """The static area directory: authored area contents
+    keyed by area resref, built by tools/area_directory.py
+    from the module's .are/.git files and stored at
+    data/area_directory.json (NWN_AREA_DIRECTORY overrides
+    the path). Loaded lazily and cached. None when the
+    file is absent - perception then serves live data
+    only. This is STATIC / authored state, never live:
+    it says how the module was built, not what is in the
+    area right now."""
+    global _AREA_DIRECTORY
+    if _AREA_DIRECTORY is not None:
+        return _AREA_DIRECTORY or None
+    path = _env("NWN_AREA_DIRECTORY") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))),
+        "data", "area_directory.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            _AREA_DIRECTORY = json.load(fh)
+    except (OSError, ValueError):
+        _AREA_DIRECTORY = False
+        return None
+    return _AREA_DIRECTORY
+
+
+def _perception_area_directory_lines():
+    """The static-directory section of player_perception:
+    the authored contents of the seat's current area -
+    the seat's area from its module location record,
+    the contents from the static directory. Labeled
+    STATIC in the output so no reader mistakes authored
+    state for the live stream."""
+    cfg = CTX.player_world
+    if not cfg:
+        return []
+    try:
+        loc = _world_location(cfg["db"], cfg["account"],
+                              cfg["charname"])
+    except sqlite3.Error:
+        return []
+    if loc is None:
+        return []
+    doc = _area_directory()
+    if doc is None:
+        return []
+    area = doc.get("areas", {}).get(
+        (loc["area_resref"] or "").lower())
+    if area is None:
+        return [f"Static area directory: no entry for "
+                f"area resref {loc['area_resref']!r}."]
+    lines = [
+        "Authored area contents (STATIC directory built "
+        "from the module files - authored state, NOT the "
+        "live stream; objects may have moved, opened, "
+        "or been destroyed in play):",
+        f"Area: {area['name'] or area['resref']} "
+        f"(resref {area['resref']}, tag {area['tag']}, "
+        f"{area['width_tiles']}x{area['height_tiles']} "
+        f"tiles).",
+    ]
+    for key, label in (("placeables", "Placeables"),
+                       ("doors", "Doors"),
+                       ("waypoints", "Waypoints"),
+                       ("creatures", "Creatures"),
+                       ("triggers", "Triggers"),
+                       ("stores", "Stores"),
+                       ("encounters", "Encounters")):
+        objs = area["objects"].get(key, [])
+        if not objs:
+            continue
+        lines.append(f"{label} ({len(objs)}):")
+        for o in objs:
+            x, y, z = o["position"]
+            desc = o["name"] or o["tag"] or o["resref"]
+            lines.append(
+                f"- {desc} (tag {o['tag'] or '?'}, "
+                f"resref {o['resref'] or '?'}) "
+                f"@ ({x}, {y}, {z})")
+    return lines
+
+
 def _world_seed_location(cfg):
     """Insert the module-entry location record for the seat
     when none exists, so the module's entry restore jump
@@ -1135,6 +1220,7 @@ def tool_player_perception(args):
         f"Stream: area_loaded_sent="
         f"{snap['stream']['area_loaded_sent']}, "
         f"(54, 2) ticks={snap['stream']['ticks_54_2']}.")
+    lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 
 
@@ -1778,7 +1864,14 @@ TOOLS = [
                        "messages, and the stream state. Own "
                        "position is not streamed; it appears "
                        "in the heard positions after the seat "
-                       "shouts (the echo).",
+                       "shouts (the echo). When a world DB "
+                       "is configured and the static area "
+                       "directory (data/area_directory.json) "
+                       "is present, it also appends the "
+                       "authored contents of the seat's "
+                       "current area - clearly labeled "
+                       "STATIC, distinct from the live "
+                       "stream.",
         "inputSchema": {"type": "object", "properties": {}},
         "handler": tool_player_perception,
     },
