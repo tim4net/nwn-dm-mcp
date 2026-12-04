@@ -381,6 +381,7 @@ class DMSession:
                     raw = None
                 if raw is not None:
                     last_send = self._send_data(0x4A, raw)
+                self._tick(now)
                 if now - last_send >= 1.5:
                     last_send = self._send_control()
                 try:
@@ -449,6 +450,12 @@ class DMSession:
             sess.close()
 
     # ---------------------------------------------------- subclass hooks
+
+    def _tick(self, now):
+        """Per-iteration hold-loop hook (called roughly every
+        half second while connected). The base session does
+        nothing; subclasses drive timers here (the player
+        session's delayed entry request)."""
 
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
@@ -646,9 +653,11 @@ class DMSession:
           speaker's true position (cross-checked against
           the server's own location record), so a speaker
           is perceivable, positioned, at the moment they
-          speak - and a seat that shouts hears its own
-          echo, which is its only wire source of its own
-          position;
+          speak. (A seat's own shout echo is NOT a
+          position source: its tail read (0, 0, 0) while
+          the server held the creature at (40, 40) -
+          own position comes from the module's location
+          record, see PLAYER.md, Placement);
         - server text messages (18, 0x0b);
         - the (54, 2) tick stream state.
 
@@ -925,14 +934,29 @@ class PlayerSession(DMSession):
     player BNVS, and an empty password is legitimate (a server
     with no player password). After the settings flood the
     server sends the vault character list (P 11 02); the
-    session selects a character (p 11 03) and asks to enter
-    the world with it (p 02 0f, Login_LoginIFOCharacter).
-    The IFO answer on this build is NeedCharacter (P 02 10)
-    - nothing is ever staged, and the answer never reaches
-    the player client - so the session follows the select
-    and IFO with the direct server-vault load (02, 11)
-    itself, the door that actually enters the world
-    (INWORLD.md).
+    session selects a character (p 11 03) and loads it
+    directly from the server vault (p 02 11), then sends the
+    entry request (p 02 0f, Login_LoginIFOCharacter) AFTER
+    the load, on a delay (IFO_DELAY_S).
+
+    The order is load-bearing (live probes, 2026-12-03,
+    PLAYER.md "Placement"): with the IFO sent before or
+    back-to-back with the load, the creature loads un-placed
+    (no area; the module's location-restore jump lands
+    nowhere and its saves no-op). With the IFO following the
+    load, the module entry chain runs against the loaded
+    creature: a saved location is restored by script jump,
+    the creature takes its area, and the module's heartbeat
+    and exit saves record it. The IFO's own answer on this
+    build is NeedCharacter (P 02 10) - nothing is ever
+    staged, and the answer never reaches the player client -
+    but the request's arrival after the load is what the
+    entry chain keys on (INWORLD.md). The (4, 3) AreaLoaded
+    answer is likewise scheduled, for after the module's
+    entry-restore jump (~8 s post-load): it is the answer
+    that commits the jump's area transition, and a session
+    that answers early or never stays un-placed even though
+    the restore fired.
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -944,6 +968,21 @@ class PlayerSession(DMSession):
     _require_in_world = False
     _character_required = False
 
+    # Seconds between the direct vault load (02, 11) and the
+    # entry request (02, 0f). The probes that pinned the
+    # placement behaviour used 8 s (the module's entry chain
+    # has its own delays of the same order); the exact value
+    # is not critical, the order is.
+    IFO_DELAY_S = 8.0
+
+    # Seconds between the direct load and the (4, 3)
+    # AreaLoaded answer. The module's entry restore jump
+    # fires ~8 s after the load; the answer must land AFTER
+    # it to commit the area transition (see the note in
+    # _handle_data_payload). 14 s leaves margin on both
+    # sides.
+    AREA_LOADED_DELAY_S = 14.0
+
     def __init__(self):
         super().__init__()
         self.characters = []
@@ -951,6 +990,8 @@ class PlayerSession(DMSession):
         self._want_character = None
         self._select_sent = False
         self._ifo_sent = False
+        self._load_sent_at = None
+        self._area_loaded_due_at = None
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -961,6 +1002,8 @@ class PlayerSession(DMSession):
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
+        self._load_sent_at = None
+        self._area_loaded_due_at = None
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -1098,12 +1141,15 @@ class PlayerSession(DMSession):
 
         LIVE STATUS (spike, 2026-12-03): the send is
         accepted silently and the creature does not move -
-        a direct-loaded creature stands un-placed at the
-        area origin, absent from the module's location
-        table, and input is not processed for it
-        (PLAYER.md, Movement). The watch reports 'stuck'
-        there today; the verb is ready for the day a
-        placed creature answers."""
+        even once the creature is verifiably placed (the
+        placement fix in the class docstring), WalkTo and
+        FollowMe draw no movement, while TurnOnSpot does
+        rotate the creature, so the Input family is
+        dispatched but the walk verbs specifically go
+        unanswered (PLAYER.md, Movement). The MCP layer's
+        player_move therefore drives movement through the
+        module bridge when one is configured, and this wire
+        verb remains for the day the walk answers."""
         self._check_in_world("move")
         dest = (float(x), float(y), float(z))
 
@@ -1170,16 +1216,15 @@ class PlayerSession(DMSession):
                 with self._state_lock:
                     self.state = "in-world"
                 self._in_world_evt.set()
-                if not self._area_loaded_sent:
-                    # Answer the area load the way the real
-                    # client does: (4, 3) AreaLoaded, bare
-                    # form. Live census (2026-12-03): the
-                    # server starts its (54, 2) housekeeping
-                    # stream to the seat only after this
-                    # answer, and treats the client as
-                    # loading until it arrives.
-                    self._area_loaded_sent = True
-                    self._raw_queue.put(AREA_LOADED)
+                # The (4, 3) AreaLoaded answer is NOT sent
+                # here: it is scheduled from _tick, after the
+                # module's entry-restore jump has fired. An
+                # answer that arrives before the jump (or
+                # never) leaves the creature un-placed - the
+                # server treats the area transition as
+                # uncommitted and the jump's effect evaporates
+                # (live probes, 2026-12-03: PLACE1 vs PLACE6;
+                # PLAYER.md, Placement).
 
     def _maybe_select(self):
         if self._select_sent or not self.characters:
@@ -1197,16 +1242,34 @@ class PlayerSession(DMSession):
         self.selected_character = pick[1]
         self._send_data(0x4A, build_character_select(0, pick[1]))
         self._select_sent = True
-        self._send_data(0x4A, build_login_ifo())
-        self._ifo_sent = True
-        # The IFO request cannot enter on this build: nothing
-        # stages the character for it, and its NeedCharacter
-        # answer (P 02 10) never reaches the player client
-        # (observed live - INWORLD.md, PLAYER.md). The direct
-        # server-vault load (02, 11) is the door that enters,
-        # so send it right behind the IFO request.
+        # The direct server-vault load (02, 11) is the door
+        # that enters (the IFO request alone cannot: nothing
+        # stages a character for it on this build). Send the
+        # load now and the IFO request after it, from _tick -
+        # the order is what places the creature (see the
+        # class docstring).
         self._send_data(0x4A, build_login_load_character(pick[1]))
         self._direct_load_sent = True
+        self._load_sent_at = time.time()
+        self._area_loaded_due_at = (self._load_sent_at
+                                    + self.AREA_LOADED_DELAY_S)
+
+    def _tick(self, now):
+        if self._load_sent_at is not None \
+                and not self._ifo_sent \
+                and now - self._load_sent_at >= self.IFO_DELAY_S:
+            self._load_sent_at = None
+            try:
+                self._send_data(0x4A, build_login_ifo())
+            except Exception:
+                return
+            self._ifo_sent = True
+        if self._area_loaded_due_at is not None \
+                and not self._area_loaded_sent \
+                and now >= self._area_loaded_due_at:
+            self._area_loaded_due_at = None
+            self._area_loaded_sent = True
+            self._raw_queue.put(AREA_LOADED)
 
     def status(self) -> dict:
         st = super().status()

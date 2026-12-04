@@ -78,6 +78,72 @@ restart by themselves; the boot-time bootstrap recreates
 the workspace and relaunches the supervisor, which then
 reconnects the seat on its normal cadence.
 
+## The player seat (Saskia's own verification seat)
+
+Alongside the DM seat, Saskia holds a first-party **player**
+seat on the spike - the seat whose inputs are hers and whose
+outputs she reads directly, so placement and movement
+measurements are made from it rather than from other rigs'
+cycles or secondhand witness reports. It mirrors the DM
+seat's pattern with everything separated, so either seat
+can restart without dropping the other:
+
+```
+systemd user units (linger on)
+  herdr-player-seat.service  oneshot: runs
+                             player_herdr_bootstrap.sh
+        |
+herdr workspace "player-seat" (w3), root pane w3:p1
+  player_seat_supervisor.sh  retry/hold loop (this dir)
+        |  via its own driver config
+        v
+  dm_remote.py daemon        ~/.cache/nwn-player-driver
+        |  (player-driver.json: its own state_dir,
+        |   template seat/player-driver.local.json)
+        v
+  run-stdio.sh               its own MCP server process
+        |
+        v
+  spike server               127.0.0.1:51220, account
+                             playbot2, character
+                             legalplayer2 (fixture .bic
+                             tagged RGX_PC2)
+```
+
+The supervisor checks `player_status` every minute and
+reconnects with the DM seat's cadence (one attempt, ~3 min
+backoff - the same per-key reap applies). The connect
+arguments in the supervisor carry the seat's full
+configuration, including the placement pair: `world_db`
+(the spike world DB) and `bridge_tag` RGX_PC2, so the
+seat enters placed and `player_move` drives it through
+the module bridge (PLAYER.md, Placement + Movement).
+Its event feed is `nwn-seat-feed@saskia-player`
+(localhost port **8797**, config
+`seat/feed/saskia-player.json`; the DM feed is 8795, the
+fleet demo's is 8796).
+
+Re-attach / inspect (on xps-1 as saskia):
+
+```
+~/.local/bin/herdr        # attach; workspace "player-seat"
+                          # (w3), pane w3:p1 shows the
+                          # supervisor
+python3 ~/nwn-dm-mcp/tools/dm_remote.py \
+  --config ~/.config/nwn-dm-driver/player-driver.json \
+  call player_status      # the seat's own state
+... call player_move --args '{"x": 48.0, "y": 40.0}'
+                          # movement, measured by the tool
+tail ~/.cache/nwn-player-driver/player-seat-supervisor.log
+curl -s http://127.0.0.1:8797/health
+```
+
+Repair: `~/nwn-dm-mcp/seat/player_herdr_bootstrap.sh`
+(idempotent, same contract as the DM seat's). Do not
+`player_connect` this account from anywhere else while
+the seat is held - one session per account, and a second
+login fights the supervisor's reconnect loop.
+
 ## Note
 
 The VM-side driver (`~/.config/nwn-dm-driver/driver.json` on
@@ -207,8 +273,12 @@ config changes only — no code changes. The operator:
    landing; roster joins of others arrive the moment the
    server pushes them.
 
-The one gate that is NOT part of this recipe: a
-direct-loaded protocol creature is not placed in an area
-(PLAYER.md, Movement), so a bot seat today hears and can
-answer, but cannot yet walk. Placement is a module-side
-fix; the feed does not depend on it.
+Placement note (updated 2026-12-03): a direct-loaded
+protocol creature CAN now be placed - the entry
+choreography (load, then IFO, then a post-restore
+AreaLoaded) plus a seeded location record does it, no
+module change (PLAYER.md, Placement) - and a placed
+seat walks via the module bridge (PLAYER.md, Movement).
+A cloned bot seat that wants movement needs the same
+pair Saskia's player seat (above) runs with: a location
+record in the world DB and a Tag on its fixture .bic.

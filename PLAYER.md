@@ -124,6 +124,16 @@ for the answer cannot work.) With an ELC-legal character
 `ValidateCharacter` ret 0, `LoadCharacterFinish`,
 `SendPMCResponse`, session holds in-world.
 
+**Update (2026-12-03, later still):** entering is not
+the same as being *placed*. The choreography above
+(select, IFO, direct load, back-to-back) loads a
+creature the module cannot see - no area, no location
+record, no talk, no movement. The order that places
+it is select -> direct load -> IFO (+8 s) -> (4, 3)
+AreaLoaded (+14 s), with a location record for the
+module restore to carry it to. See **Placement**
+below; `PlayerSession` now enters that way.
+
 **Fixture:** `fixtures/bic/legalplayer1.bic` is that
 ELC-legal character - the kitteh fixture repaired with
 `tools/gff_edit.py`, renamed Legal1, verified in-world
@@ -167,6 +177,58 @@ not in-world. Two generated-key bots were then held
 connected simultaneously (both `Joined as Player` in the
 engine log alongside a DM session), each receiving its list
 and sending its select.
+
+## Placement (solved 2026-12-03)
+
+A direct-loaded creature is not automatically *placed*.
+The Dec 3 probe series (PLACE1-11, rigs in the runtime
+botwork dir) separated the three facts that the earlier
+"un-placed at the origin" reading had merged:
+
+- **The module's entry restore fires for protocol seats.**
+  ~8 s after the direct load, the module's enter chain
+  reads the character's `arc1_player_location` record and
+  script-jumps the creature to it (`LOCPERSIST [load]
+  restored ...` in the engine log). With no record, there
+  is nothing to restore to, and the creature stays in
+  limbo.
+- **The jump only commits if the client answers (4, 3)
+  AreaLoaded AFTER it.** A session that answers before
+  the jump, or never, stays area-less even though the
+  restore fired: no heartbeat/exit location save ever
+  writes for it, script `ActionMoveToLocation` on it
+  silently no-ops, and talk (9, 1) dies before the chat
+  handler. A session that answers after the jump is in
+  the area for real - the module's saves record it, the
+  server applies area state ("You are now in a No PvP
+  area"), the object stream (major 5) starts carrying
+  its creature, and talk is delivered and logged.
+- **The IFO request (02, 0f) belongs after the load.**
+  Sent before it (the original choreography), the whole
+  entry goes nowhere; sent after, the entry chain runs
+  as above.
+
+`PlayerSession` therefore choreographs entry as:
+select (11, 03) -> direct load (02, 11) -> IFO at +8 s
+-> AreaLoaded at +14 s (both from the hold-loop tick;
+`IFO_DELAY_S` / `AREA_LOADED_DELAY_S`). Placement also
+needs a location record to restore *to*:
+`player_connect` with a world DB configured
+(`world_db` / `NWN_PLAYER_WORLD_DB`) seeds one at the
+module entry point when none exists (an existing record
+is never overwritten - it is where the character last
+stood, and restoring there is the point).
+
+**Witnesses.** The only trustworthy position witness
+for a protocol seat is the module's own location
+record (heartbeat ~60 s and logout saves). The shout
+echo is NOT one: its tail position read (0, 0, 0) in
+sessions where the server provably held the creature
+at (40, 40). Verified end-to-end through the MCP tools
+(2026-12-03): connect -> heartbeat save at the restored
+position within ~30 s -> bridge move (below) ->
+logout save at the destination -> relog restored to
+the logout spot.
 
 ## Chat
 
@@ -261,14 +323,15 @@ The SEND side split by channel:
   proximity alone is not what kills talk (below) -
   whisper is a proximity channel too, at the same spot,
   from the same un-placed creature.
-- **Talk (9, 1) does not.** Sent at zero range (both
-  fixtures stand at (0, 0, 0); see Movement) to a
+- **Talk (9, 1) works - once placed.** Sent at zero
+  range (both fixtures un-placed at (0, 0, 0)) to a
   listening seat: nothing arrived, and no `CHAT [ch 1]`
-  line appears in the server log. (The sends rode the
-  say() queue; the hold loop sends the raw queue -
-  every other probe - byte-identically, so the queue
-  is not the difference.) The send dies before the
-  chat handler.
+  line appears in the server log - the send dies
+  before the chat handler. The same send from a
+  PLACED seat (Placement, above) is delivered and
+  logged `CHAT [ch 1]` (probe PLACE6, 2026-12-03).
+  Talk was never a wire-form problem; it is a
+  placement witness.
 - **Tell (9, 4) SOLVED 2026-12-03 (later that day) -
   by-id.** Twenty send constructions had failed, and
   the byte-level diff that cracked it came from the
@@ -312,14 +375,14 @@ The SEND side split by channel:
   channel's DM-only scoping, not a block.
 
 The Dec 2 hypothesis survives in refined form: the
-channels that fail for a protocol seat (talk in, all
-input - see Movement) are the ones a PLACED character
-uses; the direct load never places the creature (it
-stands at the area origin, (0, 0, 0), and never enters
-the module's location-persistence table). Shout and
-party evidently route around placement - shout is
-logged and relayed by NWNX_Chat module-wide on this
-server - and receiving is placement-independent.
+channels that failed for a protocol seat (talk, and
+the walk verbs - see Movement) are the ones a PLACED
+character uses; the direct load alone never placed
+the creature (see Placement for the choreography that
+does). Shout and party evidently route around
+placement - shout is logged and relayed by NWNX_Chat
+module-wide on this server - and receiving is
+placement-independent.
 
 ## Party
 
@@ -418,25 +481,32 @@ full frame censuses on the current spike build
   (shout, tell, party, DM channels) carry the speaker's
   true position and both name forms (see Chat). A seat
   therefore perceives a speaker, positioned, at the
-  moment they speak. A seat's OWN position is available
-  the same way: the server echoes a shout back to its
-  sender, tail included - the only wire source of own
-  position a protocol seat has.
+  moment they speak. Its OWN position is a different
+  matter: the shout echo's tail position is NOT a
+  valid witness for a protocol seat - it read
+  (0, 0, 0) in sessions where the module's location
+  record provably held the creature at (40, 40). (The
+  same tail on a GUI player's tell matched that
+  player's record to the centimetre; the echo seems to
+  carry the *client-reported* position, which a
+  protocol seat never reports.) Own position comes
+  from the module's location record when a world DB
+  is configured (Placement), not from the wire.
 - **Server text messages** (18, 0x0b): module/server
   texts (the PRC on-enter notices, script feedback)
   arrive and are recorded.
 - **The (54, 2) housekeeping tick**: a 12-byte message
   (5-byte body: four zero bytes and one slowly varying
-  byte) every ~6 s - but only after the client answers
-  **(4, 3) AreaLoaded** (bare form). The player session
-  now sends that answer itself when it enters the
-  world. The tick carries no object or position data.
-- **Nothing else.** No area message (major 4) is ever
-  received, and no object create/update traffic of any
-  kind - a second creature joining, leaving, or (in the
-  GUI seats' case) moving in the same area produced no
-  frames beyond the roster push. There is no object
-  directory and no position stream.
+  byte) every ~6 s. The tick carries no object or
+  position data.
+- **The object stream (major 5) - placed seats only.**
+  An un-placed seat receives none, which is what the
+  original census (correctly, for its sessions)
+  reported. A placed seat receives (5, 1) / (5, 2)
+  game-object updates carrying at least its own
+  creature's object id. No area message (major 4) is
+  ever received either way, there is no object
+  directory, and no position stream.
 
 `perception_snapshot()` (MCP: `player_perception`)
 assembles the above: own identity (name matched from
@@ -446,8 +516,8 @@ and the stream state. The design's perception contract
 (docs/movement-design.md SS6) asked for own oid + area,
 a streamed own position, an object directory, and
 action feedback; the wire offers the first (oid only -
-no area), a sampled-not-streamed own position (shout
-echo), and neither of the last two.
+no area) and none of the rest - own position is served
+from the module's location record instead (Movement).
 
 ## Movement
 
@@ -462,48 +532,56 @@ blocking-with-timeout verbs. Built on that design:
 watch + report, the watch reading position from shout
 echoes or an injected provider.
 
-**Live status (spike, 2026-12-03): the creature does
-not move.** Seven WalkTo constructions (length-fielded
-and bare; flag group zeroed in both BOOL packings and
-with the first flag byte set; area field OBJECT_INVALID,
-zero, and - degenerately - the creature's own id;
-destinations 4 m away and, separately, a GUI player's
-proven standing spot 55 m away) were each followed by
-~45 s of position polling. Delta every time: 0.00 m.
-No construction drew a server-log line or a read
-warning. FollowMe could not be tested (no GUI player
-was in-world by then; following the other fixture,
-which stands at the same origin point, would prove
-nothing).
+**Live status (spike, 2026-12-03): movement works -
+through the module bridge, not the wire.** The wire
+half of the story, in full: seven original WalkTo
+constructions (length-fielded and bare; flag group
+zeroed in both BOOL packings and with the first flag
+byte set; area field OBJECT_INVALID, zero, and the
+creature's own id; destinations near and far) each
+produced delta 0.00 m, and the Dec 3 placement probes
+re-ran the battery on a creature *verifiably placed*
+(in its area per the module's own saves, Placement
+above): WalkTo in both framings, FollowMe on a live
+GUI player, and a (4, 1) LoadArea sweep over area-oid
+candidates 1-160 - still delta 0.00 m everywhere. But
+the Input family is not dead: **TurnOnSpot (6, 28)
+rotates the placed creature** (facing 0 -> 51 deg in
+the exit save, matching the sent pair read as a
+direction vector). So input is dispatched, and the
+walk verbs specifically go unanswered - most likely
+on the area-object validation the handler performs
+with the body's first DWORD, whose true value (the
+area's object id) nothing the server sends a protocol
+seat ever discloses (no area stream, no area list).
+That thread stays open; it is no longer the blocker.
 
-The evidence points past the wire form at the
-creature's state. A direct-loaded protocol creature:
+**The working path is the module bridge.**
+`rgx_bridge_poll` consumes `bridge_action_queue` in
+the world DB and resolves its actor by **Tag** - the
+fixtures' empty Tag was the only thing ever blocking
+it. The fixtures now carry Tags (`RGX_PC1` /
+`RGX_PC2`, set with `tools/gff_edit.py --tag` on the
+vault .bics and the repo copies), and `player_move`
+with a world DB + bridge tag configured queues a
+`move` row (`area_tag:x:y:z`) and watches the
+module's location record for the result: the bridge
+runs `ActionMoveToLocation` on the creature, the
+server pathfinds, and the heartbeat/logout saves
+witness the arrival. Verified end-to-end (2026-12-03):
+(40.0, 40.0) -> (47.99, 40.0), outcome `arrived`,
+queue row `done: move`, `BRIDGE [move]` in the engine
+log. The watch is slower than a wire move - the
+record updates on the module's ~60 s save cadence -
+so bridge moves default to a 150 s timeout and report
+`refused` with the module's own reason when the
+bridge refuses (bad location, no such actor).
 
-- stands at **(0, 0, 0)** - the area origin - however
-  long it stays in-world (shout-echo measured, both
-  fixtures, every session). The GUI entry flow places
-  a PC at the module's starting location; the direct
-  load skips that step entirely.
-- **never enters the module's location-persistence
-  table** (arc1_player_location holds GUI players'
-  heartbeat rows; no protocol account appears), so
-  whatever module machinery keys on entry placement
-  never sees it either.
-- receives **no area or object stream** (Perception).
-
-Working conclusion: input processing - like talk
-routing - is gated on the placed-PC state the direct
-load never reaches, and no (6, 1) construction can be
-expected to fire until the creature is placed. The
-next experiments, in order: (1) place the creature by
-a module-side route (an entry-placement fix in the
-module's enter flow, or a bridge jump - the fixtures'
-empty Tag blocks the bridge's tag addressing today)
-and re-run one known construction; (2) the design's
-GUI-diff, capturing a real client's input bytes at its
-own endpoint. `move_to` stands ready for either: its
-watch is position-based, so the day a placed creature
-answers, the same verb verifies arrival unchanged.
+`PlayerSession.move_to` (the wire verb) is unchanged
+and still available unconfigured; expect `stuck`.
+The bridge path lives in the server layer
+(`tool_player_move` / `_player_move_bridge`), which
+is where the world-DB access belongs.
 
 ## Tools
 
@@ -517,6 +595,10 @@ optional (no file required when the server has no player
 password; `password_file` argument or `NWN_PLAYER_PASS_FILE`
 when it does), and an optional `character` argument names
 the vault resref to enter with (default: first in the list).
+`player_connect` also takes the placement configuration
+(Placement, above): `world_db` / `NWN_PLAYER_WORLD_DB`,
+`bridge_tag` / `NWN_PLAYER_BRIDGE_TAG`, and the entry-point
+seed defaults `entry_area` / `entry_x` / `entry_y`.
 The XPS driver (`tools/dm_remote.py`) passes the player
 tools through unchanged; its bridge-DB auto-pairing applies
 to `dm_connect` only.

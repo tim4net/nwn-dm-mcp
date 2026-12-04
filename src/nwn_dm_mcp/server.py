@@ -44,6 +44,7 @@ import argparse
 import hmac
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -68,6 +69,11 @@ class Context:
         self.session = DMSession()
         self.player = PlayerSession()
         self.bridge_db = os.environ.get("NWN_BRIDGE_DB")
+        # Player-seat world state, resolved at player_connect
+        # (see _player_world_config): account/character plus
+        # the module world-DB placement + bridge movement
+        # configuration for the connected seat.
+        self.player_world = None
 
 
 CTX = Context()
@@ -517,6 +523,127 @@ def _load_cdkey_and_flood(args):
     return cdkey, flood_frames
 
 
+def _player_world_config(args, account, charname):
+    """Resolve the player seat's world-DB configuration from
+    connect arguments or environment:
+
+        world_db       arg or NWN_PLAYER_WORLD_DB - the
+                       module world SQLite DB (the one the
+                       module's own scripts write:
+                       arc1_player_location +
+                       bridge_action_queue live there)
+        bridge_tag     arg or NWN_PLAYER_BRIDGE_TAG - the
+                       Tag the seat's fixture .bic carries;
+                       the module bridge drives that creature
+        entry_area     arg or NWN_PLAYER_ENTRY_AREA
+                       (default dmfi_start_area)
+        entry_x/y      args or NWN_PLAYER_ENTRY_X/Y
+                       (defaults: this module's entry point)
+
+    Returns a dict, or None when no world DB is configured
+    (placement + bridge movement are then unavailable and
+    the seat behaves as it did before they existed)."""
+    db = args.get("world_db") or _env("NWN_PLAYER_WORLD_DB")
+    if not db:
+        return None
+    try:
+        entry_x = float(args.get("entry_x")
+                        or _env("NWN_PLAYER_ENTRY_X") or 54.0)
+        entry_y = float(args.get("entry_y")
+                        or _env("NWN_PLAYER_ENTRY_Y") or 34.0)
+    except (TypeError, ValueError):
+        raise ToolError("entry_x / entry_y must be numbers")
+    return {
+        "db": os.path.expanduser(db),
+        "account": account,
+        "charname": charname,
+        "bridge_tag": args.get("bridge_tag")
+        or _env("NWN_PLAYER_BRIDGE_TAG"),
+        "entry_area": args.get("entry_area")
+        or _env("NWN_PLAYER_ENTRY_AREA") or "dmfi_start_area",
+        "entry_x": entry_x,
+        "entry_y": entry_y,
+    }
+
+
+def _world_location(db_path, account, charname):
+    """The module location record for one character:
+    {area_tag, area_resref, x, y, z, facing, updated_at} or
+    None. This table is the server's own ground truth for
+    where a creature stands - the module writes it on
+    heartbeat and logout for every PC that has an area."""
+    con = sqlite3.connect(db_path, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT area_tag, area_resref, x, y, z, facing,"
+            " updated_at FROM arc1_player_location"
+            " WHERE account = ? AND charname = ?",
+            (account, charname)).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        return None
+    return {"area_tag": row[0], "area_resref": row[1],
+            "x": row[2], "y": row[3], "z": row[4],
+            "facing": row[5], "updated_at": row[6]}
+
+
+def _world_seed_location(cfg):
+    """Insert the module-entry location record for the seat
+    when none exists, so the module's entry restore jump
+    has somewhere to carry the creature (a seat with no
+    record loads un-placed and stays that way). Returns
+    True when a row was seeded."""
+    con = sqlite3.connect(cfg["db"], timeout=10)
+    try:
+        cur = con.execute(
+            "INSERT OR IGNORE INTO arc1_player_location"
+            " (account, charname, area_tag, area_resref,"
+            " x, y, z, facing, updated_at) VALUES"
+            " (?, ?, ?, ?, ?, ?, 0.0, 0.0, datetime('now'))",
+            (cfg["account"], cfg["charname"], cfg["entry_area"],
+             cfg["entry_area"], cfg["entry_x"], cfg["entry_y"]))
+        con.commit()
+        return cur.rowcount > 0
+    finally:
+        con.close()
+
+
+def _bridge_queue_move(cfg, area_tag, x, y, z):
+    """Queue a bridge `move` for the seat's tagged creature.
+    The module bridge consumer resolves the actor by Tag and
+    runs ActionMoveToLocation - the server-side path that
+    moves a protocol seat's creature (PLAYER.md, Movement).
+    Returns the queue row id."""
+    loc = f"{area_tag}:{x}:{y}:{z}"
+    con = sqlite3.connect(cfg["db"], timeout=10)
+    try:
+        cur = con.execute(
+            "INSERT INTO bridge_action_queue"
+            " (created_at, actor_tag, action, target_tag,"
+            " location, message, param, status) VALUES"
+            " (datetime('now'), ?, 'move', '', ?, '', '',"
+            " 'pending')",
+            (cfg["bridge_tag"], loc))
+        con.commit()
+        return cur.lastrowid
+    finally:
+        con.close()
+
+
+def _bridge_row(db_path, row_id):
+    con = sqlite3.connect(db_path, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT status, result FROM bridge_action_queue"
+            " WHERE id = ?", (row_id,)).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        return None
+    return {"status": row[0], "result": row[1]}
+
+
 def tool_player_connect(args):
     host = args.get("host") or _env("NWN_DM_HOST")
     if not host:
@@ -587,10 +714,57 @@ def tool_player_connect(args):
                      "requested)")
     if st["phase"] != "in-world" and st["last_error"]:
         lines.append(f"Note: {st['last_error']}")
+    # Placement (PLAYER.md): with a world DB configured,
+    # make sure the module has a location record for this
+    # character - its entry restore is what carries a
+    # protocol seat's creature into an area. A seat with no
+    # record loads un-placed and stays that way.
+    CTX.player_world = None
+    charname = None
+    for c in st["characters"]:
+        if st["selected_character"] and c["resref"].lower() \
+                == st["selected_character"].lower():
+            charname = c["name"]
+            break
+    if charname:
+        try:
+            cfg = _player_world_config(args, account, charname)
+        except ToolError:
+            raise
+        except Exception as e:
+            cfg = None
+            lines.append(f"Placement: world config error ({e})")
+        if cfg is not None:
+            CTX.player_world = cfg
+            try:
+                loc = _world_location(cfg["db"], account,
+                                      charname)
+                if loc is None:
+                    _world_seed_location(cfg)
+                    lines.append(
+                        "Placement: no location record "
+                        "existed; seeded the module entry "
+                        f"point ({cfg['entry_x']}, "
+                        f"{cfg['entry_y']}) in "
+                        f"{cfg['entry_area']} - the module "
+                        "restore places the seat there on "
+                        "entry.")
+                else:
+                    lines.append(
+                        "Placement: location record "
+                        f"({loc['x']}, {loc['y']}) in "
+                        f"{loc['area_resref']} (saved "
+                        f"{loc['updated_at']}) - the module "
+                        "restore carries the seat there on "
+                        "entry.")
+            except sqlite3.Error as e:
+                lines.append(f"Placement: world DB read "
+                             f"failed ({e})")
     return _text("\n".join(lines))
 
 
 def tool_player_disconnect(args):
+    CTX.player_world = None
     if CTX.player.disconnect():
         return _text("Player session disconnected. The server "
                      "reaps the vanished session after ~75-95 s; "
@@ -643,13 +817,13 @@ def tool_player_say(args):
     return _text(
         "Player chat queued on the session (wire message 9/1, "
         "sent on the next hold-loop tick). Delivery status "
-        "(2026-12-03 spike tests): TALK sends from a protocol "
-        "seat are NOT delivered - at zero range to a listening "
-        "seat, nothing arrived and the server chat log shows "
-        "no talk line; the shout channel (player_shout) is "
-        "the working voice. Receiving works: player_chat "
-        "hears tells, shouts and party chat delivered to "
-        "this seat (PLAYER.md, Chat).")
+        "(2026-12-03 spike tests): talk dies pre-handler for "
+        "an UNPLACED seat, but a placed seat's talk is "
+        "delivered and logged by the server (CHAT [ch 1]) - "
+        "placement is the difference (PLAYER.md, Placement). "
+        "Receiving works: player_chat hears tells, shouts "
+        "and party chat delivered to this seat (PLAYER.md, "
+        "Chat).")
 
 
 def tool_player_shout(args):
@@ -708,8 +882,11 @@ def tool_player_perception(args):
         f"Own character: {own['name'] or '(unknown)'} "
         f"(resref {own['resref'] or '?'}, object "
         f"{own['object_id'] and hex(own['object_id']) or '?'}). "
-        "Own position is not streamed; it is read from "
-        "shout echoes (see heard_positions after a shout).")
+        "Own position is not streamed, and the shout "
+        "echo's tail is not a valid own-position witness "
+        "for a protocol seat (PLAYER.md, Placement); it "
+        "is read from the module location record when a "
+        "world DB is configured.")
     lines.append(f"Characters in-world "
                  f"({len(snap['characters'])}):")
     for e in snap["characters"]:
@@ -737,6 +914,73 @@ def tool_player_perception(args):
     return _text("\n".join(lines))
 
 
+def _player_move_bridge(cfg, x, y, z, timeout):
+    """Bridge-backed player_move: queue a `move` on the
+    module bridge for the seat's tagged creature and watch
+    the module's own location record for the result. The
+    record is written on the module's ~60 s heartbeat (and
+    on logout), so the watch runs longer than a wire move
+    and polls it. Returns the move_to result shape plus
+    the bridge queue id and final row state."""
+    import math
+
+    def pos():
+        loc = _world_location(cfg["db"], cfg["account"],
+                              cfg["charname"])
+        if loc is None:
+            return None
+        return (loc["x"], loc["y"], loc["z"]), loc
+
+    got = pos()
+    if got is None:
+        raise ToolError(
+            "no location record for this character - the "
+            "seat is not placed (reconnect so player_connect "
+            "can seed one, or check NWN_PLAYER_WORLD_DB)")
+    start, start_loc = got
+    row_id = _bridge_queue_move(cfg, start_loc["area_tag"],
+                                x, y, z)
+    dest = (float(x), float(y), float(z))
+    t0 = time.time()
+    samples = 0
+    last_pos = start
+    last_move_at = time.time()
+    outcome = None
+    bridge_state = None
+    while time.time() - t0 < timeout:
+        time.sleep(3.0)
+        bridge_state = _bridge_row(cfg["db"], row_id)
+        if bridge_state and bridge_state["status"] == "refused":
+            outcome = "refused"
+            break
+        got = pos()
+        if got is None:
+            continue
+        p, _loc = got
+        samples += 1
+        if math.dist(p[:2], last_pos[:2]) > 0.05:
+            last_pos = p
+            last_move_at = time.time()
+        if math.dist(p[:2], dest[:2]) <= 1.0:
+            outcome = "arrived"
+            break
+        if bridge_state and bridge_state["status"] == "done" \
+                and time.time() - last_move_at >= 65.0:
+            # The bridge action completed and a full save
+            # cycle passed with no movement: the walk was
+            # accepted and went nowhere (bad destination or
+            # an unplaced actor after all).
+            outcome = "stuck"
+            break
+    if outcome is None:
+        outcome = "timeout"
+    return {"outcome": outcome, "from": start,
+            "destination": dest, "end": last_pos,
+            "elapsed_s": round(time.time() - t0, 1),
+            "samples": samples, "bridge_row": row_id,
+            "bridge": bridge_state}
+
+
 def tool_player_move(args):
     try:
         x = float(args.get("x"))
@@ -745,6 +989,26 @@ def tool_player_move(args):
     except (TypeError, ValueError):
         raise ToolError("player_move needs numeric 'x' and "
                         "'y' (and optional 'z')")
+    cfg = CTX.player_world
+    if cfg is not None and cfg.get("bridge_tag"):
+        timeout = float(args.get("timeout") or 150.0)
+        try:
+            res = _player_move_bridge(cfg, x, y, z, timeout)
+        except sqlite3.Error as e:
+            raise ToolError(f"world DB error: {e}")
+        bridge = res.get("bridge") or {}
+        return _text(
+            f"Move outcome: {res['outcome']} "
+            f"(from {res['from']}, destination "
+            f"{res['destination']}, end {res['end']}, "
+            f"{res['elapsed_s']} s, {res['samples']} "
+            "position samples) via the module bridge "
+            f"(queue #{res['bridge_row']}, "
+            f"{bridge.get('status')}: "
+            f"{bridge.get('result')}). Movement runs "
+            "server-side: the wire WalkTo is accepted but "
+            "never answered for a protocol seat "
+            "(PLAYER.md, Movement).")
     timeout = float(args.get("timeout") or 30.0)
     try:
         res = CTX.player.move_to(x, y, z, timeout=timeout)
@@ -755,11 +1019,12 @@ def tool_player_move(args):
         f"(from {res['from']}, destination "
         f"{res['destination']}, end {res['end']}, "
         f"{res['elapsed_s']} s, {res['samples']} position "
-        "samples). Note the 2026-12-03 spike finding: a "
-        "direct-loaded creature stands un-placed at the "
-        "area origin and the server does not process its "
-        "input, so 'stuck' at the origin is the expected "
-        "result there today (PLAYER.md, Movement).")
+        "samples) via the wire WalkTo. Note the 2026-12-03 "
+        "spike finding: the walk verbs are accepted but "
+        "never answered for a protocol seat, placed or "
+        "not; configure NWN_PLAYER_WORLD_DB + "
+        "NWN_PLAYER_BRIDGE_TAG for bridge movement "
+        "(PLAYER.md, Movement).")
 
 
 def _party_object_id(args):
@@ -1063,7 +1328,19 @@ TOOLS = [
                        "character resref to enter with (default: "
                        "the first in the list). The session is "
                        "kept even if world entry is not reached; "
-                       "the reply reports the phase honestly.",
+                       "the reply reports the phase honestly. "
+                       "Placement: with 'world_db' (or "
+                       "NWN_PLAYER_WORLD_DB) naming the module "
+                       "world DB, the connect ensures the "
+                       "module has a location record for the "
+                       "character (seeding the module entry "
+                       "point - 'entry_area'/'entry_x'/'entry_y' "
+                       "- when none exists) so the module "
+                       "restore places the seat on entry; "
+                       "'bridge_tag' (or NWN_PLAYER_BRIDGE_TAG) "
+                       "names the Tag the seat's fixture .bic "
+                       "carries, enabling bridge movement in "
+                       "player_move.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1073,6 +1350,10 @@ TOOLS = [
                 "flood_file": _STR, "character": _STR,
                 "events_file": _STR, "seat_name": _STR,
                 "own_names": _STR, "mention_names": _STR,
+                "world_db": _STR, "bridge_tag": _STR,
+                "entry_area": _STR,
+                "entry_x": {"type": "number"},
+                "entry_y": {"type": "number"},
                 "in_world_timeout": {"type": "number"},
             },
         },
@@ -1101,12 +1382,13 @@ TOOLS = [
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
                        "to be in-world. Delivery status "
-                       "(2026-12-03): protocol-seat TALK sends "
-                       "are not delivered (zero-range test, no "
-                       "server chat-log line) - use "
-                       "player_shout, the verified channel. "
-                       "player_chat reads what this session "
-                       "has heard.",
+                       "(2026-12-03): talk dies pre-handler for "
+                       "an UNPLACED seat, but a placed seat's "
+                       "talk is delivered and logged by the "
+                       "server (CHAT [ch 1]) - placement is "
+                       "the difference (PLAYER.md, Placement "
+                       "+ Chat). player_chat reads what this "
+                       "session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
@@ -1198,18 +1480,22 @@ TOOLS = [
     {
         "name": "player_move",
         "description": "Move the player session's character "
-                       "to a destination (wire message 6/1, "
-                       "destinations not steering; the server "
-                       "pathfinds). Blocking-with-timeout: "
-                       "watches the seat's own position (shout "
-                       "echoes) and reports arrived / stuck / "
-                       "timeout / unverifiable. Spike finding "
-                       "2026-12-03: a direct-loaded creature "
-                       "stands un-placed at the area origin "
-                       "and its input is not processed, so "
-                       "expect 'stuck' there until entry "
-                       "placement exists (PLAYER.md, "
-                       "Movement).",
+                       "to a destination (destinations not "
+                       "steering; the server pathfinds). With "
+                       "a world DB + bridge tag configured "
+                       "(player_connect), the move runs "
+                       "through the module bridge and is "
+                       "verified against the module's own "
+                       "location record (arrived / refused / "
+                       "stuck / timeout over ~150 s - the "
+                       "record updates on the module's ~60 s "
+                       "save cadence). Without that "
+                       "configuration it sends the wire "
+                       "WalkTo (6/1) and watches shout echoes "
+                       "- but the walk verbs are accepted "
+                       "and never answered for a protocol "
+                       "seat, placed or not (PLAYER.md, "
+                       "Movement), so expect 'stuck' there.",
         "inputSchema": {
             "type": "object",
             "properties": {
