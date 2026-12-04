@@ -190,6 +190,55 @@ class Editor:
         self.gff = GFF(bytes(self.data))
         return removed_total
 
+    def empty_lists(self, list_label):
+        """Remove EVERY element of every list field named
+        list_label (file-wide, like prune_lists). The list
+        fields themselves stay, with zero elements; removed
+        element structs are left unreferenced in the Struct
+        Array, which the GFF spec does not prohibit (see
+        GFF_AUDIT.md on prune_lists). Returns the number of
+        elements removed. Raises KeyError if no list field
+        carries the label."""
+        g = self.gff
+        lists = self._all_list_fields()
+        kept = {}
+        removed_total = 0
+        for fi, label, doo, members in lists:
+            if label != list_label:
+                continue
+            kept[fi] = []
+            removed_total += len(members)
+            self.changes.append(("empty", "%s (field %d)"
+                                  % (list_label, fi),
+                                  len(members), 0))
+        if not kept:
+            raise KeyError("no list field named %r" % list_label)
+        # Rebuild the list-indices block exactly as
+        # prune_lists does: original offset order, block is
+        # the last section of the file.
+        lists.sort(key=lambda item: item[2])
+        block = bytearray()
+        new_off = {}
+        for fi, label, doo, members in lists:
+            new_off[fi] = len(block)
+            use = kept.get(fi, members)
+            block += struct.pack("<I", len(use))
+            for si in use:
+                block += struct.pack("<I", si)
+        base = g.list_indices_off
+        if base + g.list_indices_count != len(self.data):
+            raise ValueError("list-indices block is not the file "
+                             "tail; refusing to rebuild")
+        del self.data[base:]
+        self.data += block
+        for fi, label, doo, members in lists:
+            struct.pack_into("<I", self.data, self._rec_off(fi),
+                             new_off[fi])
+        # Header: list_indices_count is u32 #11 (byte 52).
+        struct.pack_into("<I", self.data, 52, len(block))
+        self.gff = GFF(bytes(self.data))
+        return removed_total
+
     # ---------------------------------------------------------- --tag
 
     def set_tag(self, value):

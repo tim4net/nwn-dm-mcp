@@ -33,13 +33,20 @@ character needs:
   --tag VALUE
       Set the root Tag (gff_edit's --tag mechanics).
 
-Experience is always reset to 0: a new character starts
-at level 1 with no banked XP (a played template
-otherwise carries its XP into the "new" character,
-which is both wrong and an ELC smell). Everything else
-- abilities, skill ranks, feats, inventory - is the
-template's, on the principle that the template is a
-legal level-1 build and minimal edits keep it one.
+Experience and Gold are always reset to 0 and the
+item lists (ItemList, Equip_ItemList) are emptied:
+a new character starts at level 1 with no banked XP,
+no imported wealth, and no gear (a played template
+otherwise carries all three into the "new"
+character). The server's new-character validation
+refuses each outright - CharacterFail StrRefs 9176
+"Server disallowed experience", 9175 "Server
+disallowed gold", and 9174 "Server disallowed an
+item", all hit live on the spike 2026-12-04 - so
+none of this is cosmetic. Everything else -
+abilities, skill ranks, feats - is the template's,
+on the principle that the template is a legal
+level-1 build and minimal edits keep it one.
 
 The template must be a single-class level-1 character
 (ClassList and LvlStatList with exactly one entry
@@ -159,8 +166,18 @@ def build_character(template, first_name, last_name="",
         ed.set_scalar("LvlStatList[0].LvlStatClass",
                       int(class_id))
     ed.set_scalar("Experience", 0)
+    ed.set_scalar("Gold", 0)
     if tag is not None:
         ed.set_tag(tag)
+    # A fresh upload must arrive itemless (StrRef 9174,
+    # see the docstring): empty the item lists last,
+    # after every append-style edit, so the list-indices
+    # rebuild is the final structural change.
+    present = {label for _fi, label, _doo, _m
+               in ed._all_list_fields()}
+    for label in ("ItemList", "Equip_ItemList"):
+        if label in present:
+            ed.empty_lists(label)
 
     # Verify against a fresh parse: names, XP, class and
     # the file's shape (struct/field/label counts move
@@ -181,6 +198,15 @@ def build_character(template, first_name, last_name="",
     fi, ftype, doo = f2["Experience"]
     if g2.scalar_value(ftype, doo) != 0:
         raise AssertionError("Experience was not zeroed")
+    fi, ftype, doo = f2["Gold"]
+    if g2.scalar_value(ftype, doo) != 0:
+        raise AssertionError("Gold was not zeroed")
+    for label in ("ItemList", "Equip_ItemList"):
+        if label in f2:
+            _fi, _ft, doo = f2[label]
+            if len(g2.list_struct_indices(doo)) != 0:
+                raise AssertionError("%s was not emptied"
+                                     % label)
     if class_id is not None:
         fi, ftype, doo = root2.resolve(
             parse_path("ClassList[0].Class"))

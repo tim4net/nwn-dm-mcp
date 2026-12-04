@@ -50,12 +50,13 @@ the server sends:
 A fresh account therefore has nothing to enter the world
 with by default: **a player bot needs a pre-made .bic in
 the server vault under its public-id directory** (the
-recipe in CDKEY.md). Creation over the wire exists —
-`player_create` uploads a finished `.bic` and the
-transport for it is proven (see "Character creation"
-below) — but an uploaded character must still pass the
-server's validation, so the vault recipe remains the
-known-good way to seat a new bot today.
+recipe in CDKEY.md). Creation over the wire also works
+end-to-end (see "Character creation" below): `player_create`
+uploads a finished `.bic`, and a `tools/bic_builder.py`
+build — XP 0, gold 0, itemless, per the server's
+new-character validation — was accepted and saved to the
+vault on 2026-12-04. The vault recipe remains the simpler
+way to seat a bot with a specific played build.
 
 Small status messages (3, 3) and (10, 3) also appear in this
 phase; (10, 3) answers a character-select message with a
@@ -646,7 +647,7 @@ level-up bookkeeping vetoing silently. Details and
 evidence: CHARGEN_RESEARCH.md §3 (the "still open"
 note) and §5 L2.
 
-## Character creation (upload model; transport solved 2026-12-04)
+## Character creation (upload model; solved end-to-end 2026-12-04)
 
 `player_create` uploads a finished `.bic` with
 `(02, 0x13)` — there is no chargen protocol; the client
@@ -682,16 +683,37 @@ taptest3 uploaded its own 29,255-byte `legalplayer3.bic`
 character-list message as in every failed run — timing
 exonerated, and size was never the operative rule). The
 tap recorded the full triple: dispatch, login handler
-(minor 0x13), `LoadCharacterStart`. **What remains:**
-the server answered `(02, 12)` CharacterFail (reason
-DWORD 0x23d8) and no vault file was written — the
-uploaded character was refused at validation, after
-delivery. The payload was a re-upload of an existing
-server-vault character with saved module state, where
-Glimmer's passing upload was a fresh chargen `.bic`;
-the follow-up is a fresh-resref build via
-`tools/bic_builder.py`. CHARGEN_RESEARCH.md §5 L3 has
-the full run record.
+(minor 0x13), `LoadCharacterStart`; the server then
+answered `(02, 12)` CharacterFail (reason DWORD
+0x23d8 = StrRef 9176, "Server disallowed experience")
+and no vault file was written — refused at validation,
+after delivery, because the re-uploaded character
+carried its played XP.
+
+**Validation layer solved (2026-12-04; §5 L3 has the
+full run record):** a fresh upload must arrive as a
+bare level-1 character — **XP 0, gold 0, and no
+items** — or `ValidateCharacter` refuses it
+(CharacterFail StrRefs 9176 experience / 9175 gold /
+9174 item, each hit live on the spike). The module
+grants starting XP, gold, and gear on entry, so any
+played file carries all three. `tools/bic_builder.py`
+enforces the three rules (it zeroes XP and gold and
+empties ItemList / Equip_ItemList). **End-to-end
+proof (2026-12-04 16:59:48Z):** a builder build from
+a genuine GUI chargen template (fresh resref
+"tediagine") uploaded on taptest3 — dispatch, login
+handler, `LoadCharacterStart`, no CharacterFail — and
+the server wrote `tediagine.bic` into the account
+vault; the saved file carries module entry state
+(granted starting gear, module SQLite block), so the
+character was accepted, entered, and saved.
+Character creation over the wire works. Still owed:
+a `(02, 0x11)` direct-load re-entry of a created
+character — attempts in the hour after creation were
+refused at BNCS by the upload session's unreaped
+ghost login (the spike's known lingering-session
+behavior), so re-entry is unverified, not failed.
 
 ## GUI client seat (verified 2026-12-02)
 

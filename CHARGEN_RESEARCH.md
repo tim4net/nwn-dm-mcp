@@ -279,6 +279,12 @@ neither of them a protocol state machine:
    operative rule. What remains open is the validation layer: the
    confirmation run's payload (a re-uploaded existing vault
    character) drew `(02, 12)` CharacterFail after delivery.
+   **Validation layer solved the same day** (§5 L3 close-out): a
+   fresh upload must arrive with XP 0, gold 0, and no items
+   (CharacterFail StrRefs 9176 / 9175 / 9174 respectively);
+   `tools/bic_builder.py` enforces all three, and a builder-made
+   character was accepted, entered, and saved to the server vault
+   (tediagine, 2026-12-04 16:59Z). Creation is closed end-to-end.
 
 ## 5. Next live experiments (not run here)
 
@@ -391,6 +397,48 @@ neither of them a protocol state machine:
   verdict — that separates "existing-character re-upload is
   refused" from "saved-state `.bic` fails ValidateCharacter",
   and is the last step to end-to-end creation.
+  **Fresh-resref close-out — RAN 2026-12-04 16:50–16:59Z;
+  creation CLOSED.** Tap-witnessed uploads on taptest3 map
+  the validation ladder one step at a time (StrRef texts
+  read from the game's own `dialog.tlk`):
+  (1) 16:50:29Z — a builder build from the played
+  legalplayer1 template (XP zeroed by the builder; gold
+  1190 and the full inventory still aboard): dispatch
+  (len=43097) + login handler + `LoadCharacterStart`,
+  then refused at validation — no vault file, no entry,
+  no location row. The run's client-side reply was lost
+  with the interrupted session that ran it; the builder
+  docstring and test changes written during that run
+  attribute the refusal to StrRef 9175 ("Server
+  disallowed gold").
+  (2) 16:57:27Z — a builder build from the tediagine
+  template (a genuine GUI chargen file — the live DM
+  vault's Tedia Gine — under a resref fresh to the
+  spike; XP and gold zeroed, items still aboard):
+  dispatch (len=51088) + handler + `LoadCharacterStart`,
+  then `(02, 12)` CharacterFail, reason DWORD 0x23d6 =
+  StrRef 9174, "Server disallowed an item." No vault
+  file.
+  (3) 16:59:48Z — the same build with ItemList /
+  Equip_ItemList emptied (`Editor.empty_lists`, added
+  to `gff_edit.py`; the builder now empties both lists
+  on every build): dispatch (len=51020) + handler +
+  `LoadCharacterStart`, **no CharacterFail**, and the
+  server wrote `tediagine.bic` into the taptest3
+  vault. The saved file carries module entry state —
+  server-granted starting gear (2 equipped + 2
+  inventory), healed HP, a module SQLite block — so
+  the character was accepted, entered, and saved.
+  **The fresh-upload rules are exactly: XP 0, gold 0,
+  itemless** — the module grants all three on entry,
+  which is why every played file violates all three.
+  `bic_builder` enforces them and its test asserts
+  them. One witness still owed: a `(02, 0x11)` direct
+  load of the created character — two attempts in the
+  hour after creation were refused at BNCS (the upload
+  session's ghost login had not reaped; the spike's
+  known lingering-session behavior), so re-entry is
+  unverified, not failed.
 - **L4 — skills past row 32.** Level a build that raises a skill at
   skills.2da row ≥ 32 and observe whether the DWORD mask scheme loses it,
   and what the real client sends in that case (pairs with L1).

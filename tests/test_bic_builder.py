@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """bic_builder test: a fresh level-1 character built
 from the legalplayer1 fixture - any-length first/last
-names, class kept and class changed, XP zeroed, and the
-file's structure (struct/field/label counts) unchanged,
-all read back through the repo's unmodified GFF parser.
+names, class kept and class changed, XP and Gold
+zeroed, item lists emptied, and the file's structure
+(struct/field/label counts) unchanged, all read back
+through the repo's unmodified GFF parser.
 
 Run: python3 tests/test_bic_builder.py
 """
@@ -37,6 +38,11 @@ def scalar_of(g, label):
     return g.scalar_value(ftype, doo)
 
 
+def list_len_of(g, label):
+    ftype, doo = root_fields(g)[label]
+    return len(g.list_struct_indices(doo))
+
+
 def class_of(g):
     ftype, doo = root_fields(g)["ClassList"]
     first = g.list_struct_indices(doo)[0]
@@ -54,7 +60,12 @@ def main():
     g0 = GFF(template)
     assert name_of(g0, "FirstName") == "Legal1"
     assert scalar_of(g0, "Experience") == 3026
+    assert scalar_of(g0, "Gold") == 1190
     assert class_of(g0) == 3
+    # The played template carries gear: 15 inventory
+    # items, 3 equipped.
+    assert list_len_of(g0, "ItemList") == 15
+    assert list_len_of(g0, "Equip_ItemList") == 3
 
     # Any-length names (shorter AND longer than the
     # template's), class kept, XP zeroed.
@@ -64,6 +75,14 @@ def main():
         g, "FirstName")
     assert name_of(g, "LastName") == "Builder"
     assert scalar_of(g, "Experience") == 0
+    # Played wealth must not carry into a fresh build:
+    # the server refuses it (CharacterFail StrRef 9175).
+    assert scalar_of(g, "Gold") == 0
+    # Neither may played gear: the server refuses an
+    # uploaded item (CharacterFail StrRef 9174), so a
+    # fresh build's item lists are empty.
+    assert list_len_of(g, "ItemList") == 0
+    assert list_len_of(g, "Equip_ItemList") == 0
     assert class_of(g) == 3
     assert (g.struct_count, g.field_count, g.label_count) \
         == (g0.struct_count, g0.field_count, g0.label_count)
@@ -86,6 +105,9 @@ def main():
             vals[g.labels[li]] = g.scalar_value(ft, d)
     assert vals["LvlStatClass"] == 4, vals
     assert scalar_of(g, "Experience") == 0
+    assert scalar_of(g, "Gold") == 0
+    assert list_len_of(g, "ItemList") == 0
+    assert list_len_of(g, "Equip_ItemList") == 0
     Dumper(g).dump()
 
     print("test_bic_builder: PASS")
