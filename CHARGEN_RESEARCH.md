@@ -269,15 +269,16 @@ neither of them a protocol state machine:
    fields, or generate the GFF from scratch. This is where the real work
    and the real risk (ELC legality) live.
 2. A `player_create` send: `(02, 0x13)` with the DWORD-prefixed `.bic`,
-   then handle Confirm/Deny/CharacterFail. Size discipline applies:
-   measured 2026-12-04 — an 8,987-byte message dispatches (real client),
-   14,425-byte and 43,043-byte messages from this client are dropped
-   pre-dispatch (§5 L3); whether the operative rule is the size itself
-   or upload timing within the login phase is not yet discriminated.
-   A compact `.bic` (strip defaulted fields — OpenWinter's `Compact()`
-   list is a proven starting set) is the practical direction either
-   way. OpenWinter's 4075/4076-byte boundary was measured on the WS
-   transport and does not transfer.
+   then handle Confirm/Deny/CharacterFail. **Transport solved
+   2026-12-04** (§5 L3): the pre-dispatch drop was two stacked defects
+   in this client — a 0x00 bit-region byte where the native form is
+   0x60, and no net-layer fragmentation (any message over the
+   960-byte frame cap went out as one oversized frame). With both
+   fixed, a 29,267-byte upload message dispatches and reaches
+   `LoadCharacterStart`; neither size nor login-phase timing was the
+   operative rule. What remains open is the validation layer: the
+   confirmation run's payload (a re-uploaded existing vault
+   character) drew `(02, 12)` CharacterFail after delivery.
 
 ## 5. Next live experiments (not run here)
 
@@ -339,6 +340,57 @@ neither of them a protocol state machine:
   genuinely compact (≤ ~9 KB) `.bic` — needs a from-scratch minimal
   GFF build or a compaction pass, since every fixture on hand is
   ≥ 14 KB; (2) the same upload delayed until the entry push drains.
+  **SUPERSEDED 2026-12-04 ~16:45Z — both candidates exonerated, the
+  real defects found (Glimmer's research report, #bot-talk
+  2026-12-04 04:28Z, pointed past reassembly at the message and
+  frame layers; the discriminators below are hers):**
+  (1) *Offline byte diff* — dripbilliam/NWNClientRewrite's
+  `characterBlobRequest` output for the same `.bic` vs
+  `build_login_new_character`: identical envelope, identical
+  boundary DWORD (= total − 1), identical DWORD `.bic` length —
+  differing in **exactly one byte**, the trailing bit-region byte:
+  reference 0x60, ours 0x00. The native writer seeds every message
+  with a 3-bit write (`NativeMessageWriter.create` →
+  `writeUnsigned(0, 3)`), so the first fragments byte carries the
+  valid-bit count 3 in its top three bits; 0x00 declares zero
+  valid bits. (2) *Transport inspection* — `_send_data` emitted
+  ANY payload as a single frame (`build_frame` hardcodes
+  [8:10] = count 1 and caps the [11] length byte at 255): every
+  upload — the only message this client sends over the 960-byte
+  frame cap — went out as one oversized frame and died in the
+  net layer before `HandlePlayerToServerMessage` (the tap's
+  DispatchBP sits at that function's entry and never fired,
+  while small single-frame messages from the same client
+  dispatch routinely). This also retro-explains the "size"
+  pattern: her 8,987-byte message arrived as ~10 legal frames;
+  ours at ANY size over the cap (1,012 / 14,425 / 43,043 bytes)
+  was one illegal frame. Fixes (commit d4a82e1):
+  `build_login_new_character` appends 0x60; `_send_data`
+  fragments payloads over 948 bytes into the traced multi-frame
+  form (`build_frame_multi`, INWORLD.md Door 1: [8:10] BE total
+  count, [10:12] BE per-frame length), paced in batches of 12
+  against the 16-frame receive window (NWNX:EE PR #1875's UFM
+  hotfix source, via Glimmer's report). **Confirmation run
+  2026-12-04 16:45:25Z (the one run authorized):** taptest3
+  uploaded its own 29,255-byte `legalplayer3.bic` — message
+  29,267 bytes, 31 frames, fired on the character-list message
+  at the same early timing as every failed run. The tap
+  recorded the full triple: dispatch (len=29267, boundary
+  0x7252), login handler (minor 0x13, buflen=29263),
+  `LoadCharacterStart` ×2. **The pre-dispatch drop is dead.**
+  The server then answered `(02, 12)` CharacterFail (reason
+  DWORD 0x23d8) and wrote no vault file: the character was
+  refused at validation, after delivery — a different layer.
+  The payload was a re-upload of an existing server-vault
+  character carrying saved module state, where Glimmer's
+  passing upload was a fresh chargen `.bic` under a new
+  resref. (The session's in-world flip during the run was
+  the known false witness of INWORLD.md: a (31, 03) push for
+  another seat; no entry occurred.) **Remaining:** upload a
+  fresh-resref build (`tools/bic_builder.py`) and read the
+  verdict — that separates "existing-character re-upload is
+  refused" from "saved-state `.bic` fails ValidateCharacter",
+  and is the last step to end-to-end creation.
 - **L4 — skills past row 32.** Level a build that raises a skill at
   skills.2da row ≥ 32 and observe whether the DWORD mask scheme loses it,
   and what the real client sends in that case (pairs with L1).

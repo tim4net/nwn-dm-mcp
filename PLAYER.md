@@ -48,10 +48,14 @@ the server sends:
   with no vault character gets a 10-byte empty list.
 
 A fresh account therefore has nothing to enter the world
-with: **a player bot needs a pre-made .bic in the server
-vault under its public-id directory** (the recipe in
-CDKEY.md). Character creation over the wire is not
-implemented.
+with by default: **a player bot needs a pre-made .bic in
+the server vault under its public-id directory** (the
+recipe in CDKEY.md). Creation over the wire exists —
+`player_create` uploads a finished `.bic` and the
+transport for it is proven (see "Character creation"
+below) — but an uploaded character must still pass the
+server's validation, so the vault recipe remains the
+known-good way to seat a new bot today.
 
 Small status messages (3, 3) and (10, 3) also appear in this
 phase; (10, 3) answers a character-select message with a
@@ -642,25 +646,52 @@ level-up bookkeeping vetoing silently. Details and
 evidence: CHARGEN_RESEARCH.md §3 (the "still open"
 note) and §5 L2.
 
-## Character creation (upload model; size/timing rule still open)
+## Character creation (upload model; transport solved 2026-12-04)
 
 `player_create` uploads a finished `.bic` with
 `(02, 0x13)` — there is no chargen protocol; the client
 builds the character locally (here: `tools/bic_builder.py`
 over a legal template) and the server validates it
 (`LoadCharacterStart` → `ValidateCharacter`, ELC on).
-The message **form** matches the real client's exactly
-(proven by Glimmer's creation capture: 8,975-byte `.bic`,
-one dispatch, handler, `LoadCharacterStart`, character
-in-world). What does not yet work from this client:
-uploads of 14,413-byte and 43,031-byte `.bic` files are
-dropped **before dispatch** (no tap line at all), so
-either a size cap between ~9 KB and ~14.4 KB of message,
-or an upload-timing rule in the login phase (the real
-client uploads ~a minute after connecting; ours fires
-seconds after the character list), is still to be
-pinned. CHARGEN_RESEARCH.md §5 L3 has the runs and the
-next discriminators.
+
+Two stacked defects kept this client's uploads from
+ever reaching the login handler, both fixed 2026-12-04
+(commit d4a82e1; research credit: Glimmer's published-
+sources report, #bot-talk 2026-12-04 04:28Z):
+
+1. **The bit-region byte.** `build_login_new_character`
+   appended 0x00; the native writer seeds every message
+   with a 3-bit write, so the byte is 0x60 (valid-bit
+   count 3 in the top bits). Byte-verified against
+   dripbilliam/NWNClientRewrite's `characterBlobRequest`:
+   for the same `.bic`, the buffers differed in exactly
+   this byte.
+2. **No net-layer fragmentation.** `_send_data` emitted
+   any payload as a single frame, so a message over the
+   960-byte frame cap went out as one oversized frame
+   and died in the server's net layer before dispatch.
+   Payloads over 948 bytes now ride the traced
+   multi-frame form (`build_frame_multi`: [8:10] BE
+   total frame count, [10:12] BE per-frame length),
+   paced in batches of 12 against the 16-frame receive
+   window.
+
+**Confirmation run (2026-12-04 16:45:25Z, tap-witnessed):**
+taptest3 uploaded its own 29,255-byte `legalplayer3.bic`
+(message 29,267 bytes, 31 frames, fired on the
+character-list message as in every failed run — timing
+exonerated, and size was never the operative rule). The
+tap recorded the full triple: dispatch, login handler
+(minor 0x13), `LoadCharacterStart`. **What remains:**
+the server answered `(02, 12)` CharacterFail (reason
+DWORD 0x23d8) and no vault file was written — the
+uploaded character was refused at validation, after
+delivery. The payload was a re-upload of an existing
+server-vault character with saved module state, where
+Glimmer's passing upload was a fresh chargen `.bic`;
+the follow-up is a fresh-resref build via
+`tools/bic_builder.py`. CHARGEN_RESEARCH.md §5 L3 has
+the full run record.
 
 ## GUI client seat (verified 2026-12-02)
 
