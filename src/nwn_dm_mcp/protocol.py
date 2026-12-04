@@ -1082,55 +1082,102 @@ def build_levelup_submission(class_id, hit_die,
                              companion_type=0,
                              companion_name="",
                              domains=None, school=None) -> bytes:
-    """Level-up submission (1D, 00). Body fields in the
-    order the real client sends them - proven by the
-    tap capture of Glimmer's Lueur Wizard 1->2 level-up
-    (2026-12-04T13:09:19Z), parsed field-by-field
-    against her ground-truth sheet (CHARGEN_RESEARCH.md
-    SS3): the capture overturns the order this builder
-    was first written with (skill points before feats,
-    school last), which came from the handler's static
-    read sequence and misaligns the server's parse:
+    """Level-up submission (1D, 00). Body fields in
+    the order the SERVER handler reads them -
+    CNWSMessage::HandlePlayerToServerLevelUpMessage,
+    read instruction-by-instruction from the binary
+    (2026-12-04) and proven live the same day (below).
+    This order overturns the layout this builder was
+    first written with, which had been reverse-derived
+    from a GUI capture whose zero-valued fields hid
+    the transpositions:
 
-      BYTE class taken;
+      BYTE class taken (ReadBYTE @0x668379);
       BYTE ability gain - ONLY when `ability_gain` is
-        not None: the handler reads this byte only when
-        an ability increase is due (it derives that from
-        the class level right after the class byte), so
-        passing None omits the byte entirely;
-      BYTE hit die rolled;
-      DWORD skill bitmask (bit i = skill 2DA row i
-        changed) + one CHAR (signed) rank change per set
-        bit, ascending - rows >= 32 cannot be signalled
-        through the DWORD and raise ValueError;
-      BYTE feat count + WORD feat ids;
-      WORD skill points remaining;
-      BYTE spell school - only when `school` is given
-        (classes that pick a school; in the capture the
-        Wizard's school byte - 0, Generalist - sits
-        here, between the points word and the spells);
-      spell changes for spell levels 0..9, each: BYTE
-        added count + DWORD ids, BYTE removed count +
-        DWORD ids (`spells_added` / `spells_removed` are
-        {level: [ids]});
-      INT familiar type + CExoString familiar name;
-      INT animal-companion type + CExoString name;
-      BYTE domain x2 - only when `domains` is given
-        (classes that pick domains; placed here, after
-        the companion, per the first derivation - no
-        capture attributes the domain bytes yet);
-      one final choice byte (0 in the capture): the
-        handler reads one byte after the companion on
-        the common path to its overflow/underflow checks
-        (ReadBYTE @0x6686a4), and the real client's
-        submission carries it - omitting it leaves the
-        handler one byte short;
-      one trailing zero byte (the message's bit region,
-        as in the chat builders).
+        not None: the handler reads this byte only
+        when its GetLevel gate fires (@0x66839d,
+        ReadBYTE @0x6683ae), i.e. when the level being
+        gained carries an ability increase (a multiple
+        of 4); passing None omits the byte entirely;
+      BYTE hit die rolled (ReadBYTE @0x6683c7);
+      DWORD skill bitmask (ReadDWORD @0x6683e1; bit i
+        = skill 2DA row i changed) + one CHAR (signed)
+        rank change per set bit, ascending
+        (ReadCHAR @0x66843a) - rows >= 32 cannot be
+        signalled through the DWORD and raise
+        ValueError;
+      WORD skill points remaining (ReadWORD @0x668478,
+        stored at CNWLevelStats+0x158) - BEFORE the
+        feat count; the old builder had these two
+        swapped, which misaligned every field after
+        them whenever the feat count was nonzero and
+        left the handler one byte short otherwise;
+      BYTE feat count (ReadBYTE @0x668498) + WORD
+        feat ids (ReadWORD @0x6684b0);
+      spell changes for spell levels 0..9 (@0x6684e8),
+        each: BYTE added count + DWORD ids, BYTE
+        removed count + DWORD ids (`spells_added` /
+        `spells_removed` are {level: [ids]});
+      INT familiar type (ReadINT @0x668594) +
+        CExoString familiar name (@0x6685b7);
+      INT animal-companion type (ReadINT @0x668602) +
+        CExoString name (@0x668621);
+      BYTE domain x2 - only when `domains` is given:
+        read at the TAIL (@0x668848/@0x66885d), gated
+        on the class-rules flag at +0x4f4 (Cleric);
+      BYTE spell school - only when `school` is
+        given: read last (@0x6686a4), gated on the
+        class-rules flag at +0x4f8 (Wizard). The old
+        builder emitted this byte before the spells
+        and added a phantom post-companion "choice
+        byte"; @0x6686a4 IS the school read - there is
+        no choice byte. After these reads the handler
+        runs its MessageReadOverflow/Underflow checks
+        (@0x6686b2/@0x6686c2) and ValidateLevelUp.
+      one trailing zero byte (the message's bit
+        region, appended by the return below): NOT
+        optional framing - CNWMessage::SetReadMessage
+        rejects a message whose boundary DWORD equals
+        its total length, and the dispatcher then drops
+        it without ever calling the handler (proven
+        live 2026-12-04T22:16-22:47Z: three submissions
+        built without the trailing byte were dispatched
+        and silently dropped; the same content with it
+        reached the handler).
+
+    Live proof (spike, 2026-12-04T22:53:15Z and
+    22:53:25Z): legalplayer3 (Druid, XP 3026) leveled
+    1->2 and 2->3 with submissions in exactly this
+    layout (points 8, feats [], companion 6
+    "Limarik"); the server applied both (the saved
+    .bic went from one LvlStatList entry to three,
+    SkillPoints 8) and did not crash, because the
+    seat was ARMED: it had sent (3, 2) ModuleLoaded
+    at entry, so the update cycle had created the
+    CNWSPlayerLastUpdateObject at player+0xa8 that
+    the handler's post-validation code dereferences
+    (@0x668815). The identical content from an
+    unarmed seat crashed nwserver twice
+    (2026-12-04T05:57:39Z, 21:52:01Z) - never submit
+    except through PlayerSession.level_up(), whose
+    session always sends (3, 2) at entry.
+
+    Glimmer's GUI capture (Wizard 1->2, tap
+    2026-12-04T13:09:19Z) is this same layout with
+    ONE extra 0x00 inserted at body offset 9, between
+    the skill CHARs and the points WORD: with that
+    byte removed, this builder reproduces her
+    submission byte-exact (regression test). Why the
+    GUI's writer emits the extra byte is not pinned
+    (a rules-driven extra CHAR read for her skill
+    set is the leading candidate); the handler
+    consumed her submission and applied her choices
+    exactly (points 3, spells added [66, 417] at
+    level 1, familiar 6 "Mouche", school 0).
 
     The server validates the whole submission
-    (ValidateLevelUp + ELC): an illegal combination is
-    denied, not corrected."""
+    (ValidateLevelUp + ELC): an illegal combination
+    is denied, not corrected."""
     changes = {int(k): int(v)
                for k, v in (skill_changes or {}).items()}
     feats = feats or []
@@ -1163,12 +1210,10 @@ def build_levelup_submission(class_id, hit_die,
     body += struct.pack("<I", mask)
     for row in sorted(changes):
         body += struct.pack("<b", changes[row])
+    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
     body += struct.pack("<B", len(feats))
     for feat in feats:
         body += struct.pack("<H", int(feat) & 0xFFFF)
-    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
-    if school is not None:
-        body += struct.pack("<B", int(school) & 0xFF)
     for level in range(10):
         added = [int(s) for s in spells_added.get(level, [])]
         removed = [int(s) for s in spells_removed.get(level, [])]
@@ -1191,7 +1236,8 @@ def build_levelup_submission(class_id, hit_die,
         if len(d) != 2:
             raise ValueError("domains must be a pair")
         body += struct.pack("<BB", d[0] & 0xFF, d[1] & 0xFF)
-    body += b"\x00"   # the post-companion choice byte
+    if school is not None:
+        body += struct.pack("<B", int(school) & 0xFF)
     return build_message(0x1D, 0x00, body + b"\x00")
 
 

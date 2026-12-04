@@ -1526,26 +1526,46 @@ class PlayerSession(DMSession):
         Begin reply (the valid-class list), and - ONLY if
         that reply arrived - sends the submission (1D, 00)
         built by protocol.build_levelup_submission, then
-        waits for the verdict: (1D, 01) Confirmation or
-        (1D, 02) Deny. Returns a dict: outcome
-        ("confirmed" / "denied" / "no-verdict" /
-        "no-begin-reply"), the Begin reply body (bytes, or
-        None), and the level-up events recorded during the
+        waits for the verdict. The verdict IS the
+        Confirmation: SendServerToPlayerLevelUp_
+        Confirmation(player, flag) sends minor 0x01 for
+        success and minor 0x02 for failure, both with an
+        EMPTY body (disasm @0x5bdb50) - the minor is the
+        flag, there is no body byte to read. Returns a
+        dict: outcome ("confirmed" / "denied" /
+        "no-verdict" / "no-begin-reply"), confirmation
+        ("success" / "failure" / None, from the verdict
+        minor), the Begin reply body (bytes, or None),
+        and the level-up events recorded during the
         call.
 
+        Caveat, live-proven 2026-12-04T22:53Z: in the
+        proof runs (legalplayer3, Druid 1->2 and 2->3,
+        both applied - the saved .bic gained both
+        LvlStatList entries) NO Confirmation arrived on
+        the protocol seat's wire inside the wait, so a
+        "no-verdict" outcome does NOT mean the level-up
+        failed; it means the wire gave no verdict. The
+        applied level in the character's persisted
+        state is the ground truth.
+
         The Begin-reply gate is a crash guard, not a
-        courtesy. A submission that reaches the handler
-        while its level-up state was never armed
-        segfaults the server in the handler's
-        CanLevelUp()-false branch - proven by the L2 run
-        (2026-12-04T05:57Z), where the old length-fielded
-        Begin died in the handler's read-underflow check
-        (tap: buflen=3, cursor=4) and the submission six
-        seconds later killed the spike. The Begin reply is
-        the only wire witness that the state is armed, so
-        no reply means no submission, ever. The verdict
-        wait is strict: no verdict inside `timeout`
-        seconds is reported, never guessed."""
+        courtesy. The handler validates an order-correct
+        submission and then dereferences the player's
+        LastUpdateObject (player+0xa8), which exists
+        only because this session sent (3, 2)
+        ModuleLoaded at entry and the update cycle ran
+        (see build_levelup_submission's docstring). A
+        submission that reaches the handler from a seat
+        whose state was never armed segfaults the
+        server - proven twice (2026-12-04T05:57Z,
+        21:52:01Z). The Begin reply is the wire witness
+        that the server considers the character
+        level-up-able (a CanLevelUp()-false Begin is
+        answered with a failure Confirmation instead),
+        so no reply means no submission, ever. The
+        verdict wait is strict: no verdict inside
+        `timeout` seconds is reported, never guessed."""
         self._check_in_world("level up")
         t0 = time.time()
         mark = len(self.levelup_events)
@@ -1563,6 +1583,7 @@ class PlayerSession(DMSession):
             time.sleep(0.1)
         if begin_body is None:
             return {"outcome": "no-begin-reply",
+                    "confirmation": None,
                     "begin_reply": None,
                     "events": self.levelup_events[mark:],
                     "elapsed_s": round(time.time() - t0, 1)}
@@ -1578,16 +1599,20 @@ class PlayerSession(DMSession):
             companion_name=companion_name,
             domains=domains, school=school))
         outcome = "no-verdict"
+        confirmation = None
         while time.time() - t0 < timeout:
             for ev in self.levelup_events[mark:]:
                 if ev["minor"] == 0x01:
                     outcome = "confirmed"
+                    confirmation = "success"
                 elif ev["minor"] == 0x02:
                     outcome = "denied"
+                    confirmation = "failure"
             if outcome != "no-verdict":
                 break
             time.sleep(0.1)
         return {"outcome": outcome,
+                "confirmation": confirmation,
                 "begin_reply": begin_body,
                 "events": self.levelup_events[mark:],
                 "elapsed_s": round(time.time() - t0, 1)}

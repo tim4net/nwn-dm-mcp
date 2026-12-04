@@ -9,16 +9,21 @@ The Begin message is the BARE form ('p', major, minor -
 no length field): the real client's Begin is 3 bytes on
 the tap (Glimmer's Lueur capture, 2026-12-04), and the
 length-fielded form dies in the handler's underflow
-check. The submission field order is the capture's:
-class, [ability gain], hit die, skill mask + per-bit
-CHAR changes, feat count + WORD ids, skill points left,
-[school], spell adds/removes x10 levels, familiar INT +
+check. The submission field order is the HANDLER's
+read order, read instruction-by-instruction from the
+binary and proven live 2026-12-04 (legalplayer3,
+Druid 1->2->3 applied): class, [ability gain], hit
+die, skill mask + per-bit CHAR changes, skill points
+left (WORD, BEFORE the feats), feat count + WORD ids,
+spell adds/removes x10 levels, familiar INT +
 CExoString, companion INT + CExoString, [domains],
-trailing bit-region byte - parsed back below
-independently of the builder, so a field-order slip
-fails byte-for-byte. (This order overturns the one
-first derived from the handler's static read sequence;
-CHARGEN_RESEARCH.md SS3 has the evidence.)
+[school], trailing bit-region byte - parsed back
+below independently of the builder, so a field-order
+slip fails byte-for-byte. (An earlier version of
+this test pinned the order to Glimmer's GUI capture;
+her capture differs from the handler order by one
+extra 0x00 at body offset 9 - the capture case below
+pins that relationship exactly instead.)
 
 The session gate is pinned too: level_up must NOT send
 a submission when no Begin reply arrives (the L2 crash
@@ -67,33 +72,43 @@ def main():
         b"\x0a"                    # class 10
         b"\x04"                    # hit die 4 (no ability byte)
         + struct.pack("<I", 0)     # skill mask: none
+        + struct.pack("<H", 0)     # skill points left (BEFORE feats)
         + b"\x00"                  # feat count 0
-        + struct.pack("<H", 0)     # skill points left
         + b"\x00\x00" * 10         # spell adds/removes, 10 lvls
         + struct.pack("<i", 0) + struct.pack("<I", 0)  # familiar
         + struct.pack("<i", 0) + struct.pack("<I", 0)  # companion
-        + b"\x00"                  # post-companion choice byte
         + b"\x00"                  # trailing bit-region byte
     )
     assert body == expect, (body.hex(), expect.hex())
 
-    # ---- Submission, byte-exact against the real
-    # client's captured submission (Glimmer's Lueur,
-    # Wizard 1->2, tap 2026-12-04T13:09:19Z; the handler
-    # buffer below is the tap dump, and the wire form is
-    # 'p' + header + buffer + the stripped trailing byte)
+    # ---- Submission against the real client's captured
+    # submission (Glimmer's Lueur, Wizard 1->2, tap
+    # 2026-12-04T13:09:19Z; the handler buffer below is
+    # the tap dump). Her capture is the builder's layout
+    # with ONE extra 0x00 inserted at body offset 9,
+    # between the skill CHARs and the points WORD - a
+    # byte the handler's read sequence does not account
+    # for (see build_levelup_submission's docstring).
+    # With that byte removed, the fixed builder
+    # reproduces her submission byte-exact: points 3,
+    # feats [], spells added [66, 417] at level 1,
+    # familiar 6 "Mouche", companion 0 "", school 0.
     buf = bytes.fromhex(
         "470000000a04820001000101010003000000000242000000"
         "a10100000000000000000000000000000000000000060000"
         "00060000004d6f75636865000000000000000000")
-    wire = b"p\x1d\x00" + buf[:4] + buf[4:] + b"\x00"
+    cap_body = buf[4:]
+    assert cap_body[9] == 0, cap_body.hex()
     ours = build_levelup_submission(
         10, 4, skill_changes={1: 1, 7: 1, 16: 1},
         skill_points_remaining=3, feats=[],
         spells_added={1: [66, 417]}, school=0,
         familiar_type=6, familiar_name="Mouche",
         companion_type=0, companion_name="")
-    assert ours == wire, (ours.hex(), wire.hex())
+    ours_body = check_message(ours, 0x1D, 0x00)
+    assert ours_body[-1] == 0     # trailing bit-region byte
+    assert ours_body[:-1] == cap_body[:9] + cap_body[10:], \
+        (ours_body.hex(), cap_body.hex())
 
     # ---- Submission, full (Cleric, ability due, skills,
     # feats, spells, familiar, domains; no school)
@@ -114,13 +129,13 @@ def main():
                for i in range(3)]
     assert changes == [4, 2, -1], changes       # ascending rows
     pos += 3
+    (sp,) = struct.unpack_from("<H", body, pos); pos += 2
+    assert sp == 7, sp                          # points BEFORE feats
     assert body[pos] == 2; pos += 1            # feat count
     feats = [struct.unpack_from("<H", body, pos + 2 * i)[0]
              for i in range(2)]
     assert feats == [55, 300], feats
     pos += 4
-    (sp,) = struct.unpack_from("<H", body, pos); pos += 2
-    assert sp == 7, sp
     for lvl in range(10):                      # spell changes
         na = body[pos]; pos += 1
         adds = [struct.unpack_from("<I", body, pos + 4 * i)[0]
@@ -145,17 +160,17 @@ def main():
     (cn,) = struct.unpack_from("<I", body, pos); pos += 4
     assert cn == 0
     assert body[pos] == 14 and body[pos + 1] == 22; pos += 2
-    assert body[pos] == 0x00; pos += 1         # choice byte
     assert body[pos] == 0x00; pos += 1         # trailing byte
     assert pos == len(body), (pos, len(body))
 
-    # ---- School sits between the points word and the
-    # spell section (the capture's position), not at the
-    # tail: class, hit die, mask(4), feat count, points
-    # word, then the school byte.
+    # ---- School sits at the TAIL (after the companion,
+    # gated on the class-rules +0x4f8 flag in the
+    # handler), not before the spell section: it is the
+    # last field byte, just before the trailing
+    # bit-region byte.
     body = check_message(build_levelup_submission(
         10, 4, school=6), 0x1D, 0x00)
-    assert body[9] == 6, body.hex()
+    assert body[-2] == 6, body.hex()
     assert body[-1] == 0x00
 
     # ---- Skill rows the DWORD mask cannot express refuse
@@ -223,6 +238,7 @@ def main():
     threading.Thread(target=feed, daemon=True).start()
     res = s4.level_up(10, 4, timeout=5.0)
     assert res["outcome"] == "confirmed", res
+    assert res["confirmation"] == "success", res
     assert len(s4._raw_queue.items) == 2
     assert s4._raw_queue.items[0] == b"p\x1d\x04"
     sub = check_message(s4._raw_queue.items[1], 0x1D, 0x00)
