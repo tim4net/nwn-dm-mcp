@@ -165,14 +165,19 @@ def main():
     except ValueError:
         pass
 
-    # ---- Upload builder: DWORD length + raw bytes + bit byte
+    # ---- Upload builder: DWORD length + raw bytes + the
+    # bit-region byte 0x60 (the native writer's seeded
+    # 3-bit write puts the valid-bit count 3 in the top
+    # three bits; byte-verified against NWNClientRewrite's
+    # characterBlobRequest 2026-12-04 - the buffers differ
+    # in exactly this byte, and 0x00 died at every size)
     bic = bytes(range(256)) * 3
     body = check_message(build_login_new_character(bic),
                          0x02, 0x13)
     (n,) = struct.unpack_from("<I", body, 0)
     assert n == len(bic), n
     assert body[4:4 + n] == bic
-    assert body[4 + n] == 0x00
+    assert body[4 + n] == 0x60
     assert len(body) == 4 + n + 1
 
     # ---- Session: level_up refuses off-world

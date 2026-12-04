@@ -203,6 +203,33 @@ def build_frame(frame_id: int, ack: int, ftype: int,
     return bytes(out)
 
 
+def build_frame_multi(frame_id: int, ack: int, ftype: int,
+                      chunk: bytes, total_frames: int) -> bytes:
+    """Build one frame of a multi-frame message (the net
+    layer's fragmentation form, traced from the real
+    client - INWORLD.md Door 1): the frame header's
+    [8:10] is the u16 BE TOTAL frame count for the
+    message and [10:12] the u16 BE payload length of
+    THIS frame; payload per frame is capped at 948
+    bytes (CExoNet::MAX_MESSAGE_LENGTH 960 minus the
+    12-byte frame header). A single-frame message is the
+    total_frames == 1 case, which build_frame already
+    emits in its own established form; this builder is
+    for the fragmented sends build_frame cannot express
+    (it hardcodes [8:10] = 00 01 and caps [11] at 255)."""
+    out = bytearray(b"\x4d\x00\x00")
+    out += struct.pack(">H", frame_id & 0xFFFF)
+    out += struct.pack(">H", ack & 0xFFFF)
+    out += bytes([ftype])
+    out += struct.pack(">H", total_frames & 0xFFFF)
+    out += struct.pack(">H", len(chunk) & 0xFFFF)
+    out += chunk
+    cks = frame_checksum(bytes(out))
+    out[1] = (cks >> 8) & 0xFF
+    out[2] = cks & 0xFF
+    return bytes(out)
+
+
 def parse_frame(buf: bytes) -> dict:
     return {
         "checksum_ok": len(buf) >= 3
@@ -999,12 +1026,27 @@ def build_levelup_submission(class_id, hit_die,
 def build_login_new_character(bic_bytes: bytes) -> bytes:
     """Character creation upload (02, 0x13): DWORD length
     + the raw .bic bytes (a VOIDPtr in the handler's
-    read), then the trailing bit-region zero byte. There
+    read), then the trailing bit-region byte. There
     is no chargen protocol on this build - the client
     builds the character locally and uploads the finished
     file; the login handler passes it to
     LoadCharacterStart / ValidateCharacter, so ELC
-    legality is the server's call (CHARGEN_RESEARCH.md)."""
+    legality is the server's call (CHARGEN_RESEARCH.md).
+
+    The bit-region byte is 0x60, NOT the 0x00 the other
+    builders append: the native writer seeds every
+    message with a 3-bit write (CNWMessage::CreateWrite
+    Message writes 3 zero bits before any field), so the
+    first fragments byte carries the valid-bit count 3
+    in its top three bits (0b011 << 5 = 0x60) with the
+    three seeded bits zero. Byte-verified 2026-12-04
+    against dripbilliam/NWNClientRewrite's
+    characterBlobRequest (its NativeMessageWriter is a
+    binary-derived reimplementation): for the same .bic
+    the reference output and this builder's differed in
+    exactly this one byte. A 0x00 byte declares zero
+    valid bits, and the upload died with it at every
+    size tried (CHARGEN_RESEARCH.md SS4/SS5 L3)."""
     body = (struct.pack("<I", len(bic_bytes)) + bytes(bic_bytes)
-            + b"\x00")
+            + b"\x60")
     return build_message(0x02, 0x13, body)

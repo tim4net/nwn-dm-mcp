@@ -32,6 +32,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_dm_chat, build_frame,
+                       build_frame_multi,
                        build_input_walk_to, build_levelup_begin,
                        build_levelup_submission, build_login_ifo,
                        build_login_load_character,
@@ -346,12 +347,58 @@ class DMSession:
 
     # ------------------------------------------------------------ hold loop
 
+    # Net-layer fragmentation (INWORLD.md Door 1, traced
+    # from the real client): a frame carries at most 948
+    # payload bytes (960-byte frame cap minus the 12-byte
+    # header); a longer message rides as N frames whose
+    # headers carry the total count and each frame's own
+    # payload length (protocol.build_frame_multi). The
+    # server's receive window is 16 frames, so a burst is
+    # paced: a short pause between frames and a longer
+    # one every FRAGMENT_BATCH frames keeps an unacked
+    # burst inside the window while the server drains it.
+    FRAGMENT_CHUNK = 948
+    FRAGMENT_BATCH = 12
+    FRAGMENT_FRAME_PAUSE_S = 0.015
+    FRAGMENT_BATCH_PAUSE_S = 0.4
+
     def _send_data(self, ftype, payload):
+        if len(payload) > self.FRAGMENT_CHUNK:
+            return self._send_data_fragmented(ftype, payload)
         frame = build_frame(self._next_id, self._last_ack, ftype,
                             payload)
         self._sess.send_plaintext(frame)
         self._next_id = (self._next_id + 1) & 0xFFFF
         self.frames_out += 1
+        return time.time()
+
+    def _send_data_fragmented(self, ftype, payload):
+        """Send one message as a multi-frame burst. Until
+        2026-12-04 _send_data emitted ANY payload as a
+        single frame (build_frame hardcodes a frame count
+        of 1 and caps the length byte at 255), so every
+        message over the 960-byte frame cap - in practice
+        only the (02, 0x13) character upload - went out as
+        one oversized frame and died in the server's net
+        layer before dispatch (CHARGEN_RESEARCH.md SS5
+        L3). Small messages keep the established
+        single-frame form byte-for-byte."""
+        chunks = [payload[i:i + self.FRAGMENT_CHUNK]
+                  for i in range(0, len(payload),
+                                 self.FRAGMENT_CHUNK)]
+        total = len(chunks)
+        for idx, chunk in enumerate(chunks):
+            frame = build_frame_multi(self._next_id,
+                                      self._last_ack, ftype,
+                                      chunk, total)
+            self._sess.send_plaintext(frame)
+            self._next_id = (self._next_id + 1) & 0xFFFF
+            self.frames_out += 1
+            if idx + 1 < total:
+                if (idx + 1) % self.FRAGMENT_BATCH == 0:
+                    time.sleep(self.FRAGMENT_BATCH_PAUSE_S)
+                else:
+                    time.sleep(self.FRAGMENT_FRAME_PAUSE_S)
         return time.time()
 
     def _send_control(self):
