@@ -243,7 +243,11 @@ line is answered once.
 ### Cloning this for a bot's player seat
 
 The same emission + feed serves a bot's player seat with
-config changes only — no code changes. The operator:
+config changes only — no code changes. The fleet's two
+tester seats (tharivol-player on 8798, eltharion-player
+on 8799) are stood up this way, plus the feed's POST
+/call drive endpoint and a pinned player_connect;
+TESTING.md in the repo root is the program doc. The operator:
 
 1. **Configures the seat's server env** (or passes the
    connect arguments) with the player family:

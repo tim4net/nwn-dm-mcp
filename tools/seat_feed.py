@@ -23,12 +23,31 @@ that produced the event.
         -> {"ok": true, "seat": <id>, "last_seq": <n>,
             "events_file": <path>}
 
+    POST /call        (only when the config sets driver_config)
+        body: {"tool": "player_say", "args": {...}}
+        -> {"ok": true, "tool": ..., "text": ...,
+            "is_error": false}
+
+    /call is the drive half of the feed, mirroring the
+    Discord gateway feeds' POST /send: it forwards one tool
+    call to the seat's own driver daemon (tools/dm_remote.py)
+    and returns the tool's text. A bot whose tunnel key may
+    open only this port can therefore both hear its seat
+    (GET /events) and drive it (POST /call) without shell
+    access to the host. When the config also sets
+    pin_connect, a player_connect call ignores the caller's
+    arguments and uses pin_connect verbatim - the seat can
+    only ever enter the world as the one identity its
+    operator configured.
+
 Configuration is one JSON file (--config):
 
     {"seat": "saskia-dm",
      "events_file": "/home/.../events/dm-seat.jsonl",
      "port": 8795,
-     "bind": "127.0.0.1"}
+     "bind": "127.0.0.1",
+     "driver_config": "/home/.../driver.json",   (optional)
+     "pin_connect": {player_connect args}}       (optional)
 
 Bind stays on localhost: the feed is reached over SSH (the
 gateway-feed pattern), never exposed. One process serves one
@@ -42,6 +61,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,7 +100,31 @@ def read_events(path, since):
     return events, last
 
 
-def make_handler(seat, events_file):
+def call_driver(driver_config, tool, args):
+    """Forward one tool call to the seat's driver daemon.
+
+    Returns (text, is_error). Raises dm_remote.DriverError on
+    transport/config failure. dm_remote lives beside this
+    script in tools/; the import is lazy so a feed without a
+    driver never pays for it.
+    """
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import dm_remote
+    cfg = dm_remote.load_config(driver_config)
+    dm_remote.ensure_daemon(cfg)
+    resp = dm_remote.send_op(cfg, {"op": "call", "name": tool,
+                                   "args": args})
+    if "driver_error" in resp:
+        raise dm_remote.DriverError(resp["driver_error"])
+    if "error" in resp:
+        return (f"JSON-RPC error: {resp['error']}", True)
+    return dm_remote.tool_text(resp)
+
+
+def make_handler(seat, events_file, driver_config=None,
+                 pin_connect=None):
+    call_lock = threading.Lock()
+
     class FeedHandler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -92,6 +136,51 @@ def make_handler(seat, events_file):
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            if parsed.path != "/call":
+                self._json(404, {"error": "not found"})
+                return
+            if not driver_config:
+                self._json(403, {
+                    "ok": False,
+                    "error": "call endpoint not configured "
+                             "for this seat"})
+                return
+            try:
+                length = int(
+                    self.headers.get("Content-Length") or 0)
+                body = json.loads(
+                    self.rfile.read(length).decode("utf-8"))
+                tool = body["tool"]
+                args = body.get("args") or {}
+                if not isinstance(tool, str) or \
+                        not isinstance(args, dict):
+                    raise ValueError("tool/args shape")
+            except (ValueError, KeyError, UnicodeDecodeError):
+                self._json(400, {
+                    "ok": False,
+                    "error": "body must be JSON "
+                             "{\"tool\": str, \"args\": object}"})
+                return
+            if tool == "player_connect" and \
+                    pin_connect is not None:
+                # The seat enters only as its pinned identity;
+                # caller-supplied connect arguments are
+                # ignored wholesale.
+                args = dict(pin_connect)
+            try:
+                with call_lock:
+                    text, is_error = call_driver(
+                        driver_config, tool, args)
+            except Exception as e:
+                self._json(502, {"ok": False, "tool": tool,
+                                 "error": f"{type(e).__name__}: "
+                                          f"{e}"})
+                return
+            self._json(200, {"ok": not is_error, "tool": tool,
+                             "text": text, "is_error": is_error})
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
@@ -142,11 +231,18 @@ def main(argv=None):
     events_file = os.path.expanduser(cfg["events_file"])
     port = int(cfg["port"])
     bind = cfg.get("bind", "127.0.0.1")
+    driver_config = cfg.get("driver_config")
+    if driver_config:
+        driver_config = os.path.expanduser(driver_config)
+    pin_connect = cfg.get("pin_connect")
     server = ThreadingHTTPServer(
-        (bind, port), make_handler(seat, events_file))
+        (bind, port), make_handler(seat, events_file,
+                                   driver_config, pin_connect))
     server.daemon_threads = True
     print(f"seat feed '{seat}' on {bind}:{port} "
-          f"serving {events_file}", file=sys.stderr, flush=True)
+          f"serving {events_file}"
+          f"{' with /call drive' if driver_config else ''}",
+          file=sys.stderr, flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
