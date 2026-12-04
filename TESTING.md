@@ -20,11 +20,12 @@ and no other port.
 |------|-----------|-----------|-----------|------------|
 | tharivol-player | Tharivol Ironhelm (legalplayer3) | DE36EMLY | 8798 | RGX_IRONHELM |
 | eltharion-player | Eltharion Moonwatcher (legalplayer2) | UPPMDGKC | 8799 | RGX_MOONWATCHER |
+| glimmer-player | Lueur (glimmer) | EG4JTAPD | 8800 | RGX_LUEUR |
 
 Feed port registry (xps-1 localhost): 8791-8794 Discord
 gateway feeds (saskia/glimmer/tharivol/eltharion), 8795
 Saskia DM seat, 8796 player demo, 8797 Saskia player
-seat, 8798/8799 the tester seats above.
+seat, 8798/8799/8800 the tester seats above.
 
 Per-seat plumbing on xps-1 (operator: Saskia):
 
@@ -104,6 +105,29 @@ stream), `player_perception` (roster, server texts, the
 static area directory, `module_loaded_sent=True`), then
 `player_disconnect` - status confirmed disconnected, no
 seat left in-world.
+
+2026-12-04, glimmer-player driven end-to-end through its
+feed the same way: pinned `player_connect` (in-world as
+Glimmer Beausoleil; her saved location in the Hall of
+Heroes restored from the module location record),
+`player_status`, `player_say` (delivered; the server
+logged it as CHAT [ch 1]), `player_perception` (roster
+of 3, live object stream, static area directory), then
+`player_disconnect` - status confirmed disconnected.
+
+Setup note for the glimmer seat: this account's vault
+list (P 11 02) is never sent while either of two extra
+`.bic` files sits in `servervault/EG4JTAPD/` - the
+vault-list poison already on record for another account
+(PLAYER.md). Both files are parked on xps-1 at
+`~/nwn-dm-mcp-runtime/botwork/glimmer/parked/`
+(`capturethrowaway.bic`, a throwaway from the Dec 4
+creation capture, and `legalplayer1.bic`, a stray Dec 2
+fixture), restorable in seconds; with `glimmer.bic`
+alone in the vault the list arrives and the seat enters.
+Why those two files poison the list is not yet known -
+if Glimmer needs either character back in the vault,
+the seat's list goes with it until that is understood.
 
 ## Known gaps (the honest list)
 
