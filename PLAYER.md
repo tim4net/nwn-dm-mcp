@@ -66,6 +66,24 @@ broadcasts (44, 2) heartbeat ticks with an incrementing
 counter to connected sessions — ambient traffic, not
 progression.
 
+**List-scan hazard (found 2026-12-04):** the list is built
+by scanning the account's vault directory, and one bad
+file silently kills the whole list - no (11, 02) is sent
+at all and the login sits in the lobby forever. Proven
+with the server-saved `tediagine.bic` (the character the
+creation lane uploaded and the server itself saved on
+2026-12-04): with that file in the taptest3 vault, three
+clean logins received ServerStatus and roster pushes but
+no list; moving the file out restored the list on the
+next login, moving it back re-broke it. This also
+explains the creation lane's "unverified" re-entry of a
+created character - it was never only the ghost login.
+A direct (02, 11) load does not need the list, but this
+client only sends one after a list arrives, so a poisoned
+vault locks the account out of every seat. If a login
+stalls in the lobby with roster pushes arriving, suspect
+the vault contents before the network.
+
 ## Entering the world
 
 From the client binary:
@@ -504,14 +522,44 @@ full frame censuses on the current spike build
   (5-byte body: four zero bytes and one slowly varying
   byte) every ~6 s. The tick carries no object or
   position data.
-- **The object stream (major 5) - placed seats only.**
-  An un-placed seat receives none, which is what the
-  original census (correctly, for its sessions)
-  reported. A placed seat receives (5, 1) / (5, 2)
-  game-object updates carrying at least its own
-  creature's object id. No area message (major 4) is
-  ever received either way, there is no object
-  directory, and no position stream.
+- **The object stream (major 5) is elicited, not
+  automatic - the gate is (3, 2) ModuleLoaded, sent
+  after the character load (solved 2026-12-04).** The
+  C2S diff that found it: the real client's only
+  post-login messages our seat never sent were the
+  module family - the flood capture predates module
+  load, so the replay never contained (3, 2)
+  ModuleLoaded, and major 4's only C2S message is the
+  (4, 3) AreaLoaded the seat already sends. The server
+  binary's module handler answers (3, 2) with
+  `InitiateModuleForPlayer`. Controlled A/B on the
+  spike (observer seat, same area, a second seat
+  entering and bridge-moving ~9 m during the hold):
+  without (3, 2), zero major-5 messages in 120 s; with
+  (3, 2) sent ~1 s after the (02, 11) load, the
+  observer received a (5, 1) entry-sync ~1 s after the
+  mover joined (carrying the two area-object ids
+  0x7a6c0544 / 0x7a6d0544) and two (5, 1) position
+  updates while the mover moved (its object id in the
+  high-bit-set form, position floats in the body).
+  The same message sent in the character-list lobby,
+  before any load, changed nothing - order matters.
+  The entry choreography now sends it
+  (session.MODULE_LOADED, armed by both load paths,
+  tests/test_module_loaded.py); the creation/upload
+  path does not (unprobed route). What the stream
+  carries: event-driven (5, 1) updates - object syncs
+  on entry and on change, including other creatures'
+  positions as they move. What it does NOT unlock:
+  (3, 1) ModuleInfo and (4, 1) ClientArea never arrive
+  in any variant (the real client receives them in its
+  module-load phase, which the flood+load sequence
+  does not reproduce), there is still no object
+  directory, and no continuous position stream -
+  updates arrive on change only. Parsing (5, 1) bodies
+  into the perception snapshot is future work; today
+  the frames arrive and are counted by the censuses,
+  not yet decoded.
 
 `perception_snapshot()` (MCP: `player_perception`)
 assembles the above: own identity (name matched from

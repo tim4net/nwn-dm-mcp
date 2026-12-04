@@ -64,18 +64,22 @@ def main():
     assert not s._ifo_sent, "IFO must wait for the delay"
     assert s._load_sent_at is not None
 
-    # Too early: no IFO.
-    s._tick(s._load_sent_at + s.IFO_DELAY_S - 1.0)
-    assert not s._ifo_sent and len(s.sent) == 2
+    # Too early for the IFO - but the (3, 2) ModuleLoaded
+    # elicitation (due at load + MODULE_LOADED_DELAY_S,
+    # test_module_loaded.py) has already gone out by then.
+    from nwn_dm_mcp.session import MODULE_LOADED
+    load_at = s._load_sent_at
+    s._tick(load_at + s.IFO_DELAY_S - 1.0)
+    assert not s._ifo_sent and len(s.sent) == 3
+    assert s.sent[2][1] == MODULE_LOADED
 
     # At the delay: the IFO goes out, exactly once.
-    load_at = s._load_sent_at
     s._tick(load_at + s.IFO_DELAY_S + 0.1)
     assert s._ifo_sent, "IFO not sent after the delay"
-    assert len(s.sent) == 3
-    assert s.sent[2][1] == build_login_ifo()
+    assert len(s.sent) == 4
+    assert s.sent[3][1] == build_login_ifo()
     s._tick(load_at + s.IFO_DELAY_S + 0.2)
-    assert len(s.sent) == 3, "IFO sent twice"
+    assert len(s.sent) == 4, "IFO sent twice"
 
     # The (4, 3) AreaLoaded answer is scheduled for after
     # the module restore jump (load + AREA_LOADED_DELAY_S):

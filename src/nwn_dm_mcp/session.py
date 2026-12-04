@@ -139,6 +139,12 @@ class DMSession:
     # session legitimately defaults to the first listed
     # character.
     _character_required = True
+    # Delay between the character load going out and the
+    # (3, 2) ModuleLoaded message that follows it (see
+    # _tick). The live probes that established the message
+    # sent it seconds after the load; one second keeps the
+    # load itself fully dispatched first.
+    MODULE_LOADED_DELAY_S = 1.0
 
     def __init__(self):
         self._state_lock = threading.Lock()
@@ -211,6 +217,8 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        self._module_loaded_sent = False
+        self._module_loaded_due_at = None
         self._list_received = False
         # hold-thread-owned frame bookkeeping
         self._next_id = 0
@@ -255,6 +263,8 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        self._module_loaded_sent = False
+        self._module_loaded_due_at = None
         self._list_received = False
         try:
             # A cleartext poll first: names the server for status,
@@ -502,9 +512,23 @@ class DMSession:
 
     def _tick(self, now):
         """Per-iteration hold-loop hook (called roughly every
-        half second while connected). The base session does
-        nothing; subclasses drive timers here (the player
-        session's delayed entry request)."""
+        half second while connected). The base session sends
+        the (3, 2) ModuleLoaded message once, shortly after
+        the character load: the real client sends it when it
+        has loaded the module, and live probes (2026-12-04,
+        PLAYER.md Perception) show the server's major-5
+        object-update stream to a seat stays shut until it
+        arrives - the entry (5, 1) burst and later
+        other-creature updates appear only in sessions that
+        sent it after the load (the same message sent in the
+        character-list lobby, before any load, changed
+        nothing). Subclasses drive their own timers on top
+        (the player session's delayed entry request)."""
+        if not self._module_loaded_sent \
+                and self._module_loaded_due_at is not None \
+                and now >= self._module_loaded_due_at:
+            self._send_data(0x4A, MODULE_LOADED)
+            self._module_loaded_sent = True
 
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
@@ -851,6 +875,8 @@ class DMSession:
         self.selected_character = resref
         self._send_data(0x4A, build_login_load_character(resref))
         self._direct_load_sent = True
+        self._module_loaded_due_at = (time.time()
+                                      + self.MODULE_LOADED_DELAY_S)
 
     # ------------------------------------------------------------ actions
 
@@ -913,6 +939,7 @@ class DMSession:
         st["want_character"] = self._want_character
         st["character_list_received"] = self._list_received
         st["direct_load_sent"] = self._direct_load_sent
+        st["module_loaded_sent"] = self._module_loaded_sent
         st["seat_events"] = (self.event_sink.stats()
                              if self.event_sink is not None
                              else None)
@@ -1362,6 +1389,8 @@ class PlayerSession(DMSession):
         self._load_sent_at = time.time()
         self._area_loaded_due_at = (self._load_sent_at
                                     + self.AREA_LOADED_DELAY_S)
+        self._module_loaded_due_at = (self._load_sent_at
+                                      + self.MODULE_LOADED_DELAY_S)
 
     def _send_upload(self):
         """Upload a new character's .bic with (02, 0x13)
@@ -1465,6 +1494,7 @@ class PlayerSession(DMSession):
                 "elapsed_s": round(time.time() - t0, 1)}
 
     def _tick(self, now):
+        super()._tick(now)
         if self._load_sent_at is not None \
                 and not self._ifo_sent \
                 and now - self._load_sent_at >= self.IFO_DELAY_S:
@@ -1519,3 +1549,16 @@ DM_LOGIN_IFO = b"p\x02\x0f"
 # in the same probe window; the bare form alone was later
 # shown sufficient (the stream began the same second).
 AREA_LOADED = b"p\x04\x03"
+
+# The ModuleLoaded message (3, 2), bare form: the client
+# sends it once it has loaded the module. The flood capture
+# predates module load, so the replay never contained it,
+# and no seat sent it until the 2026-12-04 perception
+# probes: sent after the character load it unlocks the
+# server's major-5 object-update stream to the seat (the
+# entry (5, 1) burst plus event-driven updates for other
+# creatures); sent in the character-list lobby it changed
+# nothing. It does NOT unlock (3, 1) ModuleInfo or
+# (4, 1) ClientArea - those remain ungated only for the
+# real client's module-load phase (PLAYER.md, Perception).
+MODULE_LOADED = b"p\x03\x02"
