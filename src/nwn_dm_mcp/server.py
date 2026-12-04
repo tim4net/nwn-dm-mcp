@@ -763,6 +763,116 @@ def tool_player_connect(args):
     return _text("\n".join(lines))
 
 
+def tool_player_create(args):
+    """Create a character on the server by uploading a
+    .bic (PLAYER.md, Creation). Runs on a THROWAWAY
+    PlayerSession - the standing seat (CTX.player) is not
+    touched: login, upload (02, 0x13), entry on the
+    uploaded character, then a clean disconnect so the
+    server saves the character into the account's vault.
+    Connection arguments mirror player_connect's; the
+    character file is 'bic_file', a path on the driver
+    host."""
+    bic_file = args.get("bic_file")
+    if not bic_file:
+        raise ToolError("player_create needs 'bic_file': "
+                        "the path of the .bic to upload")
+    bic_file = os.path.expanduser(bic_file)
+    try:
+        with open(bic_file, "rb") as f:
+            bic = f.read()
+    except OSError as e:
+        raise ToolError(f"cannot read bic file {bic_file}: "
+                        f"{e.strerror or e}")
+    if len(bic) < 100:
+        raise ToolError(f"bic file {bic_file} is only "
+                        f"{len(bic)} bytes - not a character")
+    host = args.get("host") or _env("NWN_DM_HOST")
+    if not host:
+        raise ToolError("no server host: pass the 'host' "
+                        "argument or set NWN_DM_HOST")
+    port = int(args.get("port") or _env("NWN_DM_PORT")
+               or 5122)
+    account = args.get("account") or _env("NWN_ACCOUNT") \
+        or "player"
+    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    if not public_id:
+        raise ToolError("no public CD key id: pass "
+                        "'public_id' or set NWN_PUBLIC_ID")
+    password = ""
+    pass_file = args.get("password_file") \
+        or _env("NWN_PLAYER_PASS_FILE")
+    if pass_file:
+        pass_file = os.path.expanduser(pass_file)
+        try:
+            with open(pass_file) as f:
+                password = f.read().strip()
+        except OSError as e:
+            raise ToolError(f"cannot read player password "
+                            f"file {pass_file}: "
+                            f"{e.strerror or e}")
+    cdkey, flood_frames = _load_cdkey_and_flood(args)
+    try:
+        in_world_timeout = float(
+            args.get("in_world_timeout")
+            or _env("NWN_IN_WORLD_TIMEOUT") or 60.0)
+    except (TypeError, ValueError):
+        raise ToolError("in_world_timeout must be a number "
+                        "of seconds")
+    try:
+        hydrogen.load()
+    except Exception as e:
+        raise ToolError(f"libhydrogen unavailable ({e}); "
+                        "set HYDROGEN_LIB to a pre-overhaul "
+                        "build (see hydrogen.py)")
+    from .session import PlayerSession
+    sess = PlayerSession()
+    verdict = []
+    try:
+        st = sess.connect(
+            host, port, account, public_id, password, cdkey,
+            flood_frames, in_world_timeout=in_world_timeout,
+            upload_bic=bic)
+        phase = st["phase"]
+        state = st["state"]
+        last_error = st["last_error"]
+        verdict = st["login_replies"]
+    except SessionError as e:
+        verdict = [{"minor": m, "body": b.hex()}
+                   for m, b, _t in sess.login_replies]
+        sess.disconnect()
+        names = {0x05: "Confirm", 0x06: "Deny",
+                 0x12: "CharacterFail"}
+        seen = ", ".join(
+            f"(02, {v['minor']:02x}) {names.get(v['minor'], '?')}"
+            f" body {v['body'] or '(empty)'}"
+            for v in verdict) or "none"
+        raise ToolError(f"creation login failed: {e} "
+                        f"(login replies seen: {seen})")
+    sess.disconnect()
+    names = {0x05: "Confirm", 0x06: "Deny",
+             0x12: "CharacterFail"}
+    seen = ", ".join(
+        f"(02, {v['minor']:02x}) {names.get(v['minor'], '?')}"
+        f" body {v['body'] or '(empty)'}"
+        for v in verdict) or "none"
+    lines = [
+        f"Uploaded {len(bic)} bytes from {bic_file} as a "
+        f"new character for '{account}' at {host}:{port} "
+        f"(wire (02, 0x13)).",
+        f"Login replies: {seen}.",
+        f"Session reached phase '{phase}' (state "
+        f"'{state}') before the clean disconnect that "
+        "saves the character to the vault.",
+    ]
+    if last_error:
+        lines.append(f"Note: {last_error}")
+    lines.append("Verify with a normal player_connect on "
+                 "the same account: the new character "
+                 "should appear in the vault list.")
+    return _text("\n".join(lines))
+
+
 def tool_player_disconnect(args):
     CTX.player_world = None
     if CTX.player.disconnect():
@@ -864,6 +974,120 @@ def tool_player_tell(args):
         "server logs CHAT [ch 4]. Addressing is by server "
         "player id, not character name or roster object "
         "id - see PLAYER.md, Chat.")
+
+
+def _int_map(raw, what):
+    """JSON object with string keys -> {int: int}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ToolError(f"{what} must be an object mapping "
+                        "numbers to numbers")
+    out = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = int(v)
+        except (TypeError, ValueError):
+            raise ToolError(f"{what} keys and values must be "
+                            f"numbers (got {k!r}: {v!r})")
+    return out
+
+
+def _int_list_map(raw, what):
+    """JSON object with string keys -> {int: [int, ...]}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ToolError(f"{what} must be an object mapping "
+                        "spell levels to lists of ids")
+    out = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = [int(x) for x in v]
+        except (TypeError, ValueError):
+            raise ToolError(f"{what} keys must be numbers and "
+                            f"values lists of numbers "
+                            f"(got {k!r}: {v!r})")
+    return out
+
+
+def tool_player_level_up(args):
+    try:
+        class_id = int(args.get("class_id"))
+        hit_die = int(args.get("hit_die"))
+    except (TypeError, ValueError):
+        raise ToolError("player_level_up needs integer "
+                        "'class_id' and 'hit_die'")
+    ability_gain = args.get("ability_gain")
+    if ability_gain is not None:
+        try:
+            ability_gain = int(ability_gain)
+        except (TypeError, ValueError):
+            raise ToolError("'ability_gain' must be an "
+                            "ability index or null (null = no "
+                            "ability increase due; the byte "
+                            "is then omitted, as the server "
+                            "only reads it when one is due)")
+    domains = args.get("domains")
+    if domains is not None:
+        try:
+            domains = [int(d) for d in domains]
+        except (TypeError, ValueError):
+            raise ToolError("'domains' must be [domain1, "
+                            "domain2] or null")
+        if len(domains) != 2:
+            raise ToolError("'domains' must have exactly two "
+                            "entries or be null")
+    school = args.get("school")
+    if school is not None:
+        try:
+            school = int(school)
+        except (TypeError, ValueError):
+            raise ToolError("'school' must be an integer or "
+                            "null")
+    timeout = float(args.get("timeout") or 20.0)
+    try:
+        res = CTX.player.level_up(
+            class_id, hit_die,
+            skill_changes=_int_map(args.get("skill_changes"),
+                                   "skill_changes"),
+            skill_points_remaining=int(
+                args.get("skill_points_remaining") or 0),
+            feats=[int(f) for f in (args.get("feats") or [])],
+            spells_added=_int_list_map(
+                args.get("spells_added"), "spells_added"),
+            spells_removed=_int_list_map(
+                args.get("spells_removed"), "spells_removed"),
+            ability_gain=ability_gain,
+            familiar_type=int(args.get("familiar_type") or 0),
+            familiar_name=args.get("familiar_name") or "",
+            companion_type=int(args.get("companion_type") or 0),
+            companion_name=args.get("companion_name") or "",
+            domains=domains, school=school, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(f"invalid level-up submission: {e}")
+    lines = [f"Level-up verdict: {res['outcome']} "
+             f"({res['elapsed_s']} s)."]
+    if res["begin_reply"] is not None:
+        body = res["begin_reply"]
+        lines.append(
+            f"Begin reply (1D, 04): {len(body)} bytes, "
+            f"valid-class count byte "
+            f"{body[0] if body else '?'}, raw {body.hex()}")
+    else:
+        lines.append("Begin reply (1D, 04): none arrived "
+                     "before the submission went out.")
+    minors = ", ".join(
+        f"0x{ev['minor']:02x}" for ev in res["events"])
+    lines.append(f"Level-up family messages seen: "
+                 f"{minors or 'none'}.")
+    lines.append("Wire flow: (1D, 04) Begin -> server Begin "
+                 "reply -> (1D, 00) submission -> (1D, 01) "
+                 "Confirmation / (1D, 02) Deny. See PLAYER.md, "
+                 "Level-up.")
+    return _text("\n".join(lines))
 
 
 def tool_player_perception(args):
@@ -1360,6 +1584,37 @@ TOOLS = [
         "handler": tool_player_connect,
     },
     {
+        "name": "player_create",
+        "description": "Create a character on the server "
+                       "by uploading a .bic file (wire "
+                       "(02, 0x13)): there is no chargen "
+                       "protocol - the client builds the "
+                       "character locally and uploads the "
+                       "finished file, and the server's "
+                       "ValidateCharacter (ELC) is the "
+                       "judge. Runs on a throwaway session "
+                       "(the standing player seat is not "
+                       "touched): login, upload, entry on "
+                       "the uploaded character, then a "
+                       "clean disconnect so the server "
+                       "saves it into the account's vault. "
+                       "Connection arguments mirror "
+                       "player_connect's; 'bic_file' is a "
+                       "path on the driver host.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": _STR, "port": {"type": "integer"},
+                "account": _STR, "public_id": _STR,
+                "password_file": _STR, "cdkey_ini": _STR,
+                "flood_file": _STR, "bic_file": _STR,
+                "in_world_timeout": {"type": "number"},
+            },
+            "required": ["bic_file"],
+        },
+        "handler": tool_player_create,
+    },
+    {
         "name": "player_disconnect",
         "description": "Disconnect the player session. The "
                        "server reaps the vanished session after "
@@ -1461,6 +1716,56 @@ TOOLS = [
             "required": ["player_id", "text"],
         },
         "handler": tool_player_tell,
+    },
+    {
+        "name": "player_level_up",
+        "description": "Level the player session's "
+                       "in-world character up (wire major "
+                       "0x1D): sends the Begin request "
+                       "(1D, 04), then the submission "
+                       "(1D, 00) with the caller's choices, "
+                       "and reports the server's verdict - "
+                       "(1D, 01) Confirmation or (1D, 02) "
+                       "Deny. Field rules (PLAYER.md, "
+                       "Level-up): 'ability_gain' is an "
+                       "ability index, sent only when an "
+                       "increase is due (null omits the "
+                       "byte - the server reads it only "
+                       "then); 'skill_changes' maps skill "
+                       "2DA rows 0-31 to signed rank "
+                       "changes; 'feats' is a list of feat "
+                       "ids; 'spells_added'/'spells_removed' "
+                       "map spell levels 0-9 to id lists; "
+                       "'domains' is [d1, d2] for classes "
+                       "that pick domains, else null; "
+                       "'school' likewise. The server "
+                       "validates everything (ELC): an "
+                       "illegal submission is denied, not "
+                       "corrected.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "class_id": {"type": "integer"},
+                "hit_die": {"type": "integer"},
+                "ability_gain": {"type": ["integer", "null"]},
+                "skill_changes": {"type": "object"},
+                "skill_points_remaining": {"type": "integer"},
+                "feats": {"type": "array",
+                          "items": {"type": "integer"}},
+                "spells_added": {"type": "object"},
+                "spells_removed": {"type": "object"},
+                "familiar_type": {"type": "integer"},
+                "familiar_name": _STR,
+                "companion_type": {"type": "integer"},
+                "companion_name": _STR,
+                "domains": {"type": ["array", "null"],
+                            "items": {"type": "integer"}},
+                "school": {"type": ["integer", "null"]},
+                "timeout": {"type": "number"},
+            },
+            "required": ["class_id", "hit_die"],
+        },
+        "handler": tool_player_level_up,
     },
     {
         "name": "player_perception",

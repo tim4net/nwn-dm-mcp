@@ -836,3 +836,144 @@ def build_input_turn_on_spot(x: float, y: float) -> bytes:
     byte. Not yet live-verified."""
     return build_message(0x06, 0x1C,
                          struct.pack("<ff", x, y) + b"\x00")
+
+
+# ------------------------------------------------------------ level-up
+#
+# The level-up family (major 0x1D), from the published
+# message spec (niv's nwn-message registry, itself read
+# out of the game binary) cross-checked against the
+# handler read sequences in this build's server binary
+# (HandlePlayerToServerLevelUpMessage @0x668130;
+# CHARGEN_RESEARCH.md has the full derivation). Flow:
+# client sends Begin (1D, 04, empty); server answers
+# (1D, 04) with a BYTE count and the valid-class bit
+# list; client sends the submission (1D, 00); server
+# validates (CNWSCreatureStats::ValidateLevelUp) and
+# answers Confirmation (1D, 01) or Deny (1D, 02).
+
+
+def build_levelup_begin() -> bytes:
+    """Level-up Begin request (1D, 04): empty body. The
+    server's answer carries which classes the character
+    may take (see the family note above)."""
+    return build_message(0x1D, 0x04, b"")
+
+
+def build_levelup_submission(class_id, hit_die,
+                             skill_changes=None,
+                             skill_points_remaining=0,
+                             feats=None, spells_added=None,
+                             spells_removed=None,
+                             ability_gain=None,
+                             familiar_type=0, familiar_name="",
+                             companion_type=0,
+                             companion_name="",
+                             domains=None, school=None) -> bytes:
+    """Level-up submission (1D, 00). Body fields in the
+    server handler's exact read order:
+
+      BYTE class taken;
+      BYTE ability gain - ONLY when `ability_gain` is
+        not None: the handler reads this byte only when
+        an ability increase is due (it derives that from
+        the class level right after the class byte), so
+        passing None omits the byte entirely;
+      BYTE hit die rolled;
+      DWORD skill bitmask (bit i = skill 2DA row i
+        changed) + one CHAR (signed) rank change per set
+        bit, ascending - rows >= 32 cannot be signalled
+        through the DWORD and raise ValueError;
+      WORD skill points remaining;
+      BYTE feat count + WORD feat ids;
+      spell changes for spell levels 0..9, each: BYTE
+        added count + DWORD ids, BYTE removed count +
+        DWORD ids (`spells_added` / `spells_removed` are
+        {level: [ids]});
+      INT familiar type + CExoString familiar name;
+      INT animal-companion type + CExoString name;
+      BYTE domain x2 - only when `domains` is given
+        (classes that pick domains);
+      BYTE spell school - only when `school` is given
+        (classes that pick a school);
+      one trailing zero byte (the message's bit region,
+        as in the chat builders).
+
+    The server validates the whole submission
+    (ValidateLevelUp + ELC): an illegal combination is
+    denied, not corrected."""
+    changes = {int(k): int(v)
+               for k, v in (skill_changes or {}).items()}
+    feats = feats or []
+    spells_added = {int(k): v for k, v in
+                    (spells_added or {}).items()}
+    spells_removed = {int(k): v for k, v in
+                      (spells_removed or {}).items()}
+    for row in changes:
+        if not 0 <= row <= 31:
+            raise ValueError(
+                f"skill row {row} cannot be signalled "
+                "through the DWORD skill mask (rows 0-31 "
+                "only)")
+    for mapping in (spells_added, spells_removed):
+        for level in mapping:
+            if not 0 <= level <= 9:
+                raise ValueError(
+                    f"spell level {level} is outside 0-9; "
+                    "the submission loop would silently "
+                    "drop it")
+    if len(feats) > 0xFF:
+        raise ValueError("feat count exceeds a BYTE")
+    mask = 0
+    for row in changes:
+        mask |= 1 << row
+    body = struct.pack("<B", class_id & 0xFF)
+    if ability_gain is not None:
+        body += struct.pack("<B", ability_gain & 0xFF)
+    body += struct.pack("<B", hit_die & 0xFF)
+    body += struct.pack("<I", mask)
+    for row in sorted(changes):
+        body += struct.pack("<b", changes[row])
+    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
+    body += struct.pack("<B", len(feats))
+    for feat in feats:
+        body += struct.pack("<H", int(feat) & 0xFFFF)
+    for level in range(10):
+        added = [int(s) for s in spells_added.get(level, [])]
+        removed = [int(s) for s in spells_removed.get(level, [])]
+        if len(added) > 0xFF or len(removed) > 0xFF:
+            raise ValueError("spell change count exceeds a "
+                             "BYTE")
+        body += struct.pack("<B", len(added))
+        for spell in added:
+            body += struct.pack("<I", spell & 0xFFFFFFFF)
+        body += struct.pack("<B", len(removed))
+        for spell in removed:
+            body += struct.pack("<I", spell & 0xFFFFFFFF)
+    for typ, name in ((familiar_type, familiar_name),
+                      (companion_type, companion_name)):
+        encoded = (name or "").encode("utf-8")
+        body += struct.pack("<i", int(typ))
+        body += struct.pack("<I", len(encoded)) + encoded
+    if domains is not None:
+        d = [int(x) for x in domains]
+        if len(d) != 2:
+            raise ValueError("domains must be a pair")
+        body += struct.pack("<BB", d[0] & 0xFF, d[1] & 0xFF)
+    if school is not None:
+        body += struct.pack("<B", int(school) & 0xFF)
+    return build_message(0x1D, 0x00, body + b"\x00")
+
+
+def build_login_new_character(bic_bytes: bytes) -> bytes:
+    """Character creation upload (02, 0x13): DWORD length
+    + the raw .bic bytes (a VOIDPtr in the handler's
+    read), then the trailing bit-region zero byte. There
+    is no chargen protocol on this build - the client
+    builds the character locally and uploads the finished
+    file; the login handler passes it to
+    LoadCharacterStart / ValidateCharacter, so ELC
+    legality is the server's call (CHARGEN_RESEARCH.md)."""
+    body = (struct.pack("<I", len(bic_bytes)) + bytes(bic_bytes)
+            + b"\x00")
+    return build_message(0x02, 0x13, body)

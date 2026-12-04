@@ -32,8 +32,10 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_dm_chat, build_frame,
-                       build_input_walk_to, build_login_ifo,
+                       build_input_walk_to, build_levelup_begin,
+                       build_levelup_submission, build_login_ifo,
                        build_login_load_character,
+                       build_login_new_character,
                        build_party_accept, build_party_chat,
                        build_party_invite,
                        build_player_bnvs, build_player_chat,
@@ -992,18 +994,38 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        # Character creation (PLAYER.md, Creation): when an
+        # upload is configured, the vault-list message triggers
+        # a (02, 0x13) .bic upload instead of a select/load,
+        # and the entry timers key off the upload the way they
+        # key off the direct load on the normal path.
+        self._want_upload = None
+        self._upload_sent = False
+        # Server login-family replies seen this connection:
+        # (minor, body, time) for (02, 05) Confirm, (02, 06)
+        # Deny and (02, 12) CharacterFail.
+        self.login_replies = []
+        # Server level-up family messages (major 0x1D) seen
+        # this connection: dicts {minor, body, at}. (1D, 04)
+        # is the Begin reply, (1D, 01) Confirmation,
+        # (1D, 02) Deny, (1D, 03) LevelUpButtonOn.
+        self.levelup_events = []
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
                 flood_frames: list, in_world_timeout: float = 25.0,
-                character: str = None):
+                character: str = None, upload_bic: bytes = None):
         self._want_character = character
+        self._want_upload = upload_bic
         self.characters = []
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        self._upload_sent = False
+        self.login_replies = []
+        self.levelup_events = []
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -1193,11 +1215,40 @@ class PlayerSession(DMSession):
                 "elapsed_s": round(time.time() - t0, 1),
                 "samples": samples}
 
+    def _record_levelup(self, payload: bytes):
+        """Record the server's level-up family messages
+        (major 0x1D): the Begin reply (04), Confirmation
+        (01), Deny (02) and LevelUpButtonOn (03), with their
+        raw bodies, for level_up() to judge the outcome."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x1D:
+                continue
+            self.levelup_events.append({
+                "minor": mino,
+                "body": payload[off + 7:off + total],
+                "at": time.time()})
+
+    def _record_login_replies(self, payload: bytes):
+        """Record the login family's verdict messages:
+        (02, 05) Confirm, (02, 06) Deny, (02, 12)
+        CharacterFail (body carries a DWORD reason). These
+        are the creation upload's verdicts (PLAYER.md,
+        Creation)."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x02:
+                continue
+            if mino in (0x05, 0x06, 0x12):
+                self.login_replies.append(
+                    (mino, payload[off + 7:off + total],
+                     time.time()))
+
     def _handle_data_payload(self, payload: bytes):
         self._record_roster(payload)
         self._record_party(payload)
         self._record_chat(payload)
         self._record_server_messages(payload)
+        self._record_levelup(payload)
+        self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
@@ -1206,6 +1257,13 @@ class PlayerSession(DMSession):
                     payload[off:off + total])
                 if chars:
                     self.characters = chars
+                if self._want_upload is not None \
+                        and not self._upload_sent:
+                    # Creation: the list message (empty or
+                    # not) is the cue to upload the new
+                    # character's .bic instead of selecting.
+                    self._send_upload()
+                elif chars:
                     self._maybe_select()
             elif self._ifo_sent \
                     and (maj, mino) not in _PRE_WORLD_KINDS \
@@ -1227,6 +1285,10 @@ class PlayerSession(DMSession):
                 # PLAYER.md, Placement).
 
     def _maybe_select(self):
+        if self._want_upload is not None:
+            # Creation session: never select an existing
+            # character; the upload is the entry path.
+            return
         if self._select_sent or not self.characters:
             return
         want = self._want_character
@@ -1254,6 +1316,91 @@ class PlayerSession(DMSession):
         self._area_loaded_due_at = (self._load_sent_at
                                     + self.AREA_LOADED_DELAY_S)
 
+    def _send_upload(self):
+        """Upload a new character's .bic with (02, 0x13)
+        (build_login_new_character). The server's
+        LoadCharacterStart loads the uploaded character the
+        way the direct load loads a vault one, so the entry
+        timers key off the upload exactly as off the load:
+        _tick sends the entry request at +IFO_DELAY_S and
+        the AreaLoaded answer at +AREA_LOADED_DELAY_S, and
+        the hold loop's in-world flip accepts the upload as
+        an entry request (_direct_load_sent). The server's
+        verdict lands in login_replies ((02, 05) Confirm /
+        (02, 06) Deny / (02, 12) CharacterFail)."""
+        self._send_data(0x4A, build_login_new_character(
+            self._want_upload))
+        self._upload_sent = True
+        self._direct_load_sent = True
+        self._load_sent_at = time.time()
+        self._area_loaded_due_at = (self._load_sent_at
+                                    + self.AREA_LOADED_DELAY_S)
+
+    # ------------------------------------------------------------ level-up
+
+    def level_up(self, class_id, hit_die, skill_changes=None,
+                 skill_points_remaining=0, feats=None,
+                 spells_added=None, spells_removed=None,
+                 ability_gain=None, familiar_type=0,
+                 familiar_name="", companion_type=0,
+                 companion_name="", domains=None, school=None,
+                 timeout=20.0):
+        """Level the in-world character up (wire major
+        0x1D; PLAYER.md, Level-up). Sends the Begin request
+        (1D, 04), waits for the server's Begin reply (the
+        valid-class list), sends the submission (1D, 00)
+        built by protocol.build_levelup_submission, and
+        waits for the verdict: (1D, 01) Confirmation or
+        (1D, 02) Deny. Returns a dict: outcome
+        ("confirmed" / "denied" / "no-verdict"), the Begin
+        reply body (bytes, or None if none arrived), and the
+        level-up events recorded during the call. A missing
+        Begin reply is not fatal - the submission goes out
+        anyway after a short wait (the handler accepts it
+        standalone in the decompiled flow), but the verdict
+        wait is strict: no verdict inside `timeout` seconds
+        is reported, never guessed."""
+        self._check_in_world("level up")
+        t0 = time.time()
+        mark = len(self.levelup_events)
+        self._raw_queue.put(build_levelup_begin())
+        # Wait briefly for the Begin reply (minor 04).
+        begin_body = None
+        deadline = min(t0 + 6.0, t0 + timeout)
+        while time.time() < deadline:
+            for ev in self.levelup_events[mark:]:
+                if ev["minor"] == 0x04:
+                    begin_body = ev["body"]
+                    break
+            if begin_body is not None:
+                break
+            time.sleep(0.1)
+        self._raw_queue.put(build_levelup_submission(
+            class_id, hit_die, skill_changes=skill_changes,
+            skill_points_remaining=skill_points_remaining,
+            feats=feats, spells_added=spells_added,
+            spells_removed=spells_removed,
+            ability_gain=ability_gain,
+            familiar_type=familiar_type,
+            familiar_name=familiar_name,
+            companion_type=companion_type,
+            companion_name=companion_name,
+            domains=domains, school=school))
+        outcome = "no-verdict"
+        while time.time() - t0 < timeout:
+            for ev in self.levelup_events[mark:]:
+                if ev["minor"] == 0x01:
+                    outcome = "confirmed"
+                elif ev["minor"] == 0x02:
+                    outcome = "denied"
+            if outcome != "no-verdict":
+                break
+            time.sleep(0.1)
+        return {"outcome": outcome,
+                "begin_reply": begin_body,
+                "events": self.levelup_events[mark:],
+                "elapsed_s": round(time.time() - t0, 1)}
+
     def _tick(self, now):
         if self._load_sent_at is not None \
                 and not self._ifo_sent \
@@ -1276,6 +1423,10 @@ class PlayerSession(DMSession):
         st["characters"] = [
             {"name": n, "resref": r} for n, r in self.characters]
         st["selected_character"] = self.selected_character
+        st["upload_sent"] = self._upload_sent
+        st["login_replies"] = [
+            {"minor": m, "body": b.hex()}
+            for m, b, _t in self.login_replies]
         if self.state == "in-world":
             st["phase"] = "in-world"
         elif self._ifo_sent:
