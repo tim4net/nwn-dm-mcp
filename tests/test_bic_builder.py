@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""bic_builder test: a fresh level-1 character built
+from the legalplayer1 fixture - any-length first/last
+names, class kept and class changed, XP zeroed, and the
+file's structure (struct/field/label counts) unchanged,
+all read back through the repo's unmodified GFF parser.
+
+Run: python3 tests/test_bic_builder.py
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+sys.path.insert(0, os.path.join(HERE, "..", "src"))
+
+from gff_dump import GFF, Dumper  # noqa: E402
+from bic_builder import build_character  # noqa: E402
+
+
+def root_fields(g):
+    out = {}
+    for fi in g.struct_field_indices(0):
+        ftype, label_idx, doo = g.fields[fi]
+        out[g.labels[label_idx]] = (ftype, doo)
+    return out
+
+
+def name_of(g, label):
+    ftype, doo = root_fields(g)[label]
+    _sr, subs = g.locstring_value(doo)
+    return next((t for lang, t in subs if lang == 0), None)
+
+
+def scalar_of(g, label):
+    ftype, doo = root_fields(g)[label]
+    return g.scalar_value(ftype, doo)
+
+
+def class_of(g):
+    ftype, doo = root_fields(g)["ClassList"]
+    first = g.list_struct_indices(doo)[0]
+    for fi in g.struct_field_indices(first):
+        ft, li, d = g.fields[fi]
+        if g.labels[li] == "Class":
+            return g.scalar_value(ft, d)
+    raise AssertionError("no Class field")
+
+
+def main():
+    with open(os.path.join(HERE, "..", "fixtures", "bic",
+                           "legalplayer1.bic"), "rb") as fh:
+        template = fh.read()
+    g0 = GFF(template)
+    assert name_of(g0, "FirstName") == "Legal1"
+    assert scalar_of(g0, "Experience") == 3026
+    assert class_of(g0) == 3
+
+    # Any-length names (shorter AND longer than the
+    # template's), class kept, XP zeroed.
+    out = build_character(template, "Test", "Builder")
+    g = GFF(out)
+    assert name_of(g, "FirstName") == "Test", name_of(
+        g, "FirstName")
+    assert name_of(g, "LastName") == "Builder"
+    assert scalar_of(g, "Experience") == 0
+    assert class_of(g) == 3
+    assert (g.struct_count, g.field_count, g.label_count) \
+        == (g0.struct_count, g0.field_count, g0.label_count)
+    # The whole file still dumps without error.
+    Dumper(g).dump()
+
+    # Class set: ClassList and LvlStatList stay in sync.
+    out = build_character(template, "Scratch", "Build",
+                          class_id=4, tag="RGX_TEST")
+    g = GFF(out)
+    assert name_of(g, "FirstName") == "Scratch"
+    assert class_of(g) == 4, class_of(g)
+    ftype, doo = root_fields(g)["LvlStatList"]
+    first = g.list_struct_indices(doo)[0]
+    from gff_dump import SCALAR_FMT
+    vals = {}
+    for fi in g.struct_field_indices(first):
+        ft, li, d = g.fields[fi]
+        if ft in SCALAR_FMT:
+            vals[g.labels[li]] = g.scalar_value(ft, d)
+    assert vals["LvlStatClass"] == 4, vals
+    assert scalar_of(g, "Experience") == 0
+    Dumper(g).dump()
+
+    print("test_bic_builder: PASS")
+
+
+if __name__ == "__main__":
+    main()
