@@ -166,12 +166,25 @@ After the reads: `MessageReadOverflow`/`MessageReadUnderflow` checks, then
 `CNWSCreatureStats::ValidateLevelUp` @`6686f7`, then
 `SendServerToPlayerLevelUp_Confirmation` @`6687f2` on the success path.
 
-**Unattributed segment:** near the handler tail (@`668808`–`6688bb`) a
-`CanLevelUp()`-gated branch reads two further BYTEs and calls
-`CNWSCreature::SendFeedbackMessage`. Static analysis did not attribute it
-to a minor (candidates: the `(1D,03)` path, or an early gate inside
-minor 0). The live capture in §5 settles it; do not guess it into the
-builder.
+**Unattributed segment — ATTRIBUTED LIVE 2026-12-04 (see §5 L2).** Near the
+handler tail (@`668808`–`6688bb`) a `CanLevelUp()`-gated branch runs when
+`CanLevelUp()` returns FALSE. It is **not** a message read and it is **not**
+`(1D,03)`: the live backtrace shows it dereferencing a null pointer and
+segfaulting the server — fault at handler `+1776`
+(`mov 0x40(%rax),%edx` with `rax = 0`, after loading a pointer chain from
+`-0x78(%rbp)` + `0xa8`). The branch then touches an object at `+0x38` /
+`+0x2` (a byte increment), i.e. it expects a per-player object that a
+protocol seat does not have — most plausibly the level-up dialog/feedback
+state a GUI client carries. A real client never takes this path, because
+its GUI only offers level-up when `CanLevelUp()` is true. **A protocol
+seat must never submit `(1D,00)` while `CanLevelUp()` is false: the
+server dies instead of denying.** Why `CanLevelUp()` was false for the
+L2 fixture (Druid 1, XP 3026 — past the 1000-XP bar) is still open: the
+Begin reply `(1D,04)` was never observed by our session, so either the
+server never sent it or our parser drops major-`0x1D` S2C replies. The
+GUI capture (L1) discriminates: if a real client's Begin gets a reply and
+its submission succeeds, the difference is session state / reply handling
+on our side, not the submission bytes — which parsed clean per §3.
 
 ## 4. Character creation (major 0x02) — the upload model
 
@@ -221,15 +234,33 @@ neither of them a protocol state machine:
   §3 byte-by-byte; specifically pin the ability-gain conditional (use a
   character crossing total level 4) and identify the unattributed
   two-BYTE branch.
-- **L2 — protocol level-up.** Seat sends `(1D,04)`, records the S2C
-  valid-classes payload, then sends a pre-computed legal `(1D,00)` for a
-  fixture with banked XP. Expect `(1D,01)` and the new level visible in
-  roster/sheet. Negative test: an illegal feat choice → expect Deny /
-  feedback (ELC + `ValidateLevelUp`).
-- **L3 — chargen upload.** On a throwaway account, send `(02,0x13)` with
-  a fixture-derived `.bic` (rename only). Expect a new vault file +
-  Confirm; then enter with it via the existing direct load. Pad the file
-  to find the native frame cap.
+- **L2 — protocol level-up — RAN 2026-12-04 ~05:57Z, crashed the server.**
+  Seat sent `(1D,04)` (dispatched + handled 05:57:33Z) then a legal
+  `(1D,00)` for legalplayer2 (Druid 1→2, XP 3026; bytes parsed from the
+  tap and verified against §3: class 3, hit die 5, skill mask 0, 8 points
+  remaining, 0 feats, spell levels all 0/0, familiar 0/"", companion
+  6/"Limarik"). The submission was dispatched + handled 05:57:39Z — and
+  the server **segfaulted inside `HandlePlayerToServerLevelUpMessage`**
+  (`+1776`, null deref in the `CanLevelUp()`-false branch; backtrace:
+  handler ← dispatcher ← `HandleMessage` ← `UncompressMessage` ←
+  `UnpacketizeFullMessages` ← `ProcessReceivedFrames`). No Begin reply,
+  no Confirm/Deny was ever received — because the server died first. The
+  character is unchanged (still level 1, XP 3026). Negative test never
+  ran. **Do not re-run L2 until the `CanLevelUp()`-false cause is
+  understood** (see the attributed segment above) — a re-run would crash
+  the spike again. Next: audit our `0x1D` S2C reply parsing, then
+  Glimmer's L1 GUI capture.
+- **L3 — chargen upload — RAN 2026-12-04, verdict: dropped below
+  dispatch.** Two `(02,0x13)` repro runs (43,031-byte `.bic`, throwaway
+  taptest3) produced **no dispatch line and no login-handler line** on
+  the re-armed tap, while a `(02,0x11)` direct load in the same hour
+  produced the full dispatch + handler + `LoadCharacterStart` triple
+  (positive control). The upload never reaches the game-message
+  dispatcher — the drop is in net-layer reassembly
+  (`UnpacketizeFullMessages` territory) or the pre-dispatch login-phase
+  path, not a gate inside dispatch. Glimmer's GUI creation capture (a
+  real client sending a fresh ~2–4 KB `.bic`) is the discriminating
+  evidence; the native frame cap is still unmeasured.
 - **L4 — skills past row 32.** Level a build that raises a skill at
   skills.2da row ≥ 32 and observe whether the DWORD mask scheme loses it,
   and what the real client sends in that case (pairs with L1).
