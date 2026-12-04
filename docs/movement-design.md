@@ -1,12 +1,14 @@
 # Movement design pass: how a protocol seat walks
 
-**Date:** 2026-12-03. **Status:** design only — implementation
-is gated on the chat-frame witness re-test (build order step 1)
-and on the perception slice (step 2). Written for the MCP
-workstream build order Saskia posted 2026-12-03 (witness
-re-test → perception → movement → DM calibration against the
-5121 module). Builds on the Dec 1 protocol survey
-(`COMMANDS.md`, rougaroux `docs/nwn-dm-client-research.md`).
+**Date:** 2026-12-03. **Status:** design APPROVED by Saskia
+2026-12-03 (#dev `1578138563206316243`) — destinations, not
+steering; no client-side pathfinding for v1. Her four calls
+are settled in §5/§8. Implementation of the builders and the
+`player_move` verb landed on main in `729b0c1`; the live
+result (§10) is that a direct-loaded protocol creature does
+not move — placement, not wire form, is the open problem.
+Flag-pinning (§7 step 1) still comes first once a placed
+seat exists.
 
 **Method:** static analysis of the same symbol-rich client
 binary the Dec 1 survey used (`nwmain-linux`, build 8193.37):
@@ -156,8 +158,11 @@ perception at send time, not cache it.
 
 All verbs are **send + watch + report**: they return when the
 watch concludes (arrived / blocked / interrupted / timed out),
-with the observed end position. Defaults below are proposals
-for Saskia's call, not settled values.
+with the observed end position. Defaults are Saskia's settled calls (2026-12-03): run
+defaults to **walk**, run is opt-in per call; arrival radius
+**1.0 m**; DriveControl stays **out of v1**;
+**blocking-with-timeout** verbs (send + watch + report), no
+fire-and-forget split unless the harness asks for it.
 
 - `pc_move_to(x, y, z=0, run=false, queue=false, timeout=30s,
   arrive_radius=1.0m)` — sends (6, 1) with the current area
@@ -261,26 +266,22 @@ Failure at any step stops the ladder; the failing step's
 bytes + DM witness go back into this document as a correction,
 per the house rule that live results outrank constructions.
 
-## 8. Open questions for Saskia
+## 8. Saskia's calls (settled 2026-12-03)
 
-1. **Run default:** walk or run for `pc_move_to`? (GUI
-   default is walk with run on toggle; test walks read better
-   at walk speed, party movement wants run.)
-2. **Arrival radius:** 1.0 m proposed. Tighter reads as
-   fussy against server pathing; looser risks "arrived"
-   reports that leave the PC short of a trigger.
-3. **DriveControl in v1?** Recommendation: no (§2). It buys
-   fine positioning at the cost of a held-state loop; nothing
-   in the Arc 1 test script needs it yet.
-4. **Blocking vs async verbs:** §5 proposes blocking-with-
-   timeout. If the paired-run harness wants fire-and-forget
-   with a separate `pc_wait_arrived`, say so and the verbs
-   split.
+1. **Run default:** walk; run is opt-in per call.
+2. **Arrival radius:** 1.0 m as proposed.
+3. **DriveControl:** out of v1.
+4. **Verb shape:** blocking-with-timeout, send + watch +
+   report; no fire-and-forget split unless the harness
+   asks for it.
 
 ## 9. What this design deliberately does not claim
 
-- No live movement has been sent by the protocol seat yet;
-  every wire form above is binary-verified only.
+- Live movement HAS now been sent by the protocol seat
+  (seven constructions, §10) and produced zero movement
+  for a direct-loaded, un-placed creature. The wire forms
+  remain binary-verified; their live proof waits on a
+  placed seat.
 - The (6, 1) flag triple and DriveControl state fields are
   mapped by position, not by meaning, until §7 step 1 runs.
 - Client-side prediction (the GUI client visibly starts
@@ -288,3 +289,62 @@ per the house rule that live results outrank constructions.
   the protocol seat does not need: perception reads the
   server's own position stream, which is the truth the DM
   witness also sees.
+
+## 10. Live result 2026-12-03: the creature does not move
+
+Main `729b0c1` built on this design: Input builders
+(`build_input_walk_to` / follow / turn, construction-
+verified) and `PlayerSession.move_to` (MCP `player_move`),
+watch reading position from shout echoes or an injected
+provider. The witness re-test also closed: chat IS
+delivered to protocol seats (GUI tell + shout and a
+protocol shout all arrived as major-9 frames); the Dec 2
+negative witness is superseded for receiving. Shout,
+whisper, and party sends work; talk and tell sends die
+before the handler.
+
+Movement live status (spike): **seven WalkTo constructions,
+zero movement** — length-fielded and bare; flag group
+zeroed in both BOOL packings and with the first flag byte
+set; area field OBJECT_INVALID, zero, and the creature's
+own id; destinations 4 m away and a GUI player's proven
+standing spot 55 m away; ~45 s of position polling each.
+Delta every time: 0.00 m, no server-log line, no read
+warning. FollowMe untested (no GUI player in-world; the
+other fixture stands at the same origin).
+
+The evidence points past the wire form at the creature's
+state. A direct-loaded protocol creature stands at
+(0, 0, 0) — the area origin — however long it stays
+in-world, never enters the module's location-persistence
+table, and receives no area or object stream. The GUI
+entry flow places a PC at the module's starting location;
+the direct load skips that step. Working conclusion:
+input processing (like talk) is gated on a placed
+character, and the direct load never places it.
+
+Consequences for this design:
+
+- §7's ladder gains a step 0: **placement**. Before flag-
+  pinning can prove anything, the protocol seat needs a
+  placed creature (entry-flow placement at the starting
+  location, or whatever module machinery keys on entry).
+  Flag-pinning against an un-placed creature would diff
+  sends the server never processes.
+- The perception contract (§6) is thinner on the wire than
+  asked: own oid only (no area), own position sampled via
+  shout echo (not streamed), no object directory, no
+  action feedback yet. `pc_move_to`'s watch currently runs
+  on the shout-echo sample; arrival/stuck detection at
+  ~2 Hz waits on a real position stream.
+- The design's core claim is untouched: destinations, not
+  steering. Nothing in the live result contradicts the
+  (6, 1) reading; it says the server never got to act on
+  it for this creature state.
+
+Next proof, in order: (a) placed-seat construction —
+get a protocol creature through entry placement and
+confirm it stands at the starting location and appears in
+the location table; (b) §7 step 1 flag-pinning (GUI diff)
+on the spike in a free window; (c) §7 step 2 first walk,
+DM-witnessed.
