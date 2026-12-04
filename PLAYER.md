@@ -590,7 +590,10 @@ is where the world-DB access belongs.
 singleton. `player_shout`, `player_perception` and
 `player_move` (2026-12-03) expose the verified shout
 channel, the perception snapshot and the movement verb
-above. Differences from `dm_connect`: the password is
+above. `player_level_up` and `player_create` expose the
+level-up and creation-upload paths (Level-up and
+Character creation, below — read their status notes
+before relying on either). Differences from `dm_connect`: the password is
 optional (no file required when the server has no player
 password; `password_file` argument or `NWN_PLAYER_PASS_FILE`
 when it does), and an optional `character` argument names
@@ -602,6 +605,62 @@ seed defaults `entry_area` / `entry_x` / `entry_y`.
 The XPS driver (`tools/dm_remote.py`) passes the player
 tools through unchanged; its bridge-DB auto-pairing applies
 to `dm_connect` only.
+
+## Level-up (wire format settled 2026-12-04; live application still open)
+
+`player_level_up` drives the native level-up family
+(major `0x1D`). The wire format is **settled** against a
+real client's capture (Glimmer's Lueur, Wizard 1→2, tap
+on the spike; CHARGEN_RESEARCH.md §3/§5):
+
+- The Begin request `(1D, 04)` is the **bare 3-byte form**
+  — the length-fielded form dies in the handler's
+  read-underflow check, never arms the level-up state,
+  and gets no reply. With the bare form the server's
+  Begin reply arrives and is recorded (`levelup_events`).
+- The submission `(1D, 00)` layout — feats before the
+  skill-points word, school byte between the points word
+  and the spell section, one choice byte after the
+  companion — is reproduced **byte-for-byte** against the
+  capture (regression test in
+  `tests/test_levelup_create.py`).
+- `level_up()` submits **only after the Begin reply is
+  recorded**. That gate is a crash guard: the 2026-12-04
+  L2 run submitted against an unarmed state (and with
+  the old field order) and segfaulted the server inside
+  the handler's `CanLevelUp()`-false branch.
+
+What is **not** yet true: a live level applied from a
+protocol seat. With both fixes in, a legal Druid 1→2
+submission for a throwaway fixture was dispatched +
+handled, the server stayed healthy — and sent no
+Confirmation or Deny on any frame, and the saved
+character stayed level 1. The message bytes are
+exonerated; the leading suspects are fixture-side stats
+the message doesn't carry, or the PRC module's own
+level-up bookkeeping vetoing silently. Details and
+evidence: CHARGEN_RESEARCH.md §3 (the "still open"
+note) and §5 L2.
+
+## Character creation (upload model; size/timing rule still open)
+
+`player_create` uploads a finished `.bic` with
+`(02, 0x13)` — there is no chargen protocol; the client
+builds the character locally (here: `tools/bic_builder.py`
+over a legal template) and the server validates it
+(`LoadCharacterStart` → `ValidateCharacter`, ELC on).
+The message **form** matches the real client's exactly
+(proven by Glimmer's creation capture: 8,975-byte `.bic`,
+one dispatch, handler, `LoadCharacterStart`, character
+in-world). What does not yet work from this client:
+uploads of 14,413-byte and 43,031-byte `.bic` files are
+dropped **before dispatch** (no tap line at all), so
+either a size cap between ~9 KB and ~14.4 KB of message,
+or an upload-timing rule in the login phase (the real
+client uploads ~a minute after connecting; ours fires
+seconds after the character list), is still to be
+pinned. CHARGEN_RESEARCH.md §5 L3 has the runs and the
+next discriminators.
 
 ## GUI client seat (verified 2026-12-02)
 

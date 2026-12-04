@@ -131,11 +131,23 @@ sender-side layouts rest on the published spec + server read sequences.
 
 Flow:
 
-1. C2S `(1D, 04)` **LevelUpBegin** — empty body. (Binary: the handler's
-   only explicit minor compare is `cmp $0x4`, after which it calls
+1. C2S `(1D, 04)` **LevelUpBegin** — the **bare form**: `'p'`, major,
+   minor, nothing else (3 bytes on the wire). **Capture-proven
+   2026-12-04** (Glimmer's Lueur run, §5 L1): the real client's Begin is
+   exactly 3 bytes and the handler sees buflen=0. The length-fielded
+   form this client first sent (7 bytes) leaves the u32 length in the
+   handler's buffer (tap: buflen=3, cursor=4 — a read past the end),
+   the handler's underflow check aborts it, the level-up state is
+   never armed, and **no reply is sent** — the same bare-vs-fielded
+   lesson as the DM IFO message. (Binary: the handler's only explicit
+   minor compare is `cmp $0x4`, after which it calls
    `SendServerToPlayerLevelUp_Begin`.)
-2. S2C `(1D, 04)` — BYTE count, then count × BOOL: which classes may be
-   taken at this level.
+2. S2C `(1D, 04)` — the Begin reply; the published form is BYTE count,
+   then count × BOOL (which classes may be taken). Observed live
+   2026-12-04 from a bare Begin: a 2-byte body (`ff5f` for the Druid
+   fixture) — recorded verbatim by the session; the count+BOOL reading
+   does not fit those bytes, so treat the body as an opaque class
+   bitmask until a second sample says more.
 3. C2S `(1D, 00)` **the submission** (the library names it `LevelUpNull`;
    it is the whole level-up). Field sequence below.
 4. S2C `(1D, 01)` **Confirm** (empty) on success, `(1D, 02)` **Deny**
@@ -143,24 +155,34 @@ Flow:
    `(1D, 03)` **LevelUpButtonOn** exists in both directions, empty body
    per the published index.
 
-Submission `(1D, 00)`, in wire order. "Binary" cites are read calls inside
-`HandlePlayerToServerLevelUpMessage`, in order.
+Submission `(1D, 00)`, in wire order. **The order below is the
+capture's** (Glimmer's Lueur Wizard 1→2, §5 L1; our builder now
+reproduces her 72-byte submission byte-for-byte, regression-pinned in
+`tests/test_levelup_create.py`). It **overturns the order first
+derived from the handler's static read sequence** — points-before-
+feats and school-at-the-tail both came from reading the handler's
+`ReadWORD @668478` / `ReadBYTE @668498` in address order; the live
+bytes admit exactly one parse consistent with her ground-truth sheet
+(points 3, feats 0, spells added {66, 417} at level 1, familiar
+6/"Mouche"), and it is this one. Treat the static order as a
+branch-layout artifact of the multi-minor handler.
 
 | # | Field | Type | Evidence / confidence |
 | --- | --- | --- | --- |
-| 1 | class leveled up in | BYTE | Binary `ReadBYTE` @`668379`, immediately followed by `CNWSCreatureStats::GetLevel(class)`. HIGH |
-| 2 | ability gain (which ability rose) | BYTE, **conditional** | Present only when an ability increase is due at the new level. The server derives this from its own state (hence the `GetLevel` lookup after field 1), so a sender must mirror the rule (ability increases at total levels 4, 8, 12, …). Published spec models it as a parse variant tried both ways. HIGH that it is conditional; MEDIUM on the exact predicate until a live capture at an ability-gain level. |
-| 3 | hit die | BYTE | Binary `ReadBYTE` #3 in sequence. The rolled (or client-held) hit-die value for the new level. HIGH |
-| 4 | skill changes | DWORD bitmask + CHAR per set bit | `ReadDWORD` @`6683e1`, then a `ReadCHAR` loop feeding `CNWLevelStats::SetSkillRankChange(skill, char)`. Bit *i* set ⇒ a signed CHAR rank-change for skills.2da row *i* follows. HIGH. **Caveat:** the mask is 32 bits — ranks for skills at row ≥ 32 cannot be signalled this way (OpenWinter's implementers flag the same unknown). Needs a live test on our PRC-heavy skill list. |
-| 5 | skill points remaining | WORD | `ReadWORD` @`668478`. HIGH |
-| 6 | feats | BYTE count + count × WORD feat id | `ReadBYTE` @`668498`; `ReadWORD` loop feeding `CNWLevelStats::AddFeat`. Includes both player-chosen and class-granted feats — the server adds only what it is sent. HIGH |
-| 7 | spell changes ×10 spell levels | per level: BYTE added-count + count × DWORD spell id; BYTE removed-count + count × DWORD | Two `ReadBYTE`+`ReadDWORD`-loop groups per level, DWORDs accumulated via `CExoArrayList<uint>::Add` (@`6684f5`–`668562` region). HIGH on shape; the ×10 iteration count (`CNWSPELL_NUM_LEVELS`) comes from the published spec. |
-| 8 | familiar creature type | INT | `ReadINT` @`668594`. HIGH |
-| 9 | familiar name | CExoString | `ReadCExoString` @`6685b7`. HIGH |
-| 10 | animal companion creature type | INT | `ReadINT` @`668602`. HIGH |
-| 11 | animal companion name | CExoString | `ReadCExoString` @`668621`. HIGH |
-| 12 | domain 1, domain 2 | BYTE, BYTE, **conditional** | Only if the class has `PickDomains` in classes.2da. A trailing `ReadBYTE` @`6686a4` sits in this region of the handler. MEDIUM-HIGH |
-| 13 | school | BYTE, **conditional** | Only if the class has `PickSchool`. MEDIUM |
+| 1 | class leveled up in | BYTE | Capture + binary `ReadBYTE` @`668379`, followed by `CNWSCreatureStats::GetLevel(class)`. HIGH |
+| 2 | ability gain (which ability rose) | BYTE, **conditional** | Present only when an ability increase is due at the new level. The server derives this from its own state (hence the `GetLevel` lookup after field 1), so a sender must mirror the rule (ability increases at total levels 4, 8, 12, …). Published spec models it as a parse variant tried both ways. HIGH that it is conditional; MEDIUM on the exact predicate until a live capture at an ability-gain level. (The L1 capture is 1→2: no ability byte.) |
+| 3 | hit die | BYTE | Capture (rolled 4 on a d4; +1 CON mod = the +5 HP on her summary) + binary. HIGH |
+| 4 | skill changes | DWORD bitmask + CHAR per set bit | Capture: mask `0x00010082` = rows 1, 7, 16 (Concentration, Lore, Spellcraft), three CHARs +1/+1/+1 — exactly her sheet. Binary `ReadDWORD` @`6683e1` + `ReadCHAR` loop → `SetSkillRankChange`. HIGH. **Caveat:** the mask is 32 bits — ranks for skills at row ≥ 32 cannot be signalled this way (OpenWinter's implementers flag the same unknown). Needs a live test on our PRC-heavy skill list. |
+| 5 | feats | BYTE count + count × WORD feat id | **Capture order: feats come BEFORE the points word.** Her count byte is 0 (no feats at Wizard 2) — the swap is proven by the points value landing correctly only in this order (see the note above). Binary `ReadBYTE` @`668498` + `ReadWORD` loop → `AddFeat`. HIGH |
+| 6 | skill points remaining | WORD | Capture: `03 00` = 3 left of 6 (3 spent on the three +1 class skills) — matches her sheet verbatim. Binary `ReadWORD` @`668478` (the static-order trap). HIGH |
+| 7 | school | BYTE, **conditional** | **Capture position: between the points word and the spell section** — her byte is 0 (Generalist; her sheet says School of Magic: General). Only if the class has `PickSchool`. HIGH for Wizard; other classes untested. |
+| 8 | spell changes ×10 spell levels | per level: BYTE added-count + count × DWORD spell id; BYTE removed-count + count × DWORD | Capture: level 1 added-count 2, ids 66 (Grease) + 417 (Shield) — her summary verbatim; all other counts 0. Added-group first. Binary: two `ReadBYTE`+`ReadDWORD`-loop groups per level via `CExoArrayList<uint>::Add`. HIGH |
+| 9 | familiar creature type | INT | Capture: 6 (Pixie) + binary `ReadINT` @`668594`. HIGH |
+| 10 | familiar name | CExoString | Capture: "Mouche" + binary `ReadCExoString` @`6685b7`. HIGH |
+| 11 | animal companion creature type | INT | Capture: 0 + binary `ReadINT` @`668602`. HIGH |
+| 12 | animal companion name | CExoString | Capture: "" + binary `ReadCExoString` @`668621`. HIGH |
+| 13 | domain 1, domain 2 | BYTE, BYTE, **conditional** | Only if the class has `PickDomains` in classes.2da. Position still the first derivation's (after the companion); **no capture attributes the domain bytes yet**. MEDIUM |
+| 14 | choice byte | BYTE | One byte after the companion section, 0 in the capture. The handler reads one byte here on the common path (the post-companion `ReadBYTE` @`6686a4`, before its overflow/underflow checks) and the real client sends it; omitting it leaves the handler a byte short. Semantics unattributed. HIGH that it exists |
 
 After the reads: `MessageReadOverflow`/`MessageReadUnderflow` checks, then
 `CNWSCreatureStats::ValidateLevelUp` @`6686f7`, then
@@ -178,13 +200,39 @@ protocol seat does not have — most plausibly the level-up dialog/feedback
 state a GUI client carries. A real client never takes this path, because
 its GUI only offers level-up when `CanLevelUp()` is true. **A protocol
 seat must never submit `(1D,00)` while `CanLevelUp()` is false: the
-server dies instead of denying.** Why `CanLevelUp()` was false for the
-L2 fixture (Druid 1, XP 3026 — past the 1000-XP bar) is still open: the
-Begin reply `(1D,04)` was never observed by our session, so either the
-server never sent it or our parser drops major-`0x1D` S2C replies. The
-GUI capture (L1) discriminates: if a real client's Begin gets a reply and
-its submission succeeds, the difference is session state / reply handling
-on our side, not the submission bytes — which parsed clean per §3.
+server dies instead of denying.**
+
+**Why `CanLevelUp()` was false for L2 — SETTLED 2026-12-04.** The L2
+Begin was the length-fielded form: it died in the handler's
+read-underflow check (tap buflen=3, cursor=4), so the level-up state
+(the `+0xa8` object) was never created, and no Begin reply was sent —
+our S2C parser was never the problem (a Begin-only probe with the
+length-fielded form recorded zero `0x1D` frames in 20 s; the same probe
+with the **bare** Begin got the `(1D,04)` reply immediately, recorded
+by the existing `_record_levelup`). The L2 submission then reached the
+tail branch with a null state pointer. Two compounding defects, both
+now fixed: (1) the Begin form; (2) the submission field order (§3 note)
+— under the true layout the L2 bytes also misparse (feat count read as
+8, garbage feat ids, a spell section sliding into the companion bytes
+and past the buffer end). `PlayerSession.level_up()` now gates on the
+Begin reply — the only wire witness that the state is armed — and
+never submits without it.
+
+**Still open (2026-12-04): a byte-exact submission from a protocol
+seat is silently unacted-on.** With the bare Begin (reply received),
+the capture-proven layout, and correct values (Druid 1→2, INT 10, pool
+8, companion 6/"Limarik" matching the `.bic`), the submission was
+dispatched + handled — and the server sent **no verdict on any frame**
+(raw-frame logging rules out a bundle-desync loss), applied **no
+level** (saved `.bic` still level 1), and did **not** crash (state was
+armed). The message bytes are no longer a suspect. Leading hypotheses:
+(a) `ValidateLevelUp` rejects something in the hand-built fixture's
+stats that is not carried in the message (its `LvlStatList`/`SkillList`
+internals were never diffed against a real level-1 Druid's); (b) the
+PRC module's own level-up bookkeeping (its per-character state, built
+by organic play) vetoes silently for a fixture that entered by
+protocol. Discriminating either needs a GUI-side comparison or PRC
+state inspection — future work, not a wire-format question.
 
 ## 4. Character creation (major 0x02) — the upload model
 
@@ -221,19 +269,35 @@ neither of them a protocol state machine:
    fields, or generate the GFF from scratch. This is where the real work
    and the real risk (ELC legality) live.
 2. A `player_create` send: `(02, 0x13)` with the DWORD-prefixed `.bic`,
-   then handle Confirm/Deny/CharacterFail. Frame-size discipline applies:
-   the file must fit a single client frame; if it doesn't, strip
-   defaulted fields (OpenWinter's `Compact()` list is a proven starting
-   set). The exact native cap is **not** established — OpenWinter's
-   4075/4076-byte boundary was measured on the WS transport.
+   then handle Confirm/Deny/CharacterFail. Size discipline applies:
+   measured 2026-12-04 — an 8,987-byte message dispatches (real client),
+   14,425-byte and 43,043-byte messages from this client are dropped
+   pre-dispatch (§5 L3); whether the operative rule is the size itself
+   or upload timing within the login phase is not yet discriminated.
+   A compact `.bic` (strip defaulted fields — OpenWinter's `Compact()`
+   list is a proven starting set) is the practical direction either
+   way. OpenWinter's 4075/4076-byte boundary was measured on the WS
+   transport and does not transfer.
 
 ## 5. Next live experiments (not run here)
 
-- **L1 — level-up capture.** A GUI client levels a character on the spike
-  with the shim relay logging frames. Diff the captured `(1D,00)` against
-  §3 byte-by-byte; specifically pin the ability-gain conditional (use a
-  character crossing total level 4) and identify the unattributed
-  two-BYTE branch.
+- **L1 — level-up + creation captures — RAN 2026-12-04 (Glimmer, GUI
+  client on the spike, tap running).** Level-up: Lueur, Wizard 1→2, one
+  Begin (13:01:37Z, 3 bytes, buflen=0) and one submission (13:09:19Z,
+  72 bytes) 7m42s later, **nothing in between** on the dispatcher.
+  Ground truth from her sheet-before/after + summary (skills
+  Concentration/Lore/Spellcraft +1, 3 of 6 points banked, spells Grease
+  + Shield, familiar Pixie "Mouche" kept, HP +5): the submission parses
+  field-by-field in exactly one way — the §3 order above — and our
+  builder now reproduces it byte-for-byte. Creation: throwaway
+  "Capture Throwaway" (Human Fighter 1) uploaded at 13:39:53Z — one
+  dispatch (len=8987), login handler (buflen=8983), `LoadCharacterStart`
+  fired, character landed at the entry portal. Her `.bic` was
+  **8,975 bytes**; the message form (length-fielded `p` message, DWORD
+  `.bic` length, trailing bit byte) is identical to ours — only the
+  size differs from our failed uploads. Still unpinned by L1: the
+  ability-gain conditional (needs a level 4/8/… crossing) and the
+  domain bytes (needs a Cleric).
 - **L2 — protocol level-up — RAN 2026-12-04 ~05:57Z, crashed the server.**
   Seat sent `(1D,04)` (dispatched + handled 05:57:33Z) then a legal
   `(1D,00)` for legalplayer2 (Druid 1→2, XP 3026; bytes parsed from the
@@ -246,10 +310,16 @@ neither of them a protocol state machine:
   `UnpacketizeFullMessages` ← `ProcessReceivedFrames`). No Begin reply,
   no Confirm/Deny was ever received — because the server died first. The
   character is unchanged (still level 1, XP 3026). Negative test never
-  ran. **Do not re-run L2 until the `CanLevelUp()`-false cause is
-  understood** (see the attributed segment above) — a re-run would crash
-  the spike again. Next: audit our `0x1D` S2C reply parsing, then
-  Glimmer's L1 GUI capture.
+  ran. **Cause settled later the same day** (see the §3 attributed
+  segment): the length-fielded Begin never armed the level-up state,
+  and the submission's field order was wrong besides. Follow-up runs
+  2026-12-04 ~14:12–14:19Z with the fixed client (bare Begin — reply
+  received and recorded; byte-exact layout; Begin-reply gate in
+  `level_up()`): submission dispatched + handled, **server healthy**,
+  but no verdict arrived and no level was applied — the silent-swallow
+  problem recorded as still-open in §3. The crash itself is closed:
+  both defects are fixed and the gate makes the crash path unreachable
+  from this client.
 - **L3 — chargen upload — RAN 2026-12-04, verdict: dropped below
   dispatch.** Two `(02,0x13)` repro runs (43,031-byte `.bic`, throwaway
   taptest3) produced **no dispatch line and no login-handler line** on
@@ -258,9 +328,17 @@ neither of them a protocol state machine:
   (positive control). The upload never reaches the game-message
   dispatcher — the drop is in net-layer reassembly
   (`UnpacketizeFullMessages` territory) or the pre-dispatch login-phase
-  path, not a gate inside dispatch. Glimmer's GUI creation capture (a
-  real client sending a fresh ~2–4 KB `.bic`) is the discriminating
-  evidence; the native frame cap is still unmeasured.
+  path, not a gate inside dispatch. **Confirmation run 2026-12-04
+  ~14:21Z:** a 14,413-byte `.bic` (same message form) was also dropped
+  pre-dispatch — so if the rule is size, the cap sits between Glimmer's
+  8,987-byte message (dispatched) and 14,425 bytes. A second, untested
+  candidate difference: **timing** — her client uploaded ~a minute
+  after connecting, after the server's entry bulk-push finished; ours
+  fires seconds after the character-list message, while that push is
+  still streaming. Next discriminators, in order: (1) an upload of a
+  genuinely compact (≤ ~9 KB) `.bic` — needs a from-scratch minimal
+  GFF build or a compaction pass, since every fixture on hand is
+  ≥ 14 KB; (2) the same upload delayed until the entry push drains.
 - **L4 — skills past row 32.** Level a build that raises a skill at
   skills.2da row ≥ 32 and observe whether the DWORD mask scheme loses it,
   and what the real client sends in that case (pairs with L1).
