@@ -337,9 +337,41 @@ answered **"You have begun to rest"** to each
 `rest()` session method and `build_input_rest` are
 shipped on that proof. Completion (HP / spell uses
 restored) is still to witness in the .bic after
-logout. A (51, 4) frame arrived at the end of the
-rest_bare window — a candidate rest-completion
-signal, unconfirmed.
+logout — but the WIRE completion signal is now
+pinned (see "Rest completion — resolved" below):
+the (18, 0x0B) feedback 19 (REST_FINISHED_REST),
+11.57 s after the begin, twice in this probe.
+
+**Rest completion — resolved 2026-12-06 (open-loops
+session).** The (18, 0x0B) feedback words decode
+against niv's FeedbackType enum: 18 =
+REST_BEGINNING_REST, 19 = REST_FINISHED_REST,
+94 = FLOATY_TEXT_STRING (carries the literal
+"You have begun to rest"). Per rest: 18 + floaty
+94 at the send, then 19 exactly 11.57 s later —
+both rests. So 19 is the completion witness; the
+(51, 4) frame is NOT one: it decodes (niv
+cutscene.py + the binary's sender
+`SendServerToPlayerCutscene_FadeFromBlack`
+@0x5bcbb0) as CutsceneFadeFromBlack, speed 0.01
+(the compiled-in default fade speed), and the
+binary's only caller of that sender is the script
+VM command ExecuteCommandSetFade (695) — the frame
+is script-sent, never engine-sent. It arrived
+25.0 s after the second rest began (13.5 s after
+its feedback 19), matching cs_rest's
+`DelayCommand(25.0, cs_rest_fadeUpFallback)` to
+within 0.05 s, but the paired (51, 3)
+FadeToBlack at rest start was never seen, so the
+failsafe attribution is likely, not proven. The
+live rest chain is pinned too: module OnPlayerRest
+is `rgx_rest` → `prc_rest` → `cs_rest_handler` →
+profile (`cs_rest_cmp`/`cs_rest_rom`) → cs_rest
+Start/StopResting. Parsers + fixtures:
+`parse_feedback_message` /
+`parse_cutscene_fade_from_black` in protocol.py,
+tests/test_rest_feedback.py; full suite 27 test
+files pass.
 
 **Bridge spawn does not exist module-side.** `ctrl2`
 step 4 tried to spawn a diag creature for a valid

@@ -1147,9 +1147,15 @@ def build_input_rest() -> bytes:
     CNWSCreature::Rest(0, 0). Length-fielded with the
     trailing zero byte. Live-proven 2026-12-06: the
     spike answered "You have begun to rest". Rest is a
-    process, not an instant - completion (HP and spell
-    uses restored) lands seconds later; witness it in
-    the .bic after logout, not in the send."""
+    process, not an instant - the wire completion witness
+    is the (18, 0x0B) feedback 19 (REST_FINISHED_REST),
+    ~11.6 s after the begin on this module (probe,
+    twice); the .bic after logout stays ground truth for
+    HP and spell uses restored. Do NOT wait on the
+    (51, 4) CutsceneFadeFromBlack as a completion signal
+    - it is script-sent (cs_rest's 25 s fade-up failsafe
+    is the likely source) and arrives ~13.5 s after the
+    finish feedback."""
     return build_message(0x06, 0x0D, b"\x00")
 
 
@@ -1296,6 +1302,102 @@ def parse_examine_reply(payload: bytes):
         out["target_oid"] = int.from_bytes(body[0:4], "little")
     out["strings"] = _scan_exo_strings(body)
     return out
+
+
+# ------------------------------------------------------------ rest feedback
+#
+# Server-to-client rest witnesses, decoded from the
+# 2026-12-06 ctrl2 probe census
+# (data/probe-20261206/interact_ctrl2.json). Two families:
+#
+# (18, 0x0B) feedback messages: WORD LE feedback id, then
+# the per-id payload, then one trailing bit-region byte
+# (the same structural byte every CNWMessage carries
+# after its fields). Ids from niv's FeedbackType enum
+# (client_side_message_feedback.py); only the ids this
+# probe actually saw are named here. The rest pair is
+# 18 REST_BEGINNING_REST / 19 REST_FINISHED_REST - the
+# engine sends 19 ~11.6 s after 18 on this module, twice
+# in the probe, so 19 IS the wire rest-completion signal.
+#
+# (51, 0x04) CutsceneFadeFromBlack (niv cutscene.py):
+# FLOAT LE speed + the trailing bit-region byte. The
+# binary's sender (SendServerToPlayerCutscene_FadeFromBlack
+# @0x5bcbb0) is called from exactly one place in the whole
+# binary - the script VM command ExecuteCommandSetFade
+# (command 695) - so the frame is SCRIPT-sent, never
+# engine-sent, and is NOT a rest-completion signal: the
+# probe's one (51, 4) arrived 25.0 s after the second
+# rest began (13.5 s after its feedback 19), matching
+# cs_rest's DelayCommand(25.0, cs_rest_fadeUpFallback)
+# to within 0.05 s, but the paired (51, 3) FadeToBlack
+# at rest start was never seen, so the failsafe
+# attribution is likely, not proven. Its speed decodes
+# to 0.01 - the compiled-in default: a bare
+# FadeFromBlack(oPC) in this module's scripts compiles
+# to CONST float 0.01 (teleport.ncs, x2_mod_def_rest.ncs),
+# while FADE_SPEED_FASTEST compiles to 0.25
+# (item_flyto_261.ncs).
+
+# Feedback ids observed in the ctrl2 census, named from
+# niv's FeedbackType enum. Keep this to observed ids only.
+FEEDBACK_NAMES = {
+    18: "REST_BEGINNING_REST",
+    19: "REST_FINISHED_REST",
+    94: "FLOATY_TEXT_STRING",
+    121: "EQUIP_ONE_HANDED_WEAPON",
+    204: "SEND_MESSAGE_TO_PC",
+}
+
+
+def parse_feedback_message(body: bytes):
+    """Parse one (18, 0x0B) feedback body (message body
+    only, without the 7-byte frame header). Returns None
+    if the body is too short to hold an id plus the
+    trailing bit-region byte. The per-id payloads decoded
+    here are only the ones the probe fixtures pin: id 94
+    carries an INT32 object id + CExoString, id 204 a
+    CExoString, and the empty ids (18, 19, 121) carry
+    nothing but the id. Unknown ids still return their
+    id, name (if known) and raw bytes."""
+    if len(body) < 3:
+        return None
+    fid = int.from_bytes(body[0:2], "little")
+    out = {"id": fid, "name": FEEDBACK_NAMES.get(fid),
+           "raw": body.hex(), "bit_region": body[-1]}
+    rest = body[2:-1]
+    if fid == 94:
+        # FLOATY_TEXT_STRING: INT32 object id + CExoString.
+        if len(rest) >= 8:
+            out["object_id"] = int.from_bytes(
+                rest[0:4], "little", signed=True)
+            ln = int.from_bytes(rest[4:8], "little")
+            if 0 <= ln <= len(rest) - 8:
+                out["text"] = rest[8:8 + ln].decode(
+                    "utf-8", "replace")
+    elif len(rest) >= 4:
+        # String-carrying ids (e.g. 204 SEND_MESSAGE_TO_PC):
+        # DWORD length + text.
+        ln = int.from_bytes(rest[0:4], "little")
+        if 0 < ln <= len(rest) - 4:
+            # decode with replacement: module strings can
+            # carry raw bytes (the 204 fixture's <c...>
+            # colour tag holds non-UTF-8 bytes).
+            out["text"] = rest[4:4 + ln].decode(
+                "utf-8", "replace")
+    return out
+
+
+def parse_cutscene_fade_from_black(body: bytes):
+    """Parse one (51, 0x04) CutsceneFadeFromBlack body
+    (message body only): FLOAT LE speed + the trailing
+    bit-region byte. Returns None if the body is too
+    short. The probe fixture is speed 0.01 - the
+    compiled-in default fade speed."""
+    if len(body) < 5:
+        return None
+    return {"speed": struct.unpack("<f", body[0:4])[0],
+            "bit_region": body[4], "raw": body.hex()}
 
 
 # ------------------------------------------------------------ level-up
