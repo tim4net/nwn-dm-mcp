@@ -1,0 +1,220 @@
+# Casting + Resting — Protocol Research (P1 gui-parity, lane 2)
+
+**Date:** 2026-12-06
+**Status:** FIRST PASS — message IDs and field layouts pinned by a
+spec↔binary cross-check (below); no wire bytes captured yet;
+nothing implemented. Companion lanes: level-up (CHARGEN_RESEARCH.md,
+PLAYER.md), interaction verbs (INTERACT.md).
+
+## Where we start (state today)
+
+- No cast send, no rest send, no spellbook decode anywhere in
+  `src/nwn_dm_mcp`. Spells appear only as *selection data* in the
+  level-up submission (`build_levelup_submission`).
+- A seat's memorized-spell state is visible offline in its `.bic`
+  and rides the (5, 1) PlayerUpdate records' spell-panel region,
+  which `parse_object_update` deliberately does not decode yet
+  (protocol.py, major-5 family note).
+- The DM-side lookalikes are **not** the player path: (31, 0x25)
+  is DM force-rest *on a target*; (15, 0x03) Cheat_CastSpell is
+  the `dm_castspell` console cheat transport (COMMANDS.md §2a/§4).
+  A normal player cast and a normal player rest both ride
+  **major 6 (Input)**, like WalkTo and Examine.
+
+## The family: one handler, one jump table
+
+`CNWSMessage::HandlePlayerToServerInputMessage(CNWSPlayer*,
+unsigned char)` @0x6655b0 in the spike's nwserver binary.
+Dispatch: `cmpb $0x26` at 0x665677, then a jump table at
+0xb4d76c (39 × int32 offsets) over minors 0x00..0x26. Same
+anchoring method as the level-up lane — the level-up handler
+@0x668130 is literally the next function in the binary.
+
+Semantic map: niv's published `nwn-message.py`,
+`messages/input.py` (the same source the level-up lane used;
+field order/types transfer, its WSNetLayer transport does not).
+Every minor we had already shipped blind agrees with the spec
+(WalkTo 0x01, Examine 0x05, TurnOnSpot 0x1C), and every
+spell/rest block in the binary matches its spec entry's shape —
+see the per-message cross-checks.
+
+## Cast spell — (6, 0x12)
+
+Spec layout (`InputCastSpell`):
+
+```
+DWORD  spell_id
+BYTE   multi_class        (class-list index)
+BYTE   domain_level
+BYTE   meta_type          (metamagic)
+BYTE   flags              0x1 HAS_TARGET, 0x2 HAS_POSITION,
+                          0x4 SPONTANEOUS
+OBJECTID target           only if flags & 0x1
+Vector position           only if flags & 0x2 (3 x FLOAT)
+WORD   spell_target_type
+```
+
+Binary cross-check (case block @0x6656a0): ReadDWORD first —
+the value is stored over the minor's stack slot and passed to
+`CNWSpellArray::GetSpell` (rules spell array at g_pRules+0xd0);
+an unknown id dies silently. Then 4 × ReadBYTE(1, 8): byte 1
+feeds `CNWSCreatureStats::GetClass(BYTE)` (the multi-class
+index); byte 3 is tested against the spell's flag word at
+CNWSpell+0x18c; byte 4 is the flags byte — bit 0x1 branches to
+the target-object continuation @0x66759f, bit 0x2 reads the
+FLOAT×3 position inline. A ReadWORD(0x10) follows
+(spell_target_type), then the family's
+MessageReadOverflow/MessageReadUnderflow gate — both must
+return 0 or the message dies silently, the same rule level-up
+taught us. Validation continues: class spell-flag check via
+the rules class table (+0x520), the SPONTANEOUS bit tested at
+0x665833 (`and $0x4`), and
+`CNWSCreatureStats::GetSpellUsesLeft(spell, class, level,
+meta)` @0x667786 must be nonzero before
+`CNWSCreature::ActionManager(1)` runs and the cast action is
+queued by the AddAction call assembled at 0x6677c8+.
+Refusals go through `CNWSCreature::SendFeedbackMessage`
+(e.g. @0x6658ef) or silent returns — there is **no deny
+message** on this path; witnesses must not wait for one.
+
+## Spell-like ability / item cast — (6, 0x23)
+
+Spec (`InputCastSpellLikeAbility`): DWORD spell_id, BYTE
+caster_level, BYTE flags (same bits), [OBJECTID], [Vector].
+Binary block @0x6664b8 matches field-for-field: ReadDWORD,
+2 × ReadBYTE, identical flag branching, GetSpell validation,
+ActionManager(1), then
+`CNWSCreature::AddUseTalentOnObjectActions` @0x666610 with
+talent category 0xfe. This is the item "Cast Spell" property /
+spell-like path — wand-and-potion parity later; not the
+memorized-cast path.
+
+## Memorize / unmemorize — (6, 0x10) / (6, 0x11)
+
+- (6, 0x10) `InputMemorizeSpell`: BYTE multi_class, DWORD
+  spell_id, BYTE spell_slot, BYTE domain_level, BYTE
+  meta_type. Binary block @~0x665c80 validates via GetSpell
+  and lands in `CNWSCreatureStats::SetMemorizedSpellSlot(...)`.
+- (6, 0x11) `InputUnMemorizeSpell`: BYTE multi_class, BYTE
+  spell_level, BYTE spell_slot. Binary block @0x665d80 reads
+  exactly 3 × ReadBYTE and calls
+  `CNWSCreatureStats::ClearMemorizedSpellSlot(class, level,
+  slot)`.
+
+These matter beyond bookkeeping: a GUI wizard edits the
+spellbook over the wire, so post-rest re-memorization and any
+spellbook change from a protocol seat ride this pair.
+
+## Rest — (6, 0x0D), empty body
+
+Spec: `InputRest` has **no fields**. Binary: the case block
+@0x6674d3 performs zero reads — it checks
+`CNWSCreature::GetActivity(0x10)` (bails if that activity is
+already running), calls `CNWSCreature::Rest(0, 0)` @0x6674ef,
+and returns through the common epilogue. Caveats:
+
+- Whether the jump-table entry for 0x0D lands on this block
+  directly or via a shared overflow/underflow pre-check is
+  not yet verified (table dump pending, Unknowns #1); for an
+  empty body the gate passes trivially either way.
+- Rest is a *process*, not an instant: Rest() starts it;
+  completion (HP and spell uses restored, module
+  OnPlayerRest) lands seconds later — witnesses wait for
+  completion, not for the send.
+- Area NoRest flags and nearby enemies gate it server-side
+  (an S2C `SendServerToPlayerUpdateAreaNoRestFlag` exists).
+
+## Framing
+
+The shipped Input builders (`build_input_walk_to`, follow,
+turn-on-spot) send the **length-fielded form with a trailing
+zero byte** in the counted body (the SetReadMessage boundary
+rule, PLAYER.md). Cast/rest/memorize builders follow the same
+construction. The level-up Begin's bare 3-byte form is the
+known exception and does not generalize.
+
+## Capture mining — negative, and why
+
+`~/tapwork/capture.log` (production tap, Dec 4 windows)
+contains handler lines only for chat (33), level-up (37) and
+login (118), and its dispatch breakpoint **logs only majors
+0x02/0x1D by design** (`rig/tap_prod.py`, DispatchBP filter).
+No major-6 traffic of any kind was recorded, so the absence
+of cast/rest frames proves nothing about Glimmer's Lueur
+session — the tap was blind to major 6. No cast or rest
+capture exists anywhere in the project or in tapwork. First
+wire bytes must come from a dedicated capture (probe step 1)
+or from construction + live effect, the way level-up closed.
+
+## S2C witnesses available to a probe
+
+- The spike's engine log (cast attempts and rest events
+  surface there, as chat/level-up activity already does).
+- The (5, 1) object stream: PlayerUpdate records carry
+  spell-panel and action data in the undecoded region; a cast
+  and a rest completion should both move the acting
+  creature's records.
+- The saved `.bic` after logout — memorized slots' used
+  flags and HP are ground truth for a consumed cast and for
+  a completed rest (the level-up lane's .bic-is-truth rule).
+- Feedback messages on refusal paths (above).
+
+## Unknowns
+
+1. **Jump-table confirmation.** The table at 0xb4d76c has not
+   been dumped from the binary file (nwserver.asm carries no
+   .rodata dump). The minor↔block mapping rests on spec order
+   + per-block semantics, which agree at every checked point.
+   Dump path: readelf/objdump -s on the nwserver binary from
+   the spike image, or gdb against a *copy* — never against
+   the live process.
+2. **Cast byte roles.** domain_level vs meta_type order is
+   spec-given; the binary's test of byte 3 against
+   CNWSpell+0x18c is consistent with meta_type but not proof.
+   A prepared (wizard) vs spontaneous (sorcerer) probe pair
+   separates them.
+3. **spell_target_type WORD semantics** (the GUI radial's
+   targeting mode). Values unknown; a flags=0 self-cast still
+   reads the WORD — start at 0.
+4. **Placement gate.** Whether a protocol seat's creature
+   passes the cast case's creature/area checks the way an
+   un-placed creature silently failed WalkTo (PLAYER.md,
+   Movement). Placement choreography is solved now, but the
+   first probe must use a properly placed seat regardless.
+5. **Rest timing/rules** on the spike module (rest duration,
+   interruption) — read from module state at probe time.
+
+## Probe plan (next pass)
+
+1. **Capture first (preferred).** A tap variant of
+   `rig/tap_prod.py` with the DispatchBP filter widened to
+   major 0x06 plus a ProdBP on
+   `HandlePlayerToServerInputMessage` — **symbol breakpoints
+   only** (the Dec 4 guardrail) — armed while a GUI wizard
+   (Lueur) casts one self-buff and rests once. Ground-truth
+   bytes for (6, 0x12) and (6, 0x0D), framing included.
+   Coordinate the window so the tap lane's seats are the
+   only other traffic; no server restart needed.
+2. **Or construction-first** (the level-up pattern):
+   `build_input_cast_spell` / `build_input_rest` /
+   `build_input_memorize_spell` / `build_input_unmemorize_spell`
+   in protocol.py with unit tests pinning the spec layouts;
+   `PlayerSession.cast_spell()` / `rest()` behind
+   `_check_in_world`. Probe on a placed spellcasting seat:
+   self-cast with flags=0, witness = engine log + .bic
+   uses-left delta after logout; then (6, 0x0D), witness =
+   uses/HP restored in the .bic. One new message per probe
+   step; never batch-send variants.
+3. **Then, in order:** target-object cast (flags 0x1),
+   position cast (flags 0x2), spontaneous cast (flags 0x4),
+   memorize/unmemorize round-trip, item cast (6, 0x23). Each
+   lands as builder + test + PLAYER.md note, like prior lanes.
+
+## Side observation (not this lane)
+
+`build_input_follow` is documented as FollowMe (6, 27); the
+spec names (6, 0x1B) `InputAssociateCommand` (associate
+OBJECTID + INT command), and the builder's constant INT -5
+reads as an associate command id. The wire form may be right
+under the wrong name — worth the movement lane re-checking
+its label.
