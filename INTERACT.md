@@ -456,3 +456,237 @@ session methods, reply parser and unit tests are in
 the tree and byte-verified against the binary's read
 sequences, but no `player_examine` / `player_use`
 MCP tool should ship on them yet.
+
+## Third pass (2026-12-06): valid target obtained — target validity was not the blocker; use queues, examine still silent
+
+Evidence: `data/probe-20261206/interact_dmvisit.json`,
+`interact_dmvisit2.json`, `interact_pair.json`,
+`interact_pair2.json` (rig phases `dmvisit`,
+`dmvisit2`, `pair`, `pair2` in
+`rig/interact_probe.py`). Probe seat throughout:
+taptest3 / legalplayer3, tediagine.bic parked for
+the runs and restored after (sha256 verified
+`e11e81a2…`). Spike only; no restarts; the
+production tap was not touched; no instrumentation
+was used.
+
+### Path (a) — the DM seat cannot place a witness
+
+- **The DM client's own action paths are dead with
+  the current bridge consumer — confirmed
+  firsthand.** `dm_spawn` (resref `commoner003` at
+  the Hall entry cluster) queued bridge row 170 →
+  refused `unknown action: spawn`. `dm_jump`
+  (target `RGX_MOUTHPIECE`) queued row 171 →
+  refused `unknown action: jump`. The consumer's
+  verb set is exactly move / speak / follow / wait /
+  attack; every DM verb outside it refuses the same
+  way.
+- **The DM avatar is not in the player area.** The
+  DM seat was cycled (disconnect, two ghost-login
+  refusals at BNCS, third attempt in) while the
+  probe seat watched the Hall: Merrick's load-in
+  produced **no (5,1) entry** in the watching seat,
+  the probe's shout was **not heard** by the DM
+  session (`dm_chat` empty on the fresh connection),
+  and examine of Merrick's roster oid (both
+  spellings) drew nothing. Whether the DM avatar
+  lands in a different area or DM creatures simply
+  do not surface to player seats, the DM seat cannot
+  put a witnessable creature in front of a protocol
+  player seat. Path (a)'s DM branch is closed.
+- **A bridge-moved static NPC never streams
+  either.** The Settings Adjuster
+  (`dmfi_start_area_setting_npc`, a Hall NPC with a
+  unique tag) was bridge-moved ~26 m across the
+  probe seat's own area four times (rows 172–175,
+  all `done: move`). It never appeared in the
+  probe's (5,1) table. The stream's relevance model
+  is now clear: a protocol client receives its own
+  creature, the entry-sync area pairs of areas it
+  loads into, and updates for creatures whose
+  actions broadcast — **pre-existing statics are
+  never added to its object list, and a creature
+  that merely loads in does not stream to occupants
+  already present** (the pair run below proves the
+  load-in half: B's connect produced no entry in
+  A's table; B's *turn* did).
+
+### The pair experiment — a guaranteed-valid target
+
+Seat B (bot4 / Legal4, an unassigned rig fixture)
+connected second and landed at the entry cluster
+beside the probe seat. Same-area validity is
+proven four independent ways: B appears in A's
+roster (oid 0x7FFFFFE5); A **heard B's shout**,
+whose full-form tail carries B's position; B's
+TurnOnSpot produced B's entry in A's (5,1) table;
+and A's use sends (below) produced server action
+records naming B's oid. Against that target:
+
+- **Examine (6, 0x05): still zero replies** — by
+  roster oid and by stream oid, in both spellings,
+  in three states (fresh load-in, after B turned /
+  was perceived, after B spoke), plus the bare
+  framing form. Running total across all passes:
+  ~470 examine sends, zero (0x1B) frames, zero
+  chat-fallback answers. **The pass-2 conclusion
+  ("the failure sits in target resolution") is
+  falsified: target validity was never the
+  blocker.**
+- **Use (6, 0x0B): the action queues — proven at
+  the wire level.** Bit bytes 0x40, 0x00 and 0x80
+  each drew an immediate (5,1) UpdateObject for
+  the *acting* creature with mask 0x42 whose 0x40
+  group embeds the target's wire oid (0xFFFFFFE5 =
+  B) — the server accepted the message, resolved
+  the target, and queued `AddUseObjectAction`
+  with it (fixture: `USE_ACTION_STATE` in
+  `tests/test_object_stream.py`; the parser does
+  not decode the 0x40 action group yet — its
+  derived "target" for this record shape is a
+  known misread, recorded as a parser TODO). No
+  walk or visible effect followed because the two
+  creatures were co-located at the entry cluster
+  and a conversation-less creature target
+  completes silently at zero range.
+- **0xC0 (both bits set) queued nothing** — no
+  action record, no effect. The both-bits form
+  takes the close-inventory branch and never
+  reaches the action. Practical consequence: the
+  shipped default stays 0x40, 0x00 is an accepted
+  radial-style form, and 0xC0 must never be sent.
+  The one discrimination still open is 0x40 vs
+  0x00: both queue the action, and only the
+  left_click branch signals the module-visible
+  CScriptEvent 0x2a first — telling them apart
+  needs a scripted target that logs the event
+  (the Heroes' Stone is the natural witness once
+  its oid is obtainable; see path (b)).
+
+### Examine — the chain is verified end to end; the failure is a runtime state
+
+Because the target excuse is gone, the whole
+examine path was re-read in the binary — and the
+binary was first proven to be the *running* one
+(md5 of the spike's live `nwserver`
+`0fa8c362…` == the binwork copy all offsets come
+from):
+
+- `ReadOBJECTIDServer` @0x543320: 4-byte read at
+  the message cursor, result masked with
+  0x7FFFFFFF, returns 0 on overrun. (The matching
+  writer ORs in `LISTTYPE_MASK` — the stream's
+  wire spellings; the reader mask makes the two
+  spellings converge, as pass 2 found.)
+- `CGameObjectArray::GetGameObject` @0xaa79d0:
+  open hash on the masked id; the bucket region is
+  selected by the query id's bit 31, which the
+  reader mask has already cleared — lookups always
+  search region 0, where live objects are stored.
+  Returns 0 (the `SUCCESS` byte) on a hit.
+- The case @0x666b38: read oid → overflow check →
+  underflow check → r14 (caller creature) non-null
+  → `GetGameObject` must return SUCCESS → type
+  byte at object +0x0c dispatches via the table at
+  0xb4d824 (decoded in full: 5 creature →
+  0x66747b, 6 item → 0x667455, 7 → trap UseSkill
+  path 0x6673f7, 8 → chat fallback 0x667c68,
+  9 placeable → 0x6673e0, 10 door → 0x6673c1).
+  **No perception check, no area check, no
+  last-update-object check anywhere in the case.**
+- The creature branch @0x66747b is an unconditional
+  call to `SendServerToPlayerExamineGui_
+  CreatureData(player, oid)`.
+- The sender @0x5ce3f0: reads a net-layer
+  PlayerInfo flag (non-fatal either way), resolves
+  the target through the same array (SUCCESS
+  required), requires the target's vtable +0x68
+  sub-object non-null, calls
+  `CNWSPlayer::GetLastUpdateObject(target_oid)` —
+  the create-on-demand accessor from the level-up
+  lane, **not a gate** — then `CreateWriteMessage`
+  and the panel field writes. No examiner-state
+  gate exists in the sender's head.
+
+Every statically visible link is sound, the
+construction is byte-identical in shape to the
+proven Use message, the dispatcher gate is shared
+with working verbs, and the target was valid.
+The wire still stays silent. The remaining
+explanations are runtime states static analysis
+cannot see (a per-connection or per-player flag
+set by the real client's login/entry traffic that
+our choreography does not reproduce). The one
+instrument that can see the case execute — a
+symbol breakpoint on
+`HandlePlayerToServerInputMessage` or on the
+examine case in a live session — was left for a
+deliberate call: this pass's guardrails kept the
+production tap untouched, and a second attach on
+the spike has frozen it before. Recommendation:
+run that breakpoint session **inside the run #94
+window**, when the spike is already being
+restarted and seats re-proven, and let its result
+decide whether examine is a one-flag fix or a
+dead verb for protocol seats.
+
+### Path (b) — bridge `inspect` / `spawn` verbs (spec for the #94 window; not built)
+
+One contained change to the module-side consumer
+(`rgx_bridge_poll.nss`), reusing the existing
+queue columns and result write-back:
+
+- **`inspect`**: `actor_tag` unused;
+  `target_tag` = the object to resolve. Handler:
+  `oT = GetObjectByTag(target_tag)`; on success
+  write `result = "oid:" + ObjectToString(oT)`
+  (NWScript's `ObjectToString` returns the live
+  object id as a hex string) plus type/area/
+  position in the same string; on failure the
+  existing `refused` path with reason
+  `no such tag`. ~10 lines in the verb dispatch.
+- **`spawn`**: `param` = creature resref;
+  `location` = the existing `area_tag:x:y:z`
+  encoding. Handler: `CreateObject(
+  OBJECT_TYPE_CREATURE, param, lLoc)` and
+  `result = "oid:" + ObjectToString(oNew)`.
+  ~8 lines.
+- No schema change, no new table, no NWNX
+  dependency; the harness fixture pattern the
+  module already uses covers both verbs.
+
+What it buys: a guaranteed-valid oid source on
+demand — `inspect` names the Heroes' Stone, the
+Hall doors and Célie by tag (placeable/door
+examine targets, and the stone is the scripted
+witness that pins the use bit via its 0x2a
+event), and `spawn` places a creature at a
+*chosen distance* from a watching seat, giving
+Use its missing walk witness.
+
+### Deployment drift (probe-rig note)
+
+The xps-1 deployed `src/` tree diverges from this
+repo's HEAD in both directions (it lacks `rest()`
+and `build_input_rest`, among other deltas, while
+carrying the examine/use session methods). Probes
+ran against the deployed tree with inline builders
+where needed. Do not overwrite the xps-1 tree from
+the repo without a seat-migration plan — the
+hosted seats run from it.
+
+### Status after pass 3
+
+- **`player_use`: shippable** on the queue-level
+  proof (default bit byte 0x40; 0xC0 documented as
+  a trap). The walk/effect witness on a
+  non-colocated or scripted target remains as a
+  post-ship confirmation via path (b).
+- **`player_examine`: still blocked, do not
+  ship.** Not the target, not the framing, not
+  any gate visible in the binary. Next decisive
+  step is the #94-window breakpoint session;
+  path (b) lands in the same window and unblocks
+  the placeable/door examines and the use bit pin
+  regardless of what the breakpoint finds.

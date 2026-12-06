@@ -1,0 +1,89 @@
+{
+ "phase": "pair2",
+ "steps": [
+  {
+   "window": "rest_control",
+   "frames": [],
+   "frame_kinds": {
+    "1,3": 1,
+    "17,2": 1,
+    "49,3": 3,
+    "18,11": 4,
+    "5,1": 2,
+    "9,5": 1
+   },
+   "examine_replies": []
+  },
+  {
+   "window": "examine_roster_form",
+   "frames": [],
+   "frame_kinds": {
+    "1,3": 1,
+    "17,2": 1,
+    "49,3": 3,
+    "18,11": 4,
+    "5,1": 2,
+    "9,5": 1,
+    "54,2": 1
+   },
+   "examine_replies": []
+  },
+  {
+   "window": "examine_wire_form",
+   "frames": [],
+   "frame_kinds": {
+    "1,3": 1,
+    "17,2": 1,
+    "49,3": 3,
+    "18,11": 4,
+    "5,1": 2,
+    "9,5": 1,
+    "54,2": 3
+   },
+   "examine_replies": []
+  },
+  {
+   "window": "examine_after_turn",
+   "frames": [],
+   "frame_kinds": {
+    "1,3": 1,
+    "17,2": 1,
+    "49,3": 3,
+    "18,11": 4,
+    "5,1": 2,
+    "9,5": 1,
+    "54,2": 5
+   },
+   "examine_replies": []
+  }
+ ],
+ "b_roster_entry": {
+  "object_id": 2147483621,
+  "first_name": "Legal4",
+  "last_name": "",
+  "name": "Legal4",
+  "portrait": "po_shkitsune9t_",
+  "class_id": 3,
+  "age_s": 3.0
+ },
+ "a_stream_after_turn": [
+  {
+   "object_id": 2054489412,
+   "wire_oid": 2054489412,
+   "kind": "area",
+   "position": null,
+   "target": null,
+   "updates": 2,
+   "age_s": 30.4
+  },
+  {
+   "object_id": 2054423876,
+   "wire_oid": 2054423876,
+   "kind": "area",
+   "position": null,
+   "target": null,
+   "updates": 2,
+   "age_s": 30.4
+  }
+ ]
+}

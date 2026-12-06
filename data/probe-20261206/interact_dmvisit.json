@@ -1,0 +1,59 @@
+{
+ "phase": "dmvisit",
+ "steps": [
+  {
+   "dm_disconnect": "Disconnected. The server reaps the vanished session after ~75-95 s; an immediate reconnect with the same CD key may be refused until then."
+  },
+  {
+   "dm_connect_attempt": 1,
+   "out": "unexpected login reply (8 B)"
+  },
+  {
+   "dm_connect_attempt": 2,
+   "out": "unexpected login reply (8 B)"
+  },
+  {
+   "dm_connect_attempt": 3,
+   "out": "Connected and in-world as DM 'saskia'.\nServer: Rougaroux - Port Chene Test (module: rougaroux_portchene_test) at 127.0.0.1:51220.\nSelected character: merrickdupelade (entry requested)\nBridge DB: /home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee"
+  }
+ ],
+ "baseline": {
+  "stream": [
+   {
+    "object_id": 2147483645,
+    "wire_oid": 4294967293,
+    "kind": "creature",
+    "position": null,
+    "target": null,
+    "updates": 1,
+    "age_s": 6.4
+   }
+  ],
+  "roster": [
+   {
+    "object_id": 2147483645,
+    "first_name": "Tharivol",
+    "last_name": "Ironhelm",
+    "name": "Tharivol Ironhelm",
+    "portrait": "po_shkitsune9t_",
+    "class_id": 3,
+    "age_s": 22.0
+   },
+   {
+    "object_id": 2147483633,
+    "first_name": "Eltharion",
+    "last_name": "Moonwatcher",
+    "name": "Eltharion Moonwatcher",
+    "portrait": "po_shkitsune9t_",
+    "class_id": 3,
+    "age_s": 22.0
+   }
+  ],
+  "own": {
+   "name": "Tharivol Ironhelm",
+   "resref": "legalplayer3",
+   "object_id": 2147483645
+  }
+ },
+ "dm_roster_before": "Roster for Rougaroux - Port Chene Test (module: rougaroux_portchene_test): 4 character(s) reported in-world.\n- Eltharion Moonwatcher - Druid (class 3), portrait po_shkitsune9t_, object 0x7fffffff - last reported 152543.4 s ago\n- Merrick du Pelades - Ranger (class 7), portrait po_hu_m_14_, object 0x7ffffffe - last reported 152589.7 s ago\n- Tharivol Ironhelm - Druid (class 3), portrait po_shkitsune9t_, object 0x7ffffffd - reported by this pull\n- Eltharion Moonwatcher - Druid (class 3), portrait po_shkitsune9t_, object 0x7ffffff1 - last reported 2767.4 s ago\nNotes: the PlayModule roster message (31, 03) carries name, portrait, first class and object id only - no area or position, so it witnesses presence, not location. The list is accumulated from the server's join pushes (the full set at connect, each new arrival as it joins); a (31, 01) pull refreshes only the most recently joined character, so it is a freshness probe for the newest arrival, not a re-list. There is no leave message: a departed character lingers through the server's reap window (~75-95 s) - cross-check dm_who's count, since a roster entry with no matching connection is a ghost (observed live: a playtest character still listed after her session had ended)."
+}

@@ -78,6 +78,19 @@ PLACEABLE_SYNC = bytes.fromhex(
 WALK_START_EAST = bytes.fromhex(
     "5005012b0000005505dbffffff47000000e813730e0f0faa"
     "0000803f0200000100a8169f0effff01000001a3")
+# Pass 3 (2026-12-06, probe pair run): the acting
+# creature's own copy of its UseObject action state,
+# broadcast when a (6, 0x0B) use queued the action.
+# Mask 0x42: no position group; the 0x40 group carries
+# the action data - the target's wire oid (0xFFFFFFE5,
+# the used creature) is embedded at group offset 1.
+# The parser does not decode the 0x40 group; the
+# record surfaces with position None (the "target"
+# field it derives from this group is a known misread
+# and is deliberately not pinned here).
+USE_ACTION_STATE = bytes.fromhex(
+    "500501160000005505fdffffff42000000d7e5ffffff"
+    "ffffff1a0000014a")
 
 
 def main():
@@ -133,6 +146,13 @@ def main():
     recs = parse_object_update(WALK_START_EAST)
     assert recs[0]["position"] == (50.96, 36.99), recs
     assert recs[0]["target"] == (58.0, 37.43), recs
+
+    recs = parse_object_update(USE_ACTION_STATE)
+    assert len(recs) == 1, recs
+    assert recs[0]["kind"] == "update_object", recs
+    assert recs[0]["object_id"] == 0x7FFFFFFD, recs
+    assert recs[0]["mask"] == 0x42, recs
+    assert recs[0]["position"] is None, recs
 
     # Session level: the same payloads through the
     # recorder land in the perception snapshot - the

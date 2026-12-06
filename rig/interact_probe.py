@@ -25,6 +25,7 @@ Every phase writes its evidence JSON under
 """
 import json
 import sqlite3
+import struct
 import sys
 import time
 
@@ -700,9 +701,885 @@ def phase_visit():
     print("done", flush=True)
 
 
+DM_REMOTE = ["python3", "/home/saskia/nwn-dm-mcp/tools/dm_remote.py"]
+NPC_TAG = "dmfi_start_area_setting_npc"     # the Settings Adjuster
+NPC_HOME = "dmfi_start_area:75.2:55.3:0"    # its authored spot
+NPC_NEAR = "dmfi_start_area:57:37:0"        # ~3.6 m from the seat
+
+
+def _dm_call(*argv):
+    import subprocess
+    p = subprocess.run(DM_REMOTE + list(argv),
+                       capture_output=True, text=True, timeout=280)
+    return ((p.stdout or "") + (p.stderr or "")).strip()
+
+
+def _dm_in_world():
+    try:
+        return "phase: in-world" in _dm_call("status")
+    except Exception:
+        return False
+
+
+def _stream_map(s):
+    return {e["object_id"]: e for e in s.object_stream_snapshot()}
+
+
+def stream_entry(s, oid):
+    for e in s.object_stream_snapshot():
+        if e["object_id"] == oid:
+            return e
+    return None
+
+
+def entry_pos(s, oid):
+    e = stream_entry(s, oid)
+    return e["position"] if e else None
+
+
+def probe_examine(s, oid, label, log):
+    """Examine one oid - the stream (wire) form first, the
+    roster (masked) form as fallback. Returns the parsed
+    replies; every reply's raw body is kept for fixtures."""
+    forms = []
+    for form in (oid, oid & 0x7FFFFFFF, oid | 0x80000000):
+        if form not in forms:
+            forms.append(form)
+    seen = []
+    for form in forms:
+        mark = len(s.examine_replies)
+        s.examine(form)
+        time.sleep(4)
+        for r in s.examine_replies[mark:]:
+            seen.append({"form": "0x%08x" % form,
+                         **parse_reply(r)})
+        if seen:
+            break
+    log.append({"step": label, "oid": "0x%08x" % oid,
+                "replies": seen})
+    print("examine %s 0x%08x -> %s"
+          % (label, oid,
+             [(r.get("kind"), r.get("strings")) for r in seen]),
+          flush=True)
+    return seen
+
+
+def probe_use_sweep(s, oid, label, log, window=10.0,
+                    bits_seq=(0x40, 0x00, 0x80, 0xC0)):
+    """The Use bit sweep on one target, with the witness
+    set recorded per variant: census deltas, new census
+    events, server texts, the seat's own position (stream
+    + location record) and the target's stream entry."""
+    own = s.perception_snapshot()["own"]["object_id"]
+    results = []
+    for bits in bits_seq:
+        mark_kinds = dict(s.kind_counts)
+        mark_census = len(s.census)
+        mark_texts = len(list(s.server_messages))
+        before = {"stream": entry_pos(s, own), "db": db_pos()}
+        s.use_object(oid, bit_byte=bits)
+        time.sleep(window)
+        entry = {
+            "bits": bits,
+            "kinds_delta": kinds_delta(s, mark_kinds),
+            "new_events": s.census[mark_census:],
+            "texts": [e.get("text") for e
+                      in list(s.server_messages)][mark_texts:],
+            "pos_before": before,
+            "pos_after": {"stream": entry_pos(s, own),
+                          "db": db_pos()},
+            "target_entry": stream_entry(s, oid)}
+        results.append(entry)
+        print("use %s 0x%08x bits 0x%02x -> kinds %s texts %s "
+              "pos %s -> %s"
+              % (label, oid, bits, entry["kinds_delta"],
+                 entry["texts"], before["stream"],
+                 entry["pos_after"]["stream"]), flush=True)
+    log.append({"step": label, "oid": "0x%08x" % oid,
+                "sweep": results})
+    return results
+
+
+def phase_dmvisit():
+    """Guaranteed-valid targets, at last (INTERACT.md,
+    third pass). Two independent target sources, one run:
+
+    A. The DM seat cycle: disconnect Saskia's DM seat and
+       reconnect it through its own driver. The DM avatar
+       re-loads at the module entry point; this seat is
+       sitting at the entry cluster in the Hall, so the
+       avatar's load-in should stream its creature oid
+       here (occupants receive a loading creature's sync).
+       The same load-in may re-sync the Hall's area
+       objects (the Dec 4 door pair) to this seat.
+    B. A bridge move of the Hall's Settings Adjuster
+       (unique authored tag) to a spot beside the seat:
+       the bridge consumer resolves any tag, the walk
+       streams UpdateObject records, and the NPC's oid is
+       then certainly valid and same-area. It is moved
+       back to its authored spot at the end.
+
+    Then: examine every obtained creature (expect
+    (0x1B, 0x03)), the Use bit sweep on each, and for any
+    door oid the examine/use/doorstate sequence with raw
+    reply bodies kept for the state-field diff."""
+    log = {"phase": "dmvisit", "steps": []}
+
+    def save():
+        with open(OUT + "/interact_dmvisit.json", "w") as f:
+            json.dump(log, f, indent=1, default=str)
+
+    s = connect()
+    wait_stream(s)
+    time.sleep(3)
+    own = s.perception_snapshot()["own"]["object_id"]
+    baseline = _stream_map(s)
+    known = set(baseline)
+    new_entries = []
+    log["baseline"] = {"stream": s.object_stream_snapshot(),
+                       "roster": s.roster_snapshot(),
+                       "own": s.perception_snapshot()["own"]}
+    log["dm_roster_before"] = _dm_call("call", "dm_roster")
+    save()
+    print("baseline stream:", sorted(hex(k) for k in known),
+          flush=True)
+
+    def watch(seconds, grace=45.0):
+        t0 = time.time()
+        creature_at = None
+        while time.time() - t0 < seconds:
+            for oid, e in _stream_map(s).items():
+                if oid not in known:
+                    known.add(oid)
+                    rec = {"entry": e}
+                    new_entries.append(rec)
+                    log["steps"].append({"new_entry": e})
+                    print("NEW ENTRY kind=%s oid=0x%08x pos=%s"
+                          % (e["kind"], oid, e["position"]),
+                          flush=True)
+                    if e["kind"] == "creature" \
+                            and creature_at is None:
+                        creature_at = time.time() - t0
+            if creature_at is not None and \
+                    time.time() - t0 > creature_at + grace:
+                break
+            time.sleep(2)
+        save()
+
+    # ---- A. the DM cycle
+    log["steps"].append(
+        {"dm_disconnect": _dm_call("call", "dm_disconnect")[-300:]})
+    save()
+    print("DM disconnected; cycling reconnects", flush=True)
+    deadline = time.time() + 420
+    attempt = 0
+    while time.time() < deadline:
+        if not _dm_in_world():
+            attempt += 1
+            out = _dm_call("call", "dm_connect", "--args",
+                           "{\"port\": 51220}")
+            log["steps"].append({"dm_connect_attempt": attempt,
+                                 "out": out[-300:]})
+            save()
+            print("dm_connect attempt", attempt, flush=True)
+        watch(45)
+        if any(e["entry"]["kind"] == "creature"
+               for e in new_entries):
+            break
+    log["dm_in_world_after"] = _dm_in_world()
+    log["dm_roster_after"] = _dm_call("call", "dm_roster")
+    save()
+    print("DM watch done; new entries:",
+          [(e["entry"]["kind"], hex(e["entry"]["object_id"]))
+           for e in new_entries], flush=True)
+
+    # ---- B. the Adjuster walk
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_NEAR)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_move_row": row})
+    save()
+    print("npc move row:", row, flush=True)
+    watch(120)
+
+    creatures = [e["entry"] for e in new_entries
+                 if e["entry"]["kind"] == "creature"]
+    areas = [e["entry"] for e in new_entries
+             if e["entry"]["kind"] == "area"]
+    areas += [e for e in log["baseline"]["stream"]
+              if e["kind"] == "area"]
+    log["targets"] = {"creatures": creatures, "areas": areas}
+    save()
+    print("targets: creatures=%s areas=%s"
+          % ([hex(e["object_id"]) for e in creatures],
+             [hex(e["object_id"]) for e in areas]), flush=True)
+
+    # ---- C. examine everything first (immediate replies)
+    for e in creatures:
+        probe_examine(s, e["wire_oid"], "examine_creature",
+                      log["steps"])
+        save()
+    door = None
+    door_base = None
+    for e in areas[:4]:
+        got = probe_examine(s, e["wire_oid"], "examine_area",
+                            log["steps"])
+        save()
+        for r in got:
+            if r.get("kind") == "door":
+                door = e["wire_oid"]
+                door_base = r["raw"]
+                break
+        if door is not None:
+            break
+    log["door"] = {"oid": ("0x%08x" % door) if door else None,
+                   "baseline_raw": door_base}
+    save()
+
+    # ---- D. use sweeps on the creatures
+    for e in creatures:
+        probe_use_sweep(s, e["wire_oid"], "use_creature",
+                        log["steps"])
+        save()
+
+    # ---- E. the door sequence
+    if door is not None:
+        dlog = {"oid": "0x%08x" % door, "baseline": door_base,
+                "uses": [], "words": []}
+
+        def reexamine():
+            mark = len(s.examine_replies)
+            s.examine(door)
+            time.sleep(4)
+            for r in s.examine_replies[mark:]:
+                p = parse_reply(r)
+                if p and p.get("kind") == "door":
+                    return p["raw"]
+            return None
+
+        changed_by = None
+        for bits in (0x40, 0x00, 0x80, 0xC0):
+            mark_kinds = dict(s.kind_counts)
+            s.use_object(door, bit_byte=bits)
+            time.sleep(8)
+            raw = reexamine()
+            dlog["uses"].append(
+                {"bits": bits,
+                 "kinds_delta": kinds_delta(s, mark_kinds),
+                 "raw_after": raw,
+                 "changed": raw is not None
+                 and raw != door_base})
+            print("door use bits 0x%02x -> changed %s"
+                  % (bits, dlog["uses"][-1]["changed"]),
+                  flush=True)
+            save()
+            if dlog["uses"][-1]["changed"]:
+                changed_by = bits
+                break
+        dlog["changed_by"] = changed_by
+        cur = dlog["uses"][-1]["raw_after"] if dlog["uses"] \
+            else door_base
+        for word in (0, 1, 2):
+            mark_kinds = dict(s.kind_counts)
+            s.change_door_state(door, word)
+            time.sleep(6)
+            raw = reexamine()
+            dlog["words"].append(
+                {"word": word,
+                 "kinds_delta": kinds_delta(s, mark_kinds),
+                 "raw_after": raw,
+                 "changed_vs_prev": raw is not None
+                 and raw != cur})
+            print("door word %d -> changed %s"
+                  % (word, dlog["words"][-1]["changed_vs_prev"]),
+                  flush=True)
+            if raw is not None:
+                cur = raw
+            save()
+        log["door_seq"] = dlog
+        save()
+
+    # ---- F. put the Adjuster back, then leave
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_HOME)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_home_row": row})
+    log["final_stream"] = s.object_stream_snapshot()
+    log["census_counts"] = {"%d,%d" % k: v
+                            for k, v in s.kind_counts.items()}
+    save()
+    s.disconnect()
+    print("done", flush=True)
+
+
+def phase_dmvisit2():
+    """Third pass, second run: Merrick is already back
+    in-world (the dmvisit DM cycle landed him). His oid is
+    in this seat's roster - examine it directly, and use a
+    shout heard (or not) by the DM session as an
+    independent same-area test. Then the Adjuster walk
+    for a stream-delivered target, sweeps on whatever
+    creature oids were obtained, and the door sequence
+    for any area entry that answers as a door."""
+    log = {"phase": "dmvisit2", "steps": []}
+
+    def save():
+        with open(OUT + "/interact_dmvisit2.json", "w") as f:
+            json.dump(log, f, indent=1, default=str)
+
+    s = connect()
+    wait_stream(s)
+    time.sleep(3)
+    baseline = _stream_map(s)
+    known = set(baseline)
+    new_entries = []
+    log["baseline"] = {"stream": s.object_stream_snapshot(),
+                       "roster": s.roster_snapshot(),
+                       "own": s.perception_snapshot()["own"]}
+    save()
+
+    def watch(seconds, grace=30.0):
+        t0 = time.time()
+        creature_at = None
+        while time.time() - t0 < seconds:
+            for oid, e in _stream_map(s).items():
+                if oid not in known:
+                    known.add(oid)
+                    new_entries.append({"entry": e})
+                    log["steps"].append({"new_entry": e})
+                    print("NEW ENTRY kind=%s oid=0x%08x pos=%s"
+                          % (e["kind"], oid, e["position"]),
+                          flush=True)
+                    if e["kind"] == "creature" \
+                            and creature_at is None:
+                        creature_at = time.time() - t0
+            if creature_at is not None and \
+                    time.time() - t0 > creature_at + grace:
+                break
+            time.sleep(2)
+        save()
+
+    # ---- A. Merrick via the roster
+    merrick = None
+    for e in s.roster_snapshot():
+        if "merrick" in (e.get("name") or "").lower():
+            merrick = e
+    log["merrick_roster"] = merrick
+    save()
+    print("merrick roster:", merrick, flush=True)
+    if merrick:
+        probe_examine(s, merrick["object_id"],
+                      "examine_merrick_roster", log["steps"])
+        save()
+    # Same-area test: the DM session hears area shouts.
+    s.shout("DMVISIT2 AREA MARKER")
+    time.sleep(6)
+    dm_chat = _dm_call("call", "dm_chat", "--args",
+                       "{\"limit\": 30}")
+    log["dm_heard_marker"] = "DMVISIT2 AREA MARKER" in dm_chat
+    log["steps"].append({"dm_chat_tail": dm_chat[-600:]})
+    save()
+    print("dm heard marker:", log["dm_heard_marker"], flush=True)
+
+    # ---- B. the Adjuster walk
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_NEAR)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_move_row": row})
+    save()
+    print("npc move row:", row, flush=True)
+    watch(150)
+
+    creatures = [e["entry"] for e in new_entries
+                 if e["entry"]["kind"] == "creature"]
+    areas = [e["entry"] for e in new_entries
+             if e["entry"]["kind"] == "area"]
+    areas += [e for e in log["baseline"]["stream"]
+              if e["kind"] == "area"]
+    log["targets"] = {"creatures": creatures, "areas": areas}
+    save()
+    print("targets: creatures=%s areas=%s"
+          % ([hex(e["object_id"]) for e in creatures],
+             [hex(e["object_id"]) for e in areas]), flush=True)
+
+    # ---- C. examine the stream creatures
+    for e in creatures:
+        probe_examine(s, e["wire_oid"], "examine_creature",
+                      log["steps"])
+        save()
+
+    # ---- D. doors: first area entry that answers as one
+    door = None
+    door_base = None
+    for e in areas[:4]:
+        got = probe_examine(s, e["wire_oid"], "examine_area",
+                            log["steps"])
+        save()
+        for r in got:
+            if r.get("kind") == "door":
+                door = e["wire_oid"]
+                door_base = r["raw"]
+                break
+        if door is not None:
+            break
+    log["door"] = {"oid": ("0x%08x" % door) if door else None,
+                   "baseline_raw": door_base}
+    save()
+
+    # ---- E. use sweeps: stream creatures, then Merrick
+    for e in creatures:
+        probe_use_sweep(s, e["wire_oid"], "use_creature",
+                        log["steps"])
+        save()
+    if merrick:
+        probe_use_sweep(s, merrick["object_id"],
+                        "use_merrick", log["steps"],
+                        window=8.0)
+        save()
+
+    # ---- F. the door sequence
+    if door is not None:
+        dlog = {"oid": "0x%08x" % door, "baseline": door_base,
+                "uses": [], "words": []}
+
+        def reexamine():
+            mark = len(s.examine_replies)
+            s.examine(door)
+            time.sleep(4)
+            for r in s.examine_replies[mark:]:
+                p = parse_reply(r)
+                if p and p.get("kind") == "door":
+                    return p["raw"]
+            return None
+
+        changed_by = None
+        for bits in (0x40, 0x00, 0x80, 0xC0):
+            mark_kinds = dict(s.kind_counts)
+            s.use_object(door, bit_byte=bits)
+            time.sleep(8)
+            raw = reexamine()
+            dlog["uses"].append(
+                {"bits": bits,
+                 "kinds_delta": kinds_delta(s, mark_kinds),
+                 "raw_after": raw,
+                 "changed": raw is not None
+                 and raw != door_base})
+            print("door use bits 0x%02x -> changed %s"
+                  % (bits, dlog["uses"][-1]["changed"]),
+                  flush=True)
+            save()
+            if dlog["uses"][-1]["changed"]:
+                changed_by = bits
+                break
+        dlog["changed_by"] = changed_by
+        cur = dlog["uses"][-1]["raw_after"] if dlog["uses"] \
+            else door_base
+        for word in (0, 1, 2):
+            mark_kinds = dict(s.kind_counts)
+            s.change_door_state(door, word)
+            time.sleep(6)
+            raw = reexamine()
+            dlog["words"].append(
+                {"word": word,
+                 "kinds_delta": kinds_delta(s, mark_kinds),
+                 "raw_after": raw,
+                 "changed_vs_prev": raw is not None
+                 and raw != cur})
+            print("door word %d -> changed %s"
+                  % (word, dlog["words"][-1]["changed_vs_prev"]),
+                  flush=True)
+            if raw is not None:
+                cur = raw
+            save()
+        log["door_seq"] = dlog
+        save()
+
+    # ---- G. put the Adjuster back, then leave
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_HOME)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_home_row": row})
+    log["final_stream"] = s.object_stream_snapshot()
+    log["census_counts"] = {"%d,%d" % k: v
+                            for k, v in s.kind_counts.items()}
+    save()
+    s.disconnect()
+    print("done", flush=True)
+
+
+def connect_as(account, public_id, cdkey_ini, character):
+    cdkey = load_cdkey_token(cdkey_ini)
+    with open("/home/saskia/nwn-dm-mcp-runtime/flood_frames.txt") as f:
+        flood = [bytes.fromhex(ln.strip()) for ln in f if ln.strip()]
+    s = CensusSession()
+    st = s.connect("127.0.0.1", 51220, account, public_id, "",
+                   cdkey, flood, in_world_timeout=45.0,
+                   character=character)
+    print("connect %s: %s %s"
+          % (account, st.get("phase"), st.get("state")), flush=True)
+    return s
+
+
+def phase_pair():
+    """Third pass, third run: the two-seat load-in test.
+
+    dmvisit2's negatives (Merrick via roster: silent;
+    the Adjuster via bridge move: never streamed) share
+    one untested branch - a plain player creature that
+    LOADS IN while a protocol seat watches, the Dec 4
+    perception configuration. Seat A (taptest3) holds
+    the Hall; seat B (bot4 / Legal4, an unassigned rig
+    fixture) connects second and lands at the entry
+    cluster beside A. Every witness is captured raw:
+    A's full census (bodies included) settles whether
+    B's load-in and the Adjuster's walk produced (5, 1)
+    records the parser dropped, or none at all. A then
+    examines B by roster oid and by stream oid, before
+    and after B turns and speaks (perception witnesses),
+    and runs the Use sweep on B."""
+    log = {"phase": "pair", "steps": []}
+
+    def save():
+        with open(OUT + "/interact_pair.json", "w") as f:
+            json.dump(log, f, indent=1, default=str)
+
+    a = connect()
+    wait_stream(a)
+    time.sleep(3)
+    a_known = set(_stream_map(a))
+    log["a_baseline"] = {"stream": a.object_stream_snapshot(),
+                         "roster": a.roster_snapshot()}
+    save()
+    print("A baseline:", sorted(hex(k) for k in a_known),
+          flush=True)
+
+    def a_watch(seconds):
+        t0 = time.time()
+        seen = []
+        while time.time() - t0 < seconds:
+            for oid, e in _stream_map(a).items():
+                if oid not in a_known:
+                    a_known.add(oid)
+                    seen.append(e)
+                    print("A NEW ENTRY kind=%s oid=0x%08x "
+                          "pos=%s" % (e["kind"], oid,
+                                      e["position"]), flush=True)
+            time.sleep(2)
+        log["steps"].append({"a_watch_new": seen})
+        save()
+        return seen
+
+    # ---- 1. the Adjuster walk, with A's census raw
+    mark = len(a.census)
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_NEAR)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_move_row": row})
+    save()
+    a_watch(60)
+    log["steps"].append(
+        {"adjuster_window_census": a.census[mark:]})
+    save()
+
+    # ---- 2. seat B loads in
+    b = None
+    for account in ("bot4", "playbot4"):
+        try:
+            b = connect_as(
+                account, "ADTMLW9U",
+                "/home/saskia/nwn-dm-mcp-runtime/botwork/bot4"
+                "/cdkey.ini", "legalplayer4")
+            log["b_account"] = account
+            break
+        except Exception as e:
+            log["steps"].append(
+                {"b_connect_fail": {"account": account,
+                                    "error": str(e)}})
+            save()
+            print("B connect as %s failed: %s" % (account, e),
+                  flush=True)
+            time.sleep(20)
+    if b is None:
+        log["fatal"] = "seat B never connected"
+        save()
+        a.disconnect()
+        print("done (no B)", flush=True)
+        return
+    wait_stream(b)
+    time.sleep(2)
+    log["b_stream"] = b.object_stream_snapshot()
+    log["b_roster"] = b.roster_snapshot()
+    save()
+    new = a_watch(40)
+    roster_b = None
+    for e in a.roster_snapshot():
+        if "legal4" in (e.get("name") or "").lower():
+            roster_b = e
+    log["a_roster_after_b"] = a.roster_snapshot()
+    log["b_roster_entry"] = roster_b
+    save()
+    print("B roster entry (A view):", roster_b, flush=True)
+    print("A new entries after B load-in:", new, flush=True)
+
+    stream_b = None
+    for e in new:
+        if e["kind"] == "creature":
+            stream_b = e
+    targets = []
+    if roster_b:
+        targets.append(("roster", roster_b["object_id"]))
+    if stream_b and (not roster_b
+                     or stream_b["object_id"]
+                     != roster_b["object_id"]):
+        targets.append(("stream", stream_b["wire_oid"]))
+    elif stream_b:
+        targets.append(("stream", stream_b["wire_oid"]))
+
+    # ---- 3. examine B, then B turns, then B speaks;
+    # examine again after each perception witness
+    for label, oid in targets:
+        probe_examine(a, oid, "examine_b_" + label,
+                      log["steps"])
+        save()
+    b._raw_queue.put(build_input_turn_on_spot(54.0, 200.0))
+    print("B turned", flush=True)
+    time.sleep(12)
+    a_watch(5)
+    for label, oid in targets:
+        probe_examine(a, oid, "examine_b_after_turn_" + label,
+                      log["steps"])
+        save()
+    b.shout("PAIR B MARKER")
+    time.sleep(6)
+    log["a_heard_b"] = [e for e in a.chat_snapshot(50)
+                        if e.get("text") == "PAIR B MARKER"]
+    save()
+    print("A heard B:", bool(log["a_heard_b"]), flush=True)
+    for label, oid in targets:
+        probe_examine(a, oid, "examine_b_after_shout_" + label,
+                      log["steps"])
+        save()
+
+    # ---- 4. use sweep on B (roster oid), B as witness
+    if roster_b:
+        own_b = b.perception_snapshot()["own"]["object_id"]
+        results = []
+        for bits in (0x40, 0x00, 0x80, 0xC0):
+            mk_a = dict(a.kind_counts)
+            mk_b = dict(b.kind_counts)
+            pos_a0 = entry_pos(a, a.perception_snapshot()
+                               ["own"]["object_id"])
+            pos_b0 = entry_pos(b, own_b)
+            a.use_object(roster_b["object_id"], bit_byte=bits)
+            time.sleep(8)
+            results.append({
+                "bits": bits,
+                "a_kinds": kinds_delta(a, mk_a),
+                "b_kinds": kinds_delta(b, mk_b),
+                "a_pos": [pos_a0, entry_pos(
+                    a, a.perception_snapshot()
+                    ["own"]["object_id"])],
+                "b_pos": [pos_b0, entry_pos(b, own_b)],
+                "a_db": db_pos()})
+            print("pair use bits 0x%02x -> A %s B %s apos %s"
+                  % (bits, results[-1]["a_kinds"],
+                     results[-1]["b_kinds"],
+                     results[-1]["a_pos"]), flush=True)
+            save()
+        log["steps"].append({"use_b_sweep": results})
+        save()
+
+    # ---- 5. the Adjuster, if it ever streamed
+    adj = [e for e in a.object_stream_snapshot()
+           if e["kind"] == "creature"
+           and e["object_id"] not in
+           {a.perception_snapshot()["own"]["object_id"]}
+           and (not roster_b
+                or e["object_id"] != roster_b["object_id"])]
+    log["other_creatures"] = adj
+    for e in adj:
+        probe_examine(a, e["wire_oid"], "examine_other",
+                      log["steps"])
+        save()
+
+    # ---- 6. cleanup + full census dump
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag=NPC_TAG,
+                       location=NPC_HOME)
+    row = None
+    for _ in range(15):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    log["steps"].append({"npc_home_row": row})
+    log["a_census"] = a.census
+    log["b_census"] = b.census
+    log["a_census_counts"] = {"%d,%d" % k: v
+                              for k, v in a.kind_counts.items()}
+    log["b_census_counts"] = {"%d,%d" % k: v
+                              for k, v in b.kind_counts.items()}
+    save()
+    b.disconnect()
+    a.disconnect()
+    print("done", flush=True)
+
+
+def phase_pair2():
+    """Third pass, fourth run: the raw-wire examine test.
+
+    pair proved the target (B: same area, perceived,
+    stream-delivered) and the binary proves the case
+    chain (reader mask, GetGameObject, unconditional
+    sender call). What was never watched during an
+    examine send is the raw wire itself: every earlier
+    census hooked the payload path, which only sees
+    submessages the walker dispatches. This run wraps
+    recv_plaintext and logs EVERY frame (type, length,
+    head hex) while A examines B, with a rest send as
+    the same-session dispatcher control and a use send
+    as the second control."""
+    from nwn_dm_mcp.session import NWNSession
+    frames = []
+    orig_recv = NWNSession.recv_plaintext
+
+    def recv_logged(self, timeout=None):
+        data = orig_recv(self, timeout)
+        if data:
+            frames.append({"t": time.time(), "len": len(data),
+                           "sess": id(self),
+                           "head": data[:48].hex()})
+        return data
+
+    NWNSession.recv_plaintext = recv_logged
+    log = {"phase": "pair2", "steps": []}
+
+    def save():
+        with open(OUT + "/interact_pair2.json", "w") as f:
+            json.dump(log, f, indent=1, default=str)
+
+    a = connect()
+    time.sleep(3)
+    b = connect_as("bot4", "ADTMLW9U",
+                   "/home/saskia/nwn-dm-mcp-runtime/botwork/"
+                   "bot4/cdkey.ini", "legalplayer4")
+    time.sleep(3)
+    roster_b = None
+    for e in a.roster_snapshot():
+        if "legal4" in (e.get("name") or "").lower():
+            roster_b = e
+    log["b_roster_entry"] = roster_b
+    save()
+    print("B roster entry:", roster_b, flush=True)
+    if roster_b is None:
+        log["fatal"] = "B not in A roster"
+        save()
+        b.disconnect()
+        a.disconnect()
+        print("done (no B)", flush=True)
+        return
+    oid = roster_b["object_id"]
+
+    a_id = id(a)
+
+    def window(label, fn, seconds=9):
+        f0 = len(frames)
+        c0 = len(a.examine_replies)
+        fn()
+        time.sleep(seconds)
+        new_frames = [f for f in frames[f0:]
+                      if f["sess"] == a_id]
+        log["steps"].append({
+            "window": label, "frames": new_frames,
+            "frame_kinds": {"%d,%d" % k: v
+                            for k, v in
+                            a.kind_counts.items()},
+            "examine_replies": a.examine_replies[c0:]})
+        save()
+        print("%s: %d frames, replies %s"
+              % (label, len(new_frames),
+                 a.examine_replies[c0:]), flush=True)
+        return new_frames
+
+    # control: rest (same dispatcher family; the xps-1
+    # deployed tree has neither rest() nor its builder -
+    # send the length-fielded form inline, exactly as
+    # the pass-1 ctrl2 proof did)
+    window("rest_control",
+           lambda: a._raw_queue.put(
+               build_message(0x06, 0x0D, b"\x00")))
+    # examine, roster spelling then wire spelling
+    window("examine_roster_form",
+           lambda: a.examine(oid))
+    window("examine_wire_form",
+           lambda: a.examine(oid | 0x80000000))
+    # B turns (perception witness), then examine again
+    b._raw_queue.put(build_input_turn_on_spot(54.0, 200.0))
+    time.sleep(6)
+    log["a_stream_after_turn"] = a.object_stream_snapshot()
+    save()
+    window("examine_after_turn", lambda: a.examine(oid))
+    # bare form against the valid target
+    bare = b"p\x06\x05" + struct.pack("<I", oid) + b"\x00"
+    window("examine_bare_form",
+           lambda: a._raw_queue.put(bare))
+    # control: use (queues the action; burst expected)
+    window("use_control",
+           lambda: a.use_object(oid, bit_byte=0x40))
+    log["a_census"] = a.census
+    save()
+    b.disconnect()
+    a.disconnect()
+    print("done", flush=True)
+
+
 if __name__ == "__main__":
     phase = sys.argv[1]
-    if phase == "visit":
+    if phase == "pair2":
+        phase_pair2()
+    elif phase == "pair":
+        phase_pair()
+    elif phase == "dmvisit2":
+        phase_dmvisit2()
+    elif phase == "dmvisit":
+        phase_dmvisit()
+    elif phase == "visit":
         phase_visit()
     elif phase == "use":
         phase_use()

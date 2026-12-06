@@ -1,0 +1,630 @@
+{
+ "phase": "pair",
+ "steps": [
+  {
+   "npc_move_row": {
+    "id": 174,
+    "created_at": "2026-12-06 17:49:06",
+    "actor_tag": "dmfi_start_area_setting_npc",
+    "action": "move",
+    "target_tag": null,
+    "location": "dmfi_start_area:57:37:0",
+    "message": null,
+    "param": null,
+    "status": "done",
+    "result": "done: move",
+    "sent_at": "2026-12-06 17:49:07"
+   }
+  },
+  {
+   "a_watch_new": []
+  },
+  {
+   "adjuster_window_census": []
+  },
+  {
+   "a_watch_new": []
+  },
+  {
+   "step": "examine_b_roster",
+   "oid": "0x7fffffe5",
+   "replies": []
+  },
+  {
+   "a_watch_new": [
+    {
+     "object_id": 2147483621,
+     "wire_oid": 4294967269,
+     "kind": "creature",
+     "position": null,
+     "target": null,
+     "updates": 1,
+     "age_s": 11.9
+    }
+   ]
+  },
+  {
+   "step": "examine_b_after_turn_roster",
+   "oid": "0x7fffffe5",
+   "replies": []
+  },
+  {
+   "step": "examine_b_after_shout_roster",
+   "oid": "0x7fffffe5",
+   "replies": []
+  },
+  {
+   "use_b_sweep": [
+    {
+     "bits": 64,
+     "a_kinds": {
+      "54,2": 2,
+      "5,1": 3
+     },
+     "b_kinds": {
+      "54,2": 1,
+      "5,1": 2
+     },
+     "a_pos": [
+      null,
+      null
+     ],
+     "b_pos": [
+      null,
+      null
+     ],
+     "a_db": [
+      [
+       "playbot3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-04 18:50:57"
+      ],
+      [
+       "tharivol",
+       22.137707,
+       28.466179,
+       0.0,
+       "2026-12-04 21:03:26"
+      ],
+      [
+       "taptest3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-06 17:51:32"
+      ]
+     ]
+    },
+    {
+     "bits": 0,
+     "a_kinds": {
+      "54,2": 1,
+      "5,1": 3
+     },
+     "b_kinds": {
+      "54,2": 1,
+      "5,1": 2
+     },
+     "a_pos": [
+      null,
+      null
+     ],
+     "b_pos": [
+      null,
+      null
+     ],
+     "a_db": [
+      [
+       "playbot3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-04 18:50:57"
+      ],
+      [
+       "tharivol",
+       22.137707,
+       28.466179,
+       0.0,
+       "2026-12-04 21:03:26"
+      ],
+      [
+       "taptest3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-06 17:51:32"
+      ]
+     ]
+    },
+    {
+     "bits": 128,
+     "a_kinds": {
+      "54,2": 1,
+      "5,1": 2
+     },
+     "b_kinds": {
+      "54,2": 2,
+      "5,1": 2
+     },
+     "a_pos": [
+      null,
+      null
+     ],
+     "b_pos": [
+      null,
+      null
+     ],
+     "a_db": [
+      [
+       "playbot3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-04 18:50:57"
+      ],
+      [
+       "tharivol",
+       22.137707,
+       28.466179,
+       0.0,
+       "2026-12-04 21:03:26"
+      ],
+      [
+       "taptest3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-06 17:52:38"
+      ]
+     ]
+    },
+    {
+     "bits": 192,
+     "a_kinds": {
+      "54,2": 2
+     },
+     "b_kinds": {
+      "54,2": 1
+     },
+     "a_pos": [
+      null,
+      null
+     ],
+     "b_pos": [
+      null,
+      null
+     ],
+     "a_db": [
+      [
+       "playbot3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-04 18:50:57"
+      ],
+      [
+       "tharivol",
+       22.137707,
+       28.466179,
+       0.0,
+       "2026-12-04 21:03:26"
+      ],
+      [
+       "taptest3",
+       54.0,
+       34.0,
+       0.0,
+       "2026-12-06 17:52:38"
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "npc_home_row": {
+    "id": 175,
+    "created_at": "2026-12-06 17:52:51",
+    "actor_tag": "dmfi_start_area_setting_npc",
+    "action": "move",
+    "target_tag": null,
+    "location": "dmfi_start_area:75.2:55.3:0",
+    "message": null,
+    "param": null,
+    "status": "done",
+    "result": "done: move",
+    "sent_at": "2026-12-06 17:52:58"
+   }
+  }
+ ],
+ "a_baseline": {
+  "stream": [],
+  "roster": [
+   {
+    "object_id": 2147483646,
+    "first_name": "Merrick",
+    "last_name": "du Pelades",
+    "name": "Merrick du Pelades",
+    "portrait": "po_hu_m_14_",
+    "class_id": 7,
+    "age_s": 43.0
+   },
+   {
+    "object_id": 2147483645,
+    "first_name": "Tharivol",
+    "last_name": "Ironhelm",
+    "name": "Tharivol Ironhelm",
+    "portrait": "po_shkitsune9t_",
+    "class_id": 3,
+    "age_s": 43.0
+   }
+  ]
+ },
+ "b_account": "bot4",
+ "b_stream": [],
+ "b_roster": [
+  {
+   "object_id": 2147483645,
+   "first_name": "Tharivol",
+   "last_name": "Ironhelm",
+   "name": "Tharivol Ironhelm",
+   "portrait": "po_shkitsune9t_",
+   "class_id": 3,
+   "age_s": 42.0
+  },
+  {
+   "object_id": 2147483621,
+   "first_name": "Legal4",
+   "last_name": "",
+   "name": "Legal4",
+   "portrait": "po_shkitsune9t_",
+   "class_id": 3,
+   "age_s": 42.0
+  }
+ ],
+ "a_roster_after_b": [
+  {
+   "object_id": 2147483646,
+   "first_name": "Merrick",
+   "last_name": "du Pelades",
+   "name": "Merrick du Pelades",
+   "portrait": "po_hu_m_14_",
+   "class_id": 7,
+   "age_s": 187.8
+  },
+  {
+   "object_id": 2147483645,
+   "first_name": "Tharivol",
+   "last_name": "Ironhelm",
+   "name": "Tharivol Ironhelm",
+   "portrait": "po_shkitsune9t_",
+   "class_id": 3,
+   "age_s": 187.8
+  },
+  {
+   "object_id": 2147483621,
+   "first_name": "Legal4",
+   "last_name": "",
+   "name": "Legal4",
+   "portrait": "po_shkitsune9t_",
+   "class_id": 3,
+   "age_s": 82.0
+  }
+ ],
+ "b_roster_entry": {
+  "object_id": 2147483621,
+  "first_name": "Legal4",
+  "last_name": "",
+  "name": "Legal4",
+  "portrait": "po_shkitsune9t_",
+  "class_id": 3,
+  "age_s": 82.0
+ },
+ "a_heard_b": [
+  {
+   "channel": "shout",
+   "minor": 2,
+   "speaker_id": 4294967269,
+   "speaker_name": "Legal4",
+   "text": "PAIR B MARKER",
+   "position": [
+    55.6,
+    35.6,
+    0.0
+   ],
+   "speaker_name2": "",
+   "trailing": "d0",
+   "tail_ok": true,
+   "raw": "50090236000000e5ffffff0d000000504149522042204d41524b455266665e4266660e4200000000060000004c6567616c3400000000d0",
+   "age_s": 5.9
+  }
+ ],
+ "other_creatures": [],
+ "a_census": [
+  {
+   "at": 1796579303.794239,
+   "dir": 80,
+   "major": 1,
+   "minor": 3,
+   "body": "0000000028000000326533333066323063663062373764623135316531313835323333623366333366613565333338610118000000687474703a2f2f37342e38302e34332e3235323a383038300006000000707263636570000000000090"
+  },
+  {
+   "at": 1796579303.7943852,
+   "dir": 80,
+   "major": 17,
+   "minor": 2,
+   "body": "0100080000005468617269766f6c0800000049726f6e68656c6d6c6567616c706c61796572330000000011ffff706f5f73686b697473756e6539745f00010300000003a0"
+  },
+  {
+   "at": 1796579303.794642,
+   "dir": 80,
+   "major": 49,
+   "minor": 3,
+   "body": "feffff7f070000004d65727269636b0a00000064752050656c61646573ffff706f5f68755f6d5f31345f0000000000010701d0"
+  },
+  {
+   "at": 1796579303.8010035,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "790070"
+  },
+  {
+   "at": 1796579303.802218,
+   "dir": 80,
+   "major": 49,
+   "minor": 3,
+   "body": "fdffff7f080000005468617269766f6c0800000049726f6e68656c6dffff706f5f73686b697473756e6539745f00010303d1"
+  },
+  {
+   "at": 1796579303.9277272,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "cc00370000003c63b46a9f3e52756e6e696e67206d6f646966696564207072635f6f6e656e746572207769746820505720434420636865636b3c2f633e71"
+  },
+  {
+   "at": 1796579309.808029,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "5e00fdffffff320000005468617269766f6c2049726f6e68656c6d20686173206c6f6f74206e6f74696669636174696f6e207475726e6564206f6e2e93"
+  },
+  {
+   "at": 1796579317.8354094,
+   "dir": 80,
+   "major": 9,
+   "minor": 5,
+   "body": "1d000000596f7520617265206e6f7720696e2061204e6f2050565020617265612e74"
+  },
+  {
+   "at": 1796579409.5802352,
+   "dir": 80,
+   "major": 49,
+   "minor": 3,
+   "body": "e5ffff7f060000004c6567616c3400000000ffff706f5f73686b697473756e6539745f00010301d1"
+  },
+  {
+   "at": 1796579414.5829308,
+   "dir": 80,
+   "major": 3,
+   "minor": 3,
+   "body": "021775"
+  },
+  {
+   "at": 1796579499.708037,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505e5ffffff02000000d728"
+  },
+  {
+   "at": 1796579525.689743,
+   "dir": 80,
+   "major": 9,
+   "minor": 2,
+   "body": "e5ffffff0d000000504149522042204d41524b455266665e4266660e4200000000060000004c6567616c3400000000d0"
+  },
+  {
+   "at": 1796579540.0751896,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000d7e5ffffffffff1a0000014a"
+  },
+  {
+   "at": 1796579540.478619,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "49fdffffff000101410f000100e5ffffff6a"
+  },
+  {
+   "at": 1796579540.8841777,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff0000000149fdffffff000101440f0001004e"
+  },
+  {
+   "at": 1796579548.1338537,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4e5ffffffffff1a00000149fdffffff000101410f000200e5ffffff4e"
+  },
+  {
+   "at": 1796579548.5341036,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff000000014e"
+  },
+  {
+   "at": 1796579548.93471,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "49fdffffff000101440f0002006e"
+  },
+  {
+   "at": 1796579556.195178,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4e5ffffffffff1a0000014e"
+  },
+  {
+   "at": 1796579556.5981562,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff000000014e"
+  }
+ ],
+ "b_census": [
+  {
+   "at": 1796579409.573591,
+   "dir": 80,
+   "major": 1,
+   "minor": 3,
+   "body": "0000000028000000326533333066323063663062373764623135316531313835323333623366333366613565333338610118000000687474703a2f2f37342e38302e34332e3235323a383038300006000000707263636570000000000091"
+  },
+  {
+   "at": 1796579409.5737076,
+   "dir": 80,
+   "major": 17,
+   "minor": 2,
+   "body": "0100060000004c6567616c34000000006c6567616c706c61796572340000000011ffff706f5f73686b697473756e6539745f00010300000001a1"
+  },
+  {
+   "at": 1796579409.5741315,
+   "dir": 80,
+   "major": 49,
+   "minor": 3,
+   "body": "fdffff7f080000005468617269766f6c0800000049726f6e68656c6dffff706f5f73686b697473756e6539745f00010303d1"
+  },
+  {
+   "at": 1796579409.580472,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "790071"
+  },
+  {
+   "at": 1796579409.5834856,
+   "dir": 80,
+   "major": 49,
+   "minor": 3,
+   "body": "e5ffff7f060000004c6567616c3400000000ffff706f5f73686b697473756e6539745f00010301d1"
+  },
+  {
+   "at": 1796579409.699453,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "cc00370000003c63b46a9f3e52756e6e696e67206d6f646966696564207072635f6f6e656e746572207769746820505720434420636865636b3c2f633e71"
+  },
+  {
+   "at": 1796579414.582999,
+   "dir": 80,
+   "major": 3,
+   "minor": 3,
+   "body": "021775"
+  },
+  {
+   "at": 1796579415.5848186,
+   "dir": 80,
+   "major": 18,
+   "minor": 11,
+   "body": "5e00e5ffffff270000004c6567616c3420686173206c6f6f74206e6f74696669636174696f6e207475726e6564206f6e2e95"
+  },
+  {
+   "at": 1796579423.6261606,
+   "dir": 80,
+   "major": 9,
+   "minor": 5,
+   "body": "1d000000596f7520617265206e6f7720696e2061204e6f2050565020617265612e74"
+  },
+  {
+   "at": 1796579500.025836,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505e5ffffff02000000d728"
+  },
+  {
+   "at": 1796579525.689904,
+   "dir": 80,
+   "major": 9,
+   "minor": 2,
+   "body": "e5ffffff0d000000504149522042204d41524b455266665e4266660e4200000000060000004c6567616c3400000000d0"
+  },
+  {
+   "at": 1796579540.407074,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000d7e5ffffffffff1a0000014a"
+  },
+  {
+   "at": 1796579540.8088958,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff000000014e"
+  },
+  {
+   "at": 1796579548.0810232,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4e5ffffffffff1a0000014e"
+  },
+  {
+   "at": 1796579548.8878424,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff000000014e"
+  },
+  {
+   "at": 1796579556.1416337,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4e5ffffffffff1a0000014e"
+  },
+  {
+   "at": 1796579556.545607,
+   "dir": 80,
+   "major": 5,
+   "minor": 1,
+   "body": "5505fdffffff42000000c4ffff000000014e"
+  }
+ ],
+ "a_census_counts": {
+  "1,3": 1,
+  "17,2": 1,
+  "49,3": 3,
+  "18,11": 3,
+  "9,5": 1,
+  "54,2": 43,
+  "3,3": 1,
+  "5,1": 9,
+  "9,2": 1
+ },
+ "b_census_counts": {
+  "1,3": 1,
+  "17,2": 1,
+  "49,3": 2,
+  "18,11": 3,
+  "3,3": 1,
+  "9,5": 1,
+  "54,2": 25,
+  "5,1": 7,
+  "9,2": 1
+ }
+}
