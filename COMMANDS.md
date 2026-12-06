@@ -312,8 +312,13 @@ Top 10, in recommended order:
    the decisive re-test (a GUI player's tell to a listening
    protocol seat) was DELIVERED and parsed, as were GUI and
    protocol shouts both ways; the parser's tail now matches
-   the live form (see the SS6 correction). The Dec 2
-   negative witness is superseded - PLAYER.md, Chat.
+   the live form (see the SS6 correction). Talk delivery was
+   live-verified 2026-12-02 once the send form was fixed
+   (full length-fielded form + trailing zero byte; the short
+   send form is silently dropped) - recorded frames pinned
+   in tests/test_chat_captured.py. The Dec 2 negative witness
+   is superseded - PLAYER.md, Chat. DM talk (9, 14) live
+   confirmation is still owed.
 2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
    extensions of the proven (9, 14) send path. *Wire-implementable.*
    **Shout BUILT + VERIFIED 2026-12-03** (`build_chat_shout`,

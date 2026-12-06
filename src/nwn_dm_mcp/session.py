@@ -189,6 +189,7 @@ class DMSession:
         # witness that another seat's sent chat was delivered
         # (AUTH.md SS7).
         self.chat_log = deque(maxlen=200)
+        self._chat_seq = 0
         # Server text messages (18, 0x0b): module/server
         # texts pushed to the seat (on-enter notices,
         # feedback strings), recorded by
@@ -229,6 +230,15 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        # In-world detection evidence (see _maybe_mark_in_world):
+        # latched sightings, re-evaluated whenever entry is
+        # requested or new evidence lands, so a (31, 03) that
+        # arrives before the entry request cannot strand the
+        # session (2026-12-02 race: the DM joined server-side
+        # twice while the client timed out waiting).
+        self._3103_seen_at = None
+        self._entry_requested_at = None
+        self._world_traffic_at = None
         self._module_loaded_sent = False
         self._module_loaded_due_at = None
         self._list_received = False
@@ -267,6 +277,7 @@ class DMSession:
         self.roster = {}
         self.party_messages = []
         self.chat_log = deque(maxlen=200)
+        self._chat_seq = 0
         self.server_messages = deque(maxlen=50)
         self.object_stream = {}
         self.object_stream_messages = 0
@@ -277,6 +288,9 @@ class DMSession:
         self._ifo_sent = False
         self._ifo_confirmed = False
         self._direct_load_sent = False
+        self._3103_seen_at = None
+        self._entry_requested_at = None
+        self._world_traffic_at = None
         self._module_loaded_sent = False
         self._module_loaded_due_at = None
         self._list_received = False
@@ -324,6 +338,12 @@ class DMSession:
                                         daemon=True)
         self._thread.start()
         if not self._in_world_evt.wait(timeout=in_world_timeout):
+            # Last re-check against latched evidence before
+            # calling it: a (31, 03) that raced ahead of the
+            # entry request must not strand a session the
+            # server already has in-world.
+            self._maybe_mark_in_world()
+        if not self._in_world_evt.is_set():
             err = ("logged in but did not reach in-world state "
                    f"within {in_world_timeout:.0f}s (no P 31 03 "
                    "character message)")
@@ -501,16 +521,21 @@ class DMSession:
                     # the 2026-12-02 party test (lobby sessions
                     # reported in-world with no character
                     # loaded, so their party messages went
-                    # nowhere).
-                    if (0x31, 0x03) in kinds \
-                            and not self._in_world_evt.is_set() \
-                            and (self._ifo_sent
-                                 or self._direct_load_sent
-                                 or self._select_sent):
-                        self.in_world_at = time.time()
-                        with self._state_lock:
-                            self.state = "in-world"
-                        self._in_world_evt.set()
+                    # nowhere). But the push can also race
+                    # AHEAD of the entry request - same bundle
+                    # as the character list, or before the
+                    # select is sent - and filtering it out
+                    # then strands the session: the server has
+                    # the character in-world, no second push
+                    # comes, and connect() times out (spike
+                    # log 2026-12-02 14:55/14:59 CT). So the
+                    # sighting is latched and re-evaluated by
+                    # _maybe_mark_in_world whenever entry is
+                    # requested or new evidence lands; the
+                    # roster (which names the pushed
+                    # characters) tells our own push from a
+                    # lobby neighbour's.
+                    self._note_kinds(kinds)
                     if (0x01, 0x03) in kinds:
                         self.server_status_at = time.time()
                     self._handle_data_payload(payload)
@@ -546,6 +571,94 @@ class DMSession:
 
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
+
+    # ------------------------------------------- in-world detection
+
+    def _entry_requested(self) -> bool:
+        return (self._ifo_sent or self._direct_load_sent
+                or self._select_sent)
+
+    def _mark_entry_requested(self):
+        """Stamp the first entry request and re-evaluate the
+        latched detection evidence against it."""
+        if self._entry_requested_at is None:
+            self._entry_requested_at = time.time()
+        self._maybe_mark_in_world()
+
+    def _note_kinds(self, kinds):
+        """Latch in-world detection evidence from one DATA
+        payload's message kinds, then re-evaluate. Called on
+        the hold thread before _handle_data_payload records
+        the payload's contents."""
+        now = time.time()
+        if (0x31, 0x03) in kinds and self._3103_seen_at is None:
+            self._3103_seen_at = now
+        # World traffic: kinds the pre-world phase never
+        # produces (the area/object stream, proximity chat,
+        # script traffic). (31, 03) is judged by its own
+        # rules below, and a bare server tell can reach a
+        # lobby session, so neither counts here.
+        if self._world_traffic_at is None and any(
+                k not in _PRE_WORLD_KINDS
+                and k not in ((0x31, 0x03), (0x09, 0x05))
+                for k in kinds):
+            self._world_traffic_at = now
+        self._maybe_mark_in_world()
+
+    def _roster_has_self(self) -> bool:
+        """True when the roster names this session's selected
+        character: proof that a (31, 03) push was ours, not
+        a lobby neighbour's. Needs the character list's
+        name for the selected resref; a direct-loaded
+        character with no list entry cannot be matched this
+        way and relies on the other evidence rules."""
+        if not self.selected_character:
+            return False
+        names = {name for name, resref in self.characters
+                 if resref.lower()
+                 == self.selected_character.lower()}
+        if not names:
+            return False
+        with self._state_lock:
+            return any(e.get("name") in names
+                       for e in self.roster.values())
+
+    def _maybe_mark_in_world(self):
+        """Fire the in-world event when the latched evidence
+        confirms THIS session's entry. Entry must have been
+        requested; then any of these confirms it:
+
+        - a (31, 03) sighted at/after the entry request
+          (the original guard's path);
+        - the roster naming our selected character (an
+          early (31, 03) was ours - the race case);
+        - world traffic at/after the entry request (the
+          area/object stream only flows once loaded).
+
+        A pre-entry (31, 03) for another character satisfies
+        none of these, so lobby sessions still cannot flip
+        in-world on a neighbour's push. Chat buffering does
+        not wait on any of this: _record_chat runs from
+        session start, so the witness survives detection
+        lag either way."""
+        if self._in_world_evt.is_set() \
+                or not self._entry_requested():
+            return
+        req = self._entry_requested_at
+        confirmed = (
+            (self._3103_seen_at is not None
+             and req is not None
+             and self._3103_seen_at >= req)
+            or self._roster_has_self()
+            or (self._world_traffic_at is not None
+                and req is not None
+                and self._world_traffic_at >= req))
+        if not confirmed:
+            return
+        self.in_world_at = time.time()
+        with self._state_lock:
+            self.state = "in-world"
+        self._in_world_evt.set()
 
     # ---------------------------------------------------- seat events
 
@@ -662,7 +775,12 @@ class DMSession:
         a message on a known chat minor whose body does not
         parse is still recorded - channel, raw bytes, no text -
         because a delivery witness that silently drops its
-        failures is worth nothing."""
+        failures is worth nothing.
+
+        Recording runs from session start, independent of
+        in-world detection: a session whose entry confirmation
+        raced or lagged still holds every message it heard,
+        and chat_snapshot serves the ring in any state."""
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50 or maj != 0x09 \
                     or mino not in CHAT_CHANNELS:
@@ -678,6 +796,8 @@ class DMSession:
             entry["received_at"] = time.time()
             entry["raw"] = raw.hex()
             with self._state_lock:
+                self._chat_seq += 1
+                entry["seq"] = self._chat_seq
                 self.chat_log.append(entry)
             # Frame-time emission for the seat's wake feed
             # (events.py): qualifying chat - addressed to
@@ -686,15 +806,23 @@ class DMSession:
             self._emit(qualify_chat(self.event_config, entry),
                        ts=entry["received_at"])
 
-    def chat_snapshot(self, limit: int = 20) -> list:
+    def chat_snapshot(self, limit: int = 20,
+                      since_seq: int = None) -> list:
         """The chat this session has heard: one dict per
         message, oldest first, at most `limit` of the most
-        recent, each with age_s (seconds since it arrived).
+        recent, each with age_s (seconds since it arrived)
+        and seq (this session's monotonic hearing order).
+        With since_seq, only entries heard after that seq
+        are returned - the polling form of the witness.
         The ring is bounded (200); older messages are gone,
-        not archived."""
+        not archived. Works in any session state: what was
+        heard stays readable after a disconnect."""
         now = time.time()
         with self._state_lock:
             entries = [dict(e) for e in self.chat_log]
+        if since_seq is not None:
+            entries = [e for e in entries
+                       if e.get("seq", 0) > since_seq]
         if limit and len(entries) > limit:
             entries = entries[-limit:]
         for e in entries:
@@ -933,6 +1061,11 @@ class DMSession:
                     # DM character is never listed - load it
                     # directly from the server vault instead.
                     self._send_direct_load(self._want_character)
+        # Roster/chat recording and any entry request above
+        # may have completed the evidence picture (e.g. a
+        # (31, 03) in this same bundle, latched before the
+        # select was sent): re-evaluate before returning.
+        self._maybe_mark_in_world()
 
     def _maybe_select(self):
         """Select a listed vault character and send the
@@ -961,6 +1094,7 @@ class DMSession:
         self._select_sent = True
         self._send_data(0x4A, DM_LOGIN_IFO)
         self._ifo_sent = True
+        self._mark_entry_requested()
 
     def _send_direct_load(self, resref):
         """Load a server-vault character directly with
@@ -973,6 +1107,7 @@ class DMSession:
         self.selected_character = resref
         self._send_data(0x4A, build_login_load_character(resref))
         self._direct_load_sent = True
+        self._mark_entry_requested()
         self._module_loaded_due_at = (time.time()
                                       + self.MODULE_LOADED_DELAY_S)
 
@@ -1456,6 +1591,10 @@ class PlayerSession(DMSession):
                 # uncommitted and the jump's effect evaporates
                 # (live probes, 2026-12-03: PLACE1 vs PLACE6;
                 # PLAYER.md, Placement).
+        # Same-bundle race guard as the DM session: evidence
+        # recorded above (roster, latched (31, 03)) is
+        # re-evaluated now that any entry request is sent.
+        self._maybe_mark_in_world()
 
     def _maybe_select(self):
         if self._want_upload is not None:
@@ -1485,6 +1624,7 @@ class PlayerSession(DMSession):
         # class docstring).
         self._send_data(0x4A, build_login_load_character(pick[1]))
         self._direct_load_sent = True
+        self._mark_entry_requested()
         self._load_sent_at = time.time()
         self._area_loaded_due_at = (self._load_sent_at
                                     + self.AREA_LOADED_DELAY_S)
@@ -1507,6 +1647,7 @@ class PlayerSession(DMSession):
             self._want_upload))
         self._upload_sent = True
         self._direct_load_sent = True
+        self._mark_entry_requested()
         self._load_sent_at = time.time()
         self._area_loaded_due_at = (self._load_sent_at
                                     + self.AREA_LOADED_DELAY_S)

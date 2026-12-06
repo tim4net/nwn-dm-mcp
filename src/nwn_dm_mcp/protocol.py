@@ -483,6 +483,16 @@ CHAT_CHANNELS = {
 # (shout, tell, party, DM channels) adds the speaker position,
 # two name LocStrings and a trailing string; server tell is a
 # bare CExoString with no speaker.
+#
+# "Short form" here is the RECEIVE shape only. The send-side
+# short form (no length field, no trailing byte) was refuted
+# live 2026-12-02: the server silently drops it in both
+# directions, and only the full length-fielded form with a
+# trailing zero byte is heard (see build_player_chat). Talk
+# therefore arrives speaker + text inside the length-fielded
+# message framing, optionally followed by that same trailing
+# zero byte; the parser accepts the byte and flags any other
+# trailing bytes instead of guessing at them.
 _CHAT_SHORT_FORM = frozenset((0x01, 0x03))
 _CHAT_FULL_FORM = frozenset(
     (0x02, 0x04, 0x06, 0x0E, 0x11, 0x13, 0x1E))
@@ -597,8 +607,11 @@ def parse_chat_message(payload: bytes):
     and trailing. A full-form message whose tail does not
     validate still returns its core fields with
     tail_ok False: the text is the witness that matters.
-    Returns None for non-chat messages, unknown minors and
-    bodies whose core fields do not parse."""
+    Short-form (talk/whisper) entries carry tail_ok True
+    when the text ends the message or is followed by the
+    single trailing zero byte, False on any other trailing
+    bytes. Returns None for non-chat messages, unknown
+    minors and bodies whose core fields do not parse."""
     if len(payload) < 7 or payload[0] != 0x50 \
             or payload[1] != 0x09:
         return None
@@ -626,6 +639,14 @@ def parse_chat_message(payload: bytes):
             entry["tail_ok"] = False
         else:
             entry.update(tail)
+    elif minor in _CHAT_SHORT_FORM:
+        # Talk/whisper receive shape is speaker + text, with
+        # the trailing zero byte the live-verified send form
+        # carries (2026-12-02) accepted after the text. Any
+        # other trailing bytes are flagged, not guessed at:
+        # the text is still the witness that matters.
+        rest = body[pos:]
+        entry["tail_ok"] = rest in (b"", b"\x00")
     return entry
 
 

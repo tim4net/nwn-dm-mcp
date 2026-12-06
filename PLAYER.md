@@ -275,33 +275,31 @@ silently drops a delivery. The MCP tools `dm_chat` /
 `player_chat` read the ring, resolving speaker object ids
 to names through the roster where possible.
 
-**Delivery witness (2026-12-02, spike, negative).** With
+**Delivery witness (2026-12-02, spike).** With
 the CD-key generator and the spike's relaxed key auth, the
 second-client witness AUTH.md SS7 once called impossible
-is now routine - and it was run exhaustively: DM+player,
-player+player (MCP seats, rig-side probes, and a pure
-rig-side pair in one process), and DM+DM on the DM channel
-(a bot account holding a DM-class login with the DM
-password). Sends exercised: talk (9, 1), shout (9, 2),
-party invite/accept (14, 9 / 14, 12), party chat (9, 6),
-DM chat (9, 14). **No message was delivered in any
-direction.** Payload dumps on the receiving sessions show
-no major-9 or major-14 frames arriving at all, while
-roster pushes (31, 03), server status (1, 3) and module
-script messages (12, 0b - the PRC on-enter texts) arrive
-normally; the engine log likewise records only
-server-generated channel-5 lines (area PVP notices), never
-client chat. Working hypothesis (unproven): chat and
-party routing in the server is scoped by area/faction
-state that a direct-loaded protocol character never
-acquires - the full GUI entry flow places the character
-in an area; the (02, 11) direct load registers the
-connection without that placement - and NWNX_Chat on the
-spike reroutes chat through the module layer besides.
-Receipt of our sends by a GUI client is untested (it
-needs a driven GUI seat). The parser stands ready: the
-first major-9 frame any session receives will be recorded
-and readable through `dm_chat` / `player_chat`.
+is now routine. The first exhaustive run (DM+player,
+player+player, DM+DM; talk, shout, party, DM chat)
+delivered nothing in any direction - every send was in
+the short form (no length field, no trailing byte), which
+the server silently drops. The two-seat retest the same
+day pinned the cause: ordinary talk (9, 1) in the full
+length-fielded form with a trailing zero byte was heard
+in both directions twice (chat logs 4/4 on both seats,
+zero short-form deliveries); the builders now emit that
+form (`build_player_chat`, `build_dm_chat`,
+`build_party_chat`), and the recorded frames are pinned
+in tests/test_chat_captured.py. DM talk (9, 14) carries
+the same patched form; its live confirmation is still
+owed (the DM phases never ran). The witness layer is
+hardened against the in-world detection race the retest
+exposed - a (31, 03) racing ahead of the entry request
+stranded sessions the server already had in-world:
+sightings are latched and re-evaluated against the
+roster, chat is buffered from session start, and chat
+reads answer in any session state
+(tests/test_witness_race.py). Receipt by a GUI client
+remains untested (it needs a driven GUI seat).
 
 **Update (2026-12-03, the decisive re-test).** The
 Dec 2 negative is superseded for RECEIVING. With a
