@@ -1058,6 +1058,246 @@ def build_input_turn_on_spot(x: float, y: float) -> bytes:
                          struct.pack("<ff", x, y) + b"\x00")
 
 
+# ------------------------------------------------------- input / interaction
+#
+# The interaction verbs (INTERACT.md): the dispatcher
+# (HandlePlayerToServerInputMessage @0x6655b0) read
+# sequences cross-checked against niv's published
+# registry. Every case requires MessageReadOverflow() and
+# MessageReadUnderflow() to both return 0, so the counted
+# body must be exactly consumed, trailing bit-region byte
+# included - the same family rule as chat and party.
+
+#: UseObject (6, 0x0B) bit-byte assignments under the
+#: ReadBOOL bit-cursor model the tell lane ground-truthed
+#: (first-read bit at mask 0x80, second at 0x40). The
+#: handler reads close_inventory first, then left_click.
+USE_BIT_CLOSE_INVENTORY = 0x80
+USE_BIT_LEFT_CLICK = 0x40
+
+
+def build_input_examine(object_id: int) -> bytes:
+    """Examine (6, 5): OBJECTID only (handler case
+    @0x666b38 reads ReadOBJECTIDServer and nothing else,
+    then dispatches on the target's internal type byte).
+    The reply is immediate - an ExamineGui frame on major
+    0x1B with a per-type minor (see parse_examine_reply) -
+    no action is queued and the creature does not walk.
+    Length-fielded with the trailing zero byte; the byte
+    is structural (examine reads no bits from it)."""
+    return build_message(0x06, 0x05,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
+def build_input_use_object(object_id: int,
+                           bit_byte: int = USE_BIT_LEFT_CLICK
+                           ) -> bytes:
+    """UseObject (6, 0x0B): OBJECTID + two ReadBOOLs
+    riding the trailing bit-region byte - close_inventory
+    (mask 0x80, read first), then left_click (mask 0x40).
+    With left_click set the server signals the module-
+    visible click event (CScriptEvent 0x2a) on the target
+    before queueing AddUseObjectAction - the action that
+    walks the creature to the object and fires its
+    used/open behaviour. Default is the plain GUI
+    left-click (0x40); pass bit_byte verbatim for probes
+    (0x00 radial-style, 0x80 close-inventory only, 0xC0
+    both). The handler performs no area-object validation
+    (the WalkTo blocker does not apply here)."""
+    return build_message(0x06, 0x0B,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + bytes([bit_byte & 0xFF]))
+
+
+def build_input_change_door_state(object_id: int,
+                                  animation: int) -> bytes:
+    """ChangeDoorState (6, 3): OBJECTID + WORD animation
+    selector; the handler queues AddCloseDoorAction with
+    that selector. Which WORD values mean open vs close
+    is not in the registry - probe-settled (INTERACT.md).
+    Length-fielded with the trailing zero byte."""
+    return build_message(0x06, 0x03,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + struct.pack("<H", animation & 0xFFFF)
+                         + b"\x00")
+
+
+# ------------------------------------------------------- input / cast + rest
+#
+# The casting/resting lane (CAST_REST_RESEARCH.md): the
+# same Input dispatcher (HandlePlayerToServerInputMessage
+# @0x6655b0), same family rules - length-fielded form
+# with the trailing zero byte, overflow/underflow gate.
+# Rest is LIVE-PROVEN (2026-12-06 probe: both the
+# length-fielded form below and the bare b"p\\x06\\x0d"
+# drew "You have begun to rest" from the spike).
+# Cast / memorize / SLA builders are spec-pinned from
+# the research doc and NOT yet live-probed.
+
+#: CastSpell (6, 0x12) flags byte bits (spec).
+CAST_FLAG_HAS_TARGET = 0x01
+CAST_FLAG_HAS_POSITION = 0x02
+CAST_FLAG_SPONTANEOUS = 0x04
+
+
+def build_input_rest() -> bytes:
+    """Rest (6, 0x0D): empty body - the handler case
+    @0x6674d3 performs zero reads and calls
+    CNWSCreature::Rest(0, 0). Length-fielded with the
+    trailing zero byte. Live-proven 2026-12-06: the
+    spike answered "You have begun to rest". Rest is a
+    process, not an instant - completion (HP and spell
+    uses restored) lands seconds later; witness it in
+    the .bic after logout, not in the send."""
+    return build_message(0x06, 0x0D, b"\x00")
+
+
+def build_input_cast_spell(spell_id: int, multi_class: int,
+                           domain_level: int = 0,
+                           meta_type: int = 0, flags: int = 0,
+                           target: int = None,
+                           position: tuple = None,
+                           spell_target_type: int = 0) -> bytes:
+    """CastSpell (6, 0x12): DWORD spell_id, BYTE
+    multi_class (class-list index), BYTE domain_level,
+    BYTE meta_type (metamagic), BYTE flags (0x1
+    HAS_TARGET, 0x2 HAS_POSITION, 0x4 SPONTANEOUS),
+    OBJECTID target only if flags & 0x1, Vector
+    position only if flags & 0x2, WORD
+    spell_target_type. Spec order per niv's
+    registry; binary cross-check @0x6656a0 agrees
+    (ReadDWORD, 4 x ReadBYTE, ReadWORD, then the
+    overflow/underflow gate). A flags=0 self-cast
+    still reads the WORD - start at 0. Refusals are
+    silent or feedback messages; there is no deny
+    frame, so witnesses must not wait for one."""
+    body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
+            + bytes([multi_class & 0xFF, domain_level & 0xFF,
+                     meta_type & 0xFF, flags & 0xFF]))
+    if flags & CAST_FLAG_HAS_TARGET:
+        if target is None:
+            raise ValueError("cast flags HAS_TARGET needs target")
+        body += struct.pack("<I", target & 0xFFFFFFFF)
+    if flags & CAST_FLAG_HAS_POSITION:
+        if position is None:
+            raise ValueError(
+                "cast flags HAS_POSITION needs position")
+        body += struct.pack("<fff", *position)
+    body += struct.pack("<H", spell_target_type & 0xFFFF)
+    return build_message(0x06, 0x12, body + b"\x00")
+
+
+def build_input_cast_spell_like_ability(
+        spell_id: int, caster_level: int, flags: int = 0,
+        target: int = None, position: tuple = None) -> bytes:
+    """CastSpellLikeAbility (6, 0x23): DWORD spell_id,
+    BYTE caster_level, BYTE flags (same bits as cast),
+    [OBJECTID], [Vector]. The item "Cast Spell"
+    property / spell-like path - wand-and-potion
+    parity later, not the memorized-cast path."""
+    body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
+            + bytes([caster_level & 0xFF, flags & 0xFF]))
+    if flags & CAST_FLAG_HAS_TARGET:
+        if target is None:
+            raise ValueError("SLA flags HAS_TARGET needs target")
+        body += struct.pack("<I", target & 0xFFFFFFFF)
+    if flags & CAST_FLAG_HAS_POSITION:
+        if position is None:
+            raise ValueError(
+                "SLA flags HAS_POSITION needs position")
+        body += struct.pack("<fff", *position)
+    return build_message(0x06, 0x23, body + b"\x00")
+
+
+def build_input_memorize_spell(multi_class: int,
+                               spell_id: int, spell_slot: int,
+                               domain_level: int = 0,
+                               meta_type: int = 0) -> bytes:
+    """MemorizeSpell (6, 0x10): BYTE multi_class, DWORD
+    spell_id, BYTE spell_slot, BYTE domain_level, BYTE
+    meta_type. Lands in
+    CNWSCreatureStats::SetMemorizedSpellSlot. A GUI
+    wizard edits the spellbook over the wire, so
+    post-rest re-memorization rides this verb."""
+    body = (bytes([multi_class & 0xFF])
+            + struct.pack("<I", spell_id & 0xFFFFFFFF)
+            + bytes([spell_slot & 0xFF, domain_level & 0xFF,
+                     meta_type & 0xFF]))
+    return build_message(0x06, 0x10, body + b"\x00")
+
+
+def build_input_unmemorize_spell(multi_class: int,
+                                 spell_level: int,
+                                 spell_slot: int) -> bytes:
+    """UnMemorizeSpell (6, 0x11): BYTE multi_class, BYTE
+    spell_level, BYTE spell_slot. Calls
+    CNWSCreatureStats::ClearMemorizedSpellSlot."""
+    body = bytes([multi_class & 0xFF, spell_level & 0xFF,
+                  spell_slot & 0xFF])
+    return build_message(0x06, 0x11, body + b"\x00")
+
+
+#: ExamineGui reply kinds by minor (major 0x1B): the
+#: per-type senders' constants, read at each sender's
+#: SendServerToPlayerMessage call (INTERACT.md).
+EXAMINE_REPLY_KINDS = {
+    0x02: "item",
+    0x03: "creature",
+    0x04: "placeable",
+    0x05: "trap",
+    0x06: "door",
+}
+
+
+def _scan_exo_strings(body: bytes, base: int = 0):
+    """Scan a body for CExoString-shaped fields (u32 LE
+    length + that many bytes of printable text). Returns
+    [(offset, text)] with offsets relative to the body.
+    Tolerant by design: a candidate must be fully in
+    bounds and decode as printable ASCII/UTF-8."""
+    found = []
+    pos = 0
+    while pos + 4 <= len(body):
+        ln = int.from_bytes(body[pos:pos + 4], "little")
+        if 0 < ln <= 512 and pos + 4 + ln <= len(body):
+            raw = body[pos + 4:pos + 4 + ln]
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            if text and all(c.isprintable() or c in "\r\n\t"
+                            for c in text):
+                found.append((base + pos, text))
+                pos += 4 + ln
+                continue
+        pos += 1
+    return found
+
+
+def parse_examine_reply(payload: bytes):
+    """Parse one ExamineGui reply message (major 0x1B,
+    full payload including the dir byte). Every sender's
+    body opens with WriteOBJECTIDServer(target) and a
+    WriteBOOL, then per-type fields (INTERACT.md); the
+    per-type layouts are decoded as far as the fixtures
+    pin them - the target oid and every CExoString-shaped
+    field are extracted, the remainder stays available as
+    raw hex. Returns None for a non-examine payload."""
+    if len(payload) < 7 or payload[1] != 0x1B:
+        return None
+    minor = payload[2]
+    kind = EXAMINE_REPLY_KINDS.get(minor)
+    if kind is None:
+        return None
+    body = payload[7:]
+    out = {"minor": minor, "kind": kind, "raw": body.hex()}
+    if len(body) >= 4:
+        out["target_oid"] = int.from_bytes(body[0:4], "little")
+    out["strings"] = _scan_exo_strings(body)
+    return out
+
+
 # ------------------------------------------------------------ level-up
 #
 # The level-up family (major 0x1D), from the published

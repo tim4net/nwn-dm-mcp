@@ -144,7 +144,21 @@ the seat's list goes with it until that is understood.
   from the server binary and cross-checked against the
   published registry — see INTERACT.md; builders and
   live probes are the next pass, so the verbs remain
-  unbuilt, no longer unmapped.
+  unbuilt, no longer unmapped. Update 2026-12-06
+  11:05 CT: the probe pass ran (taptest3, spike) —
+  **rest is PROVEN live** ((6, 0x0D) drew "You have
+  begun to rest" in both spellings; `rest()` shipped,
+  completion witness still owed via .bic); **examine
+  drew zero replies across ~330 sends** in three wire
+  forms (frame-level census: no (0x1B) at all) — the
+  open variable is target validity, no certainly-valid
+  same-area target was ever sent, and the bridge has
+  no `spawn` action to make one; cast / memorize /
+  SLA builders landed spec-pinned and unprobed
+  (tests/test_cast_rest.py, suite 24/24). Next: a
+  DM-seat-spawned same-area target for examine, then
+  the Use bit sweep on the stone's live oid, then the
+  cast probe on a spellcasting seat.
 - Native wire walking stays unanswered by the server;
   movement works through the module bridge instead
   (PLAYER.md, Movement).

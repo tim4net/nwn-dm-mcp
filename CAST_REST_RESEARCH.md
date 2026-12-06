@@ -205,6 +205,21 @@ or from construction + live effect, the way level-up closed.
    uses-left delta after logout; then (6, 0x0D), witness =
    uses/HP restored in the .bic. One new message per probe
    step; never batch-send variants.
+
+   **Update 2026-12-06 (this session): the construction
+   half is DONE and the rest half is LIVE-PROVEN.**
+   Builders + `rest()` / `cast_spell()` session methods
+   landed in protocol.py / session.py with
+   `tests/test_cast_rest.py` pinning all five wire forms
+   (suite 24/24). Rest was proven in the interact probe
+   pass the same morning (`rig/interact_probe.py`,
+   phase `ctrl2`, evidence
+   `data/probe-20261206/interact_ctrl2.json`): (6, 0x0D)
+   in both the length-fielded and the bare spelling drew
+   "You have begun to rest" from the spike. What remains
+   is the live half: rest completion in the .bic, then
+   the cast probe on a placed spellcasting seat (Lueur's
+   seat is the wizard; taptest3 is not a caster).
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each

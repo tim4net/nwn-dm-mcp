@@ -33,6 +33,11 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_dm_chat, build_frame,
                        build_frame_multi,
+                       build_input_cast_spell,
+                       build_input_change_door_state,
+                       build_input_examine,
+                       build_input_rest,
+                       build_input_use_object,
                        build_input_walk_to, build_levelup_begin,
                        build_levelup_submission, build_login_ifo,
                        build_login_load_character,
@@ -1317,6 +1322,12 @@ class PlayerSession(DMSession):
         # is the Begin reply, (1D, 01) Confirmation,
         # (1D, 02) Deny, (1D, 03) LevelUpButtonOn.
         self.levelup_events = []
+        # Server ExamineGui replies (major 0x1B) seen this
+        # connection: dicts {minor, body, at}. The minor is
+        # the per-type sender constant (protocol.py,
+        # EXAMINE_REPLY_KINDS); the body is the fixture
+        # source for the reply layouts (INTERACT.md).
+        self.examine_replies = []
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -1333,6 +1344,7 @@ class PlayerSession(DMSession):
         self._upload_sent = False
         self.login_replies = []
         self.levelup_events = []
+        self.examine_replies = []
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -1426,6 +1438,72 @@ class PlayerSession(DMSession):
         tell and the server logs CHAT [ch 4]."""
         self._check_in_world("send a tell")
         self._raw_queue.put(build_chat_tell(player_id, text))
+
+    # ------------------------------------------------------------ interaction
+
+    def examine(self, object_id: int):
+        """Examine a world object (wire (6, 5); INTERACT.md).
+        The reply is immediate: an ExamineGui frame on major
+        0x1B with a per-type minor, recorded in
+        self.examine_replies (parse with
+        protocol.parse_examine_reply). No action is queued
+        and the creature does not walk. Object ids come
+        from the (5, 1) stream (object_stream_snapshot)."""
+        self._check_in_world("examine an object")
+        self._raw_queue.put(build_input_examine(object_id))
+
+    def use_object(self, object_id: int, bit_byte: int = 0x40):
+        """Use a world object (wire (6, 0x0B); INTERACT.md).
+        The server queues AddUseObjectAction: the creature
+        walks to the object and fires its used/open
+        behaviour (conversations, placeable OnUsed, door
+        open). bit_byte carries the two ReadBOOLs -
+        close_inventory at mask 0x80, left_click at mask
+        0x40; the default 0x40 is the plain GUI left-click.
+        There is no direct reply frame; witness the effect
+        (dialog frames, the object stream, the location
+        record)."""
+        self._check_in_world("use an object")
+        self._raw_queue.put(
+            build_input_use_object(object_id, bit_byte))
+
+    def change_door_state(self, object_id: int, animation: int):
+        """Drive a door's state directly (wire (6, 3);
+        INTERACT.md): OBJECTID + WORD animation selector,
+        queued as AddCloseDoorAction. The selector enum is
+        probe-settled, not documented - prefer use_object
+        on the door unless the caller specifically needs
+        the use-semantics-free path."""
+        self._check_in_world("change a door state")
+        self._raw_queue.put(
+            build_input_change_door_state(object_id, animation))
+
+    # ------------------------------------------------------------ cast + rest
+
+    def rest(self):
+        """Rest (wire (6, 0x0D); CAST_REST_RESEARCH.md).
+        Empty body. Live-proven 2026-12-06: the spike
+        answered "You have begun to rest". Completion
+        lands seconds later - witness HP / spell uses
+        restored in the .bic after logout, not here."""
+        self._check_in_world("rest")
+        self._raw_queue.put(build_input_rest())
+
+    def cast_spell(self, spell_id: int, multi_class: int,
+                   domain_level: int = 0, meta_type: int = 0,
+                   flags: int = 0, target: int = None,
+                   position: tuple = None,
+                   spell_target_type: int = 0):
+        """Cast a memorized spell (wire (6, 0x12);
+        CAST_REST_RESEARCH.md). Start with a flags=0
+        self-cast on a placed spellcasting seat; witness
+        the engine log plus the .bic uses-left delta
+        after logout. Refusals are silent or feedback
+        messages - there is no deny frame."""
+        self._check_in_world("cast a spell")
+        self._raw_queue.put(build_input_cast_spell(
+            spell_id, multi_class, domain_level, meta_type,
+            flags, target, position, spell_target_type))
 
     # ------------------------------------------------------------ movement
 
@@ -1535,6 +1613,20 @@ class PlayerSession(DMSession):
                 "body": payload[off + 7:off + total],
                 "at": time.time()})
 
+    def _record_examine_replies(self, payload: bytes):
+        """Record the server's ExamineGui replies (major
+        0x1B, minors 0x02-0x06) with their raw bodies, for
+        examine() callers to judge and for the reply
+        fixtures to be built from (INTERACT.md)."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x1B:
+                continue
+            if mino in (0x02, 0x03, 0x04, 0x05, 0x06):
+                self.examine_replies.append({
+                    "minor": mino,
+                    "body": payload[off + 7:off + total],
+                    "at": time.time()})
+
     def _record_login_replies(self, payload: bytes):
         """Record the login family's verdict messages:
         (02, 05) Confirm, (02, 06) Deny, (02, 12)
@@ -1556,6 +1648,7 @@ class PlayerSession(DMSession):
         self._record_server_messages(payload)
         self._record_object_stream(payload)
         self._record_levelup(payload)
+        self._record_examine_replies(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:

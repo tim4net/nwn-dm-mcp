@@ -291,3 +291,75 @@ Recommended build order when the probes land: examine
 (reply parse is the only real work), then use (no reply
 parse — fire and witness), then door state only if a
 campaign need asks for it.
+
+## Probe results — 2026-12-06 (first pass)
+
+Ran on the spike as taptest3 / legalplayer3 (Tharivol
+Ironhelm, a throwaway seat — never a tester's RGX seat,
+the DM seat, or playbot2), 10:44–11:05 CT. Rig:
+`rig/interact_probe.py`; evidence:
+`data/probe-20261206/interact_*.json` (copies of
+`/home/saskia/tapwork/interact_*.json` on xps-1).
+Six phases, all disconnecting cleanly; spike and live
+both 0 ERROR across the window.
+
+**Examine: zero replies, ~330 sends.** `examine` (1
+target — the seat's own creature was the only object
+its (5, 1) stream ever carried), `hunt` (256 oids,
+the 0x7A00–0x7AFF column | 0x0544), `ctrl` (three wire
+forms — length-fielded + trailing, length-fielded
+no-trailing, bare — against both roster creatures in
+both oid spellings), `hunt2` (the named ids 0x7A6D0545
+/ 0x7A6D0544 / 0x7A6C0544 plus the 0x0530–0x0571
+windows around them). A frame-level census ran in
+`ctrl` / `ctrl2` / `hunt2`: **zero (0x1B) frames in
+any phase**, at frame level as well as in the
+session's examine-reply recorder. Construction is
+ruled out as the failure mode: the same seat, same
+dispatcher, same construction family proved live in
+the same runs — a shout echoed back, TurnOnSpot drew
+a (5, 1) update, and Rest (below) drew server
+feedback. The open variable is **target validity**:
+no certainly-valid, same-area, examinable target was
+ever sent. Self-examine may be client-local (the GUI
+never round-trips it); Eltharion sat cross-area; the
+hunt column oids mostly do not exist; the one area
+object the stream actually delivered (0x7A6D0545,
+during `ctrl2`'s rest) is an area, not an examinable
+type. The decisive probe needs a valid same-area
+target — see "Next step" below.
+
+**Rest: PROVEN live.** `ctrl2` sent (6, 0x0D) in both
+spellings — length-fielded (`build_message(0x06, 0x0D,
+b"\x00")`) and bare (`b"p\x06\x0d"`) — and the spike
+answered **"You have begun to rest"** to each
+(interact_ctrl2.json census, 17:01–17:02 UTC). The
+`rest()` session method and `build_input_rest` are
+shipped on that proof. Completion (HP / spell uses
+restored) is still to witness in the .bic after
+logout. A (51, 4) frame arrived at the end of the
+rest_bare window — a candidate rest-completion
+signal, unconfirmed.
+
+**Bridge spawn does not exist module-side.** `ctrl2`
+step 4 tried to spawn a diag creature for a valid
+examine target; the bridge refused
+`unknown action: spawn`. `rgx_bridge_poll.nss`
+supports only move / speak / follow / wait / attack.
+Adding `spawn` is a module-side pack + spike restart
+(behind run #94's hold), or the creature comes from a
+DM-seat spawn instead.
+
+**Next step for this lane.** (1) Valid same-area
+target: a DM-seat spawn of a commoner in the Hall
+while a protocol seat watches its (5, 1) stream for
+the oid, then examine that oid — one variable, the
+target, isolated at last. (2) The Use phase still
+needs the Heroes' Stone live oid: the (5, 1) stream
+never enumerates static placeables, so the stone oid
+must come from a fresh entry-sync capture or the DM
+seat. (3) Rest completion witness via .bic on a
+spellcasting seat. (4) Cast builders landed with
+this pass (CAST_REST_RESEARCH.md) — probe on a
+placed spellcasting seat behind the interaction
+probes.
