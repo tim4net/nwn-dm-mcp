@@ -403,17 +403,37 @@ FadeFromBlack — yet that call also produced no
 frame. So: fades issued from inside the
 OnPlayerRest event dispatch never arrive as wire
 frames, while the identical call via DelayCommand
-does. Source chain pinned from the build tree
-(read-only, xps-1 `~/nwn-work/stone/modx` +
-`merged`): `rgx_rest` → `prc_rest` +
-`ev_mod_rest` → `x2_mod_def_rest`; cs_rest via
+does. Source chain now verified from the LIVE .mod
+(read-only, xps-1, 2026-12-06 15:05 CT session):
+module.ifo Mod_OnPlrRest is `rgx_rest`, and the
+live `rgx_rest.nss` is `ExecuteScript("prc_rest")`
++ `ExecuteScript("cs_rest_handler")` — so the
+live chain is `rgx_rest` → `prc_rest` +
 `cs_rest_handler` (sets STARTED=1, dispatches on
 `GetLastRestEventType`) → profile `cs_rest_cmp`
-(default) → Start/Stop/CancelResting. One link
-unpinned: how `cs_rest_handler` is invoked
-(`prc_rest` lives in a hak / absent from the trees
-read; `ev_mod_rest` does not call it) — but the
-failsafe firing proves StartResting ran. Leading
+(default) → Start/Stop/CancelResting. The
+invocation link the 14:20 session left unpinned
+is pinned: it is the live `rgx_rest`, not
+`prc_rest` (read from prc_scripts.hak: no
+cs_rest call, no fades) and not `ev_mod_rest`.
+CORRECTION to the build-tree record: the
+`merged/` copy of `rgx_rest.nss` is STALE — it
+chains `ev_mod_rest` instead of
+`cs_rest_handler`. Consequence, verified across
+all 3006 .nss in the live .mod (only
+`cs_rest_handler.nss`, `cs_rest.nss`,
+`cs_rest_readme.nss`, `rgx_rest.nss` mention
+`cs_rest_handler`): nothing calls `ev_mod_rest`
+or `x2_mod_def_rest` on rest, and the config
+chest holds no `cs_rest_cfg_uscr` item, so
+cfg.userScript is empty — rest does NOT trigger
+ExportSingleCharacter/SavePCInfo, and the
+wandering-monster rest system does NOT run, in
+the live module. The failsafe firing therefore
+stands as proven: StartResting ran via the live
+chain above. `cs_rest_handler.nss` and
+`cs_rest.nss` in the live .mod are byte-identical
+to `modx`. Leading
 hypothesis: the engine suppresses cutscene-fade
 sends issued while the PC's rest state is in
 transition (event-dispatch context); the
@@ -427,24 +447,28 @@ non-rest fade — deprioritized, not run from here
 during the campaign window. Functional impact:
 none — rest completion is witnessed (feedback 19)
 and the failsafe is proven; the start fade is
-cosmetic for a gui-less client. The
-live rest chain is pinned too: module OnPlayerRest
-is `rgx_rest` → `prc_rest` → `cs_rest_handler` →
-profile (`cs_rest_cmp`/`cs_rest_rom`) → cs_rest
-Start/StopResting. Parsers + fixtures:
+cosmetic for a gui-less client. The live chain in
+the note above is now verified from the live .mod
+(15:05 CT session); the 12:45 assertion of its
+shape stands, with the evidence behind it. Parsers + fixtures:
 `parse_feedback_message` /
 `parse_cutscene_fade_from_black` in protocol.py,
 tests/test_rest_feedback.py; full suite 27 test
 files pass.
 
-**Bridge spawn does not exist module-side.** `ctrl2`
+**Bridge spawn: ADDED in PR #30, not yet live.** `ctrl2`
 step 4 tried to spawn a diag creature for a valid
 examine target; the bridge refused
-`unknown action: spawn`. `rgx_bridge_poll.nss`
-supports only move / speak / follow / wait / attack.
-Adding `spawn` is a module-side pack + spike restart
-(behind run #94's hold), or the creature comes from a
-DM-seat spawn instead.
+`unknown action: spawn` — at the time
+`rgx_bridge_poll.nss` supported only move / speak /
+follow / wait / attack. Glimmer applied the bridge-verbs
+packet 2026-12-06 14:56 CT (Tim cleared 14:23 CT):
+draft PR #30 (MERGEABLE, 009c6f3) adds inspect +
+spawn per path (b) — spawn location-only, actor
+bypass, `oid:` result spelling; fixture 20/20.
+It rides the PR #18 pack, so until the spike
+restarts on the pack the bridge still refuses spawn
+and the creature comes from a DM-seat spawn instead.
 
 **Next step for this lane.** (1) Valid same-area
 target: a DM-seat spawn of a commoner in the Hall

@@ -143,7 +143,14 @@ and returns through the common epilogue. Caveats:
   no functional impact on rest itself),
   arriving ~13.5 s after the finish feedback. See
   INTERACT.md "Rest completion — resolved" and
-  tests/test_rest_feedback.py.
+  tests/test_rest_feedback.py. Handler-invocation
+  link pinned 15:05 CT 2026-12-06 from the live
+  .mod: Mod_OnPlrRest is rgx_rest, whose live copy
+  calls prc_rest + cs_rest_handler (the merged-tree
+  copy is stale — it chains ev_mod_rest, which
+  nothing calls on rest; rest also triggers no
+  character save/export — no cs_rest_cfg_uscr item
+  in the chest).
 - Area NoRest flags and nearby enemies gate it server-side
   (an S2C `SendServerToPlayerUpdateAreaNoRestFlag` exists).
 
