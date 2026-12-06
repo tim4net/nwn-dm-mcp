@@ -494,13 +494,18 @@ persistence leg must read the NWNX DB / in-memory
 state, or log the character out — it must NOT expect
 a .bic after rest, and the rest-completion .bic witness
 (HP / spell uses restored) requires a logout + vault
-read. Residual: 2 orphan .ncs without .nss source
-(`rgx_edstore`, `npcact_interp`; the other 17 orphans
-are stock BioWare spells) could not be disassembled —
-`nwn_asm` needs the NWN data keys (`nwscript.nss`),
-which live inside the podman container, not on the
-host. The live .bic mtimes corroborate that no
-periodic export runs.
+read. Residual CLOSED 2026-12-06 17:15 CT (this
+session): both orphan .ncs disassembled with `nwn_asm`
+against the NWN data keys extracted read-only from the
+spike image (`podman cp nwn-spike:/nwn/data`, 236M;
+`nwn_resman_extract nwscript.nss`) — `rgx_edstore` is a
+24-line store opener (Edwin), `npcact_interp` a 15,923-line
+NPC action interpreter (1,155 ACTIONs); zero export
+mentions in either. The persistence census is now
+complete: no scripted character export exists anywhere
+in the live module. Disassemblies at
+`data/probe-20261206/rgx_edstore.asm` /
+`npcact_interp.asm`.
 
 **Bridge spawn: ADDED in PR #30, not yet live.** `ctrl2`
 step 4 tried to spawn a diag creature for a valid
@@ -528,7 +533,14 @@ seat. (3) Rest completion witness via .bic on a
 spellcasting seat. (4) Cast builders landed with
 this pass (CAST_REST_RESEARCH.md) — probe on a
 placed spellcasting seat behind the interaction
-probes.
+probes. **Spell picked 2026-12-06 17:15 CT (open-loops
+session): Mage Armor (id 102), L1 slot 0, self-target
+— Lueur's vault .bic (Dec 4 logout, XP 3001) shows it
+memorized + Ready; fallbacks Light (100) / Resistance
+(151); seat LIVE since Glimmer's 16:53:59 CT report
+(Hall of Heroes dais, HP 10/10). Probe rides the
+window, campaign session's lane; gdb tap DOWN since
+12:15:48 CT, so capture-first needs the tap re-armed.
 
 ## Probe results — 2026-12-06 (second pass: Use, visit, binary recheck)
 

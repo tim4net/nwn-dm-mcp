@@ -195,13 +195,24 @@ spike settings, and the vault:
   character out — it must NOT expect a .bic after rest,
   and the rest-completion .bic witness (HP / spell uses
   restored) requires a logout + vault read.
-- Residual: 2 orphan .ncs without .nss source
-  (`rgx_edstore`, `npcact_interp`; the other 17 orphans
-  are stock BioWare spells) could not be disassembled —
-  `nwn_asm` needs the NWN data keys (`nwscript.nss`),
-  which live inside the podman container, not on the
-  host. The live .bic mtimes corroborate that no
-  periodic export runs.
+- Residual CLOSED 2026-12-06 17:15 CT (this session):
+  both orphan .ncs disassembled — `nwn_asm` against the
+  extracted `nwscript.nss` (`podman cp nwn-spike:/nwn/data
+  /tmp/nwndata-copy`, 236M, read-only; `nwn_resman_extract
+  --root /tmp/nwndata-copy nwscript.nss`; resman view
+  confirms `nwscript.nss` and `spells.2da` both come from
+  the base game key only, no module/hak override).
+  `rgx_edstore.ncs` (24 lines) is a store opener
+  (GetPCSpeaker → GetNearestObjectByTag "Edwin" →
+  OpenStore). `npcact_interp.ncs` (15,923 lines, 1,155
+  ACTIONs) is an NPC action interpreter (string parsing,
+  animations, movement, conversation, combat; the
+  single-letter ACTIONs are the dice functions d4/d6/d20).
+  Zero export mentions in either. The persistence census
+  is now complete: NO scripted character export exists
+  anywhere in the live module. Disassemblies kept at
+  `data/probe-20261206/rgx_edstore.asm` /
+  `npcact_interp.asm`.
 
 ## Framing
 
@@ -299,6 +310,42 @@ or from construction + live effect, the way level-up closed.
    is the live half: rest completion in the .bic, then
    the cast probe on a placed spellcasting seat (Lueur's
    seat is the wizard; taptest3 is not a caster).
+
+   **Cast probe — spell pick (2026-12-06 17:15 CT, this
+   session).** Lueur's vault .bic read read-only
+   (`~/nwn-spike/servervault/EG4JTAPD/glimmer.bic`, mtime
+   Dec 4 16:54 CT — her last logout; copy kept at
+   `fixtures/bic/glimmer-20261204.bic`): Glimmer
+   Beausoleil, Wizard 2 (class 10), XP 3001 — matches the
+   seat report's in-world sheet. Spellbook (ClassList,
+   School 0 = generalist): known L0 (7) Acid Splash 424,
+   Daze 37, Electric Jolt 439, Flare 416, Light 100,
+   Ray of Frost 144, Resistance 151; known L1 (8) Mage
+   Armor 102, Color Spray 24, Magic Missile 107,
+   Identify 86, Sleep 165, Charm Person 16, Grease 66,
+   Shield 417. Memorized, all Ready=1, MetaMagic 0: L0
+   Light 100, Flare 416, Resistance 151; L1 Mage Armor
+   102, Color Spray 24. IDs resolved against the shipped
+   `spells.2da` (nwn_base.key pkg11.bif); resman view
+   confirms no module/hak override, so these are the
+   server's IDs. **Probe spell: Mage Armor (102)** — L1
+   slot 0, self-target (TargetType 0x2B, CastAnim
+   "self"), the clean flags=0 self-cast; fallbacks Light
+   (100) / Resistance (151); Color Spray (24, L1 slot 1)
+   is the targeted-cast follow-up. `.bic` baseline for
+   the witness: HP 9/10, CurrentHP 9, MaxHP 10 at the
+   Dec 4 logout — live HP is 10/10 per Glimmer's seat
+   report (16:53:59 CT, #dev msg 1579269705049313402),
+   so a post-probe logout .bic should show HP 10/10
+   (rest restored) + the Mage Armor slot Ready=0 (cast
+   consumed). **Seat is LIVE now** (Hall of Heroes dais,
+   no movement, no #94 legs taken); the probe rides the
+   window — campaign session's lane, not run from here.
+   The gdb packet tap is DOWN since 12:15:48 CT (this
+   session re-verified: no gdb process on the host), so
+   the capture-first variant needs the tap re-armed by
+   the campaign session; construction-first needs only
+   the seat.
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each
