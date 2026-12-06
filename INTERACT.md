@@ -378,13 +378,56 @@ unset; Stop/CancelResting send FadeFromBlack + set
 CS_REST_STARTED`. The (51, 4) at exactly +25.0 s
 is therefore the failsafe's unique timing
 signature, and its firing proves the stop-path
-fade-up did not run for the probe rest. One gap
-remains: no (51, 3) was captured at rest start,
-yet StartResting must have run (else no failsafe
-would be scheduled) — either the start fade was
-sent but missed by the capture, or it took an
-unseen path; needs a live re-probe with capture
-provably covering t=0 (lane-gated). The
+fade-up did not run for the probe rest. Update
+14:20 CT (open-loops session): the (51, 3) gap is
+now RESOLVED as a capture question and localized
+as a source question — no re-probe needed for the
+capture half. The ctrl2 census (`CensusSession`:
+`kind_counts` tallies EVERY frame from connect,
+census keeps every non-(54, 2) body) covers the
+whole session continuously, and the rest sends
+were mid-session with feedback frames arriving
+throughout — so a (51, 3) sent at either rest
+start would have been tallied. It was not: zero
+(51, 3) in the entire session. Timeline rebuilt
+from the census (UTC): rest_len begin 17:01:31.395
+(fb 18) / finish :42.979 (fb 19, 11.58 s);
+rest_bare begin :43.193 / finish :54.782
+(11.59 s); the single (51, 4) at 17:02:08.200 =
+rest_bare begin +25.007 s. No (51, 3) at either
+start, no (51, 4) at either completion, and no
+(51, 4) at rest_len+25 s (:56.4). The :56.4 skip
+implies fadeDone was set by rest_len's
+StopResting — which therefore DID run and called
+FadeFromBlack — yet that call also produced no
+frame. So: fades issued from inside the
+OnPlayerRest event dispatch never arrive as wire
+frames, while the identical call via DelayCommand
+does. Source chain pinned from the build tree
+(read-only, xps-1 `~/nwn-work/stone/modx` +
+`merged`): `rgx_rest` → `prc_rest` +
+`ev_mod_rest` → `x2_mod_def_rest`; cs_rest via
+`cs_rest_handler` (sets STARTED=1, dispatches on
+`GetLastRestEventType`) → profile `cs_rest_cmp`
+(default) → Start/Stop/CancelResting. One link
+unpinned: how `cs_rest_handler` is invoked
+(`prc_rest` lives in a hak / absent from the trees
+read; `ev_mod_rest` does not call it) — but the
+failsafe firing proves StartResting ran. Leading
+hypothesis: the engine suppresses cutscene-fade
+sends issued while the PC's rest state is in
+transition (event-dispatch context); the
+counter-example is `teleport.ncs`'s bare
+FadeFromBlack, which arrives fine outside a rest
+event. Decisive test: tap-side capture of the
+server's sends during a rest event (rides window
+agenda item 6, DM-talk capture on the re-armed
+tap), or a re-probe comparing a rest fade vs a
+non-rest fade — deprioritized, not run from here
+during the campaign window. Functional impact:
+none — rest completion is witnessed (feedback 19)
+and the failsafe is proven; the start fade is
+cosmetic for a gui-less client. The
 live rest chain is pinned too: module OnPlayerRest
 is `rgx_rest` → `prc_rest` → `cs_rest_handler` →
 profile (`cs_rest_cmp`/`cs_rest_rom`) → cs_rest

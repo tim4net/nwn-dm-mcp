@@ -130,8 +130,17 @@ and returns through the common epilogue. Caveats:
   cs_rest_cfg_fade is present in the live module's
   CS_REST_GLOBAL_CONFIG chest and the source pins
   the failsafe as the unique +25.0 s FadeFromBlack
-  source; only the missing rest-start (51, 3) keeps
-  it from fully proven, needs a live re-probe),
+  source; the missing rest-start (51, 3) is now
+  resolved as a capture question (14:20 CT
+  open-loops session: the ctrl2 census covers the
+  whole session continuously, zero (51, 3) in it —
+  not missed by capture; fades issued from inside
+  the OnPlayerRest dispatch never arrive, the
+  identical call via DelayCommand does — see
+  INTERACT.md for the timeline and the
+  rest-transition-suppression hypothesis; decisive
+  test rides window agenda item 6, deprioritized,
+  no functional impact on rest itself),
   arriving ~13.5 s after the finish feedback. See
   INTERACT.md "Rest completion — resolved" and
   tests/test_rest_feedback.py.
