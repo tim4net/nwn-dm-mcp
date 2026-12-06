@@ -139,7 +139,12 @@ the seat's list goes with it until that is understood.
 - **Interaction verbs** (examine / use / open) and
   **live casting / resting** have no protocol path yet;
   they are GUI-only today. The bridge verb set covers
-  speak / move / follow / wait / attack.
+  speak / move / follow / wait / attack. Update
+  2026-12-06: the interaction wire map is now derived
+  from the server binary and cross-checked against the
+  published registry — see INTERACT.md; builders and
+  live probes are the next pass, so the verbs remain
+  unbuilt, no longer unmapped.
 - Native wire walking stays unanswered by the server;
   movement works through the module bridge instead
   (PLAYER.md, Movement).
