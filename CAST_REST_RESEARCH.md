@@ -125,10 +125,16 @@ and returns through the common epilogue. Caveats:
   (18, 0x0B) feedback 19 (REST_FINISHED_REST), 11.57 s
   after the begin, twice; the (51, 4)
   CutsceneFadeFromBlack is NOT a completion signal —
-  script-sent (cs_rest's 25 s fade-up failsafe is the
-  likely source, unproven), arriving ~13.5 s after the
-  finish feedback. See INTERACT.md "Rest completion —
-  resolved" and tests/test_rest_feedback.py.
+  script-sent (cs_rest's 25 s fade-up failsafe —
+  confirmed 13:05 CT 2026-12-06: the fade item
+  cs_rest_cfg_fade is present in the live module's
+  CS_REST_GLOBAL_CONFIG chest and the source pins
+  the failsafe as the unique +25.0 s FadeFromBlack
+  source; only the missing rest-start (51, 3) keeps
+  it from fully proven, needs a live re-probe),
+  arriving ~13.5 s after the finish feedback. See
+  INTERACT.md "Rest completion — resolved" and
+  tests/test_rest_feedback.py.
 - Area NoRest flags and nearby enemies gate it server-side
   (an S2C `SendServerToPlayerUpdateAreaNoRestFlag` exists).
 

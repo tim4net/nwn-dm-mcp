@@ -361,9 +361,30 @@ is script-sent, never engine-sent. It arrived
 25.0 s after the second rest began (13.5 s after
 its feedback 19), matching cs_rest's
 `DelayCommand(25.0, cs_rest_fadeUpFallback)` to
-within 0.05 s, but the paired (51, 3)
-FadeToBlack at rest start was never seen, so the
-failsafe attribution is likely, not proven. The
+within 0.05 s. Update 13:05 CT (open-loops
+session): the fade config is CONFIRMED present in
+the live module — the CS_REST_GLOBAL_CONFIG chest
+in dmfi_start_area holds the fade item
+(TemplateResRef `cs_rest_cfg_fade`, tag
+`CS_REST_FADE_SCREEN`; 9 config items total), and
+cs_rest.nss matches it by resref
+(`CS_REST_RR_FADE_TO_BLACK`) to set
+`cfg.fadeToBlack = TRUE`. The source pins the
+mechanism too: StartResting sends FadeToBlack then
+`DelayCommand(25.0, cs_rest_fadeUpFallback)`; the
+failsafe sends FadeFromBlack only if `fadeDone` is
+unset; Stop/CancelResting send FadeFromBlack + set
+`fadeDone` only when `cfg.started ==
+CS_REST_STARTED`. The (51, 4) at exactly +25.0 s
+is therefore the failsafe's unique timing
+signature, and its firing proves the stop-path
+fade-up did not run for the probe rest. One gap
+remains: no (51, 3) was captured at rest start,
+yet StartResting must have run (else no failsafe
+would be scheduled) — either the start fade was
+sent but missed by the capture, or it took an
+unseen path; needs a live re-probe with capture
+provably covering t=0 (lane-gated). The
 live rest chain is pinned too: module OnPlayerRest
 is `rgx_rest` → `prc_rest` → `cs_rest_handler` →
 profile (`cs_rest_cmp`/`cs_rest_rom`) → cs_rest
