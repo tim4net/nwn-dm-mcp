@@ -203,6 +203,33 @@ def build_frame(frame_id: int, ack: int, ftype: int,
     return bytes(out)
 
 
+def build_frame_multi(frame_id: int, ack: int, ftype: int,
+                      chunk: bytes, total_frames: int) -> bytes:
+    """Build one frame of a multi-frame message (the net
+    layer's fragmentation form, traced from the real
+    client - INWORLD.md Door 1): the frame header's
+    [8:10] is the u16 BE TOTAL frame count for the
+    message and [10:12] the u16 BE payload length of
+    THIS frame; payload per frame is capped at 948
+    bytes (CExoNet::MAX_MESSAGE_LENGTH 960 minus the
+    12-byte frame header). A single-frame message is the
+    total_frames == 1 case, which build_frame already
+    emits in its own established form; this builder is
+    for the fragmented sends build_frame cannot express
+    (it hardcodes [8:10] = 00 01 and caps [11] at 255)."""
+    out = bytearray(b"\x4d\x00\x00")
+    out += struct.pack(">H", frame_id & 0xFFFF)
+    out += struct.pack(">H", ack & 0xFFFF)
+    out += bytes([ftype])
+    out += struct.pack(">H", total_frames & 0xFFFF)
+    out += struct.pack(">H", len(chunk) & 0xFFFF)
+    out += chunk
+    cks = frame_checksum(bytes(out))
+    out[1] = (cks >> 8) & 0xFF
+    out[2] = cks & 0xFF
+    return bytes(out)
+
+
 def parse_frame(buf: bytes) -> dict:
     return {
         "checksum_ok": len(buf) >= 3
@@ -244,6 +271,74 @@ def build_player_chat(text: str) -> bytes:
     t = text.encode()
     return build_message(0x09, 0x01,
                          struct.pack("<I", len(t)) + t + b"\x00")
+
+
+def build_chat_shout(text: str) -> bytes:
+    """Player shout message (9, 2)
+    (CNWCMessage::SendPlayerToServerChat_Shout), in the
+    full length-fielded form with the trailing zero byte -
+    live-verified 2026-12-03 on the spike: a protocol
+    seat's shout was delivered to a second protocol seat
+    and to GUI clients, and the server echoes it back to
+    the sender with the full-form tail (speaker position +
+    name strings), which makes a shout a position probe
+    for the sending seat itself."""
+    t = text.encode()
+    return build_message(0x09, 0x02,
+                         struct.pack("<I", len(t)) + t + b"\x00")
+
+
+def build_chat_tell(player_id: int, text: str) -> bytes:
+    """Player tell message (9, 4), BY-ID form
+    (CNWCMessage::SendPlayerToServerChat_Tell).
+
+    Wire form, ground-truthed 2026-12-03 against the
+    server binary (nwserver, symbols intact) and verified
+    live on the spike (probe rounds 7-8: delivery to the
+    target seat's census + the server's CHAT [ch 4] log
+    line, both):
+
+        body = DWORD target player id + CExoString text
+               + one trailing bit-region byte (0x00)
+
+    The handler (CNWSMessage::
+    HandlePlayerToServerChatMessage, minor 4) reads FIRST
+    a BOOL by-name flag - then either a CExoString target
+    name (flag set, resolved by
+    CServerExoApp::ResolvePlayerByFirstName) or a DWORD
+    player id (flag clear) - and only then the text
+    CExoString every channel reads. The BOOL is not a
+    byte in the byte stream: ReadBOOL is ReadUnsigned(1),
+    a single BIT taken from the message's trailing bit
+    region (SetReadMessage aims the bit cursor at the
+    body's last byte; bit 0 is its 0x80 mask). The byte
+    stream therefore carries NO flag at all, and the
+    trailing byte this builder appends is that bit region
+    (0x00 = by-id). Twenty earlier constructions all put
+    a flag BYTE in the byte stream, shifting every field
+    after it, and left the bit byte 0x00 - so the server
+    read them all as by-id with a garbled id and dropped
+    them before its chat relay.
+
+    `player_id` is the server's player slot for the
+    target connection: the 0-based index the engine log
+    prints one higher ("Joined as Player N" in the log
+    is wire id N-1). It is NOT the roster object id -
+    tells addressed to an object id reach the relay (the
+    CHAT [ch 4] line fires) but deliver to nobody.
+
+    The by-name form (name CExoString + text + trailing
+    byte 0x80) takes the handler's name path - no CHAT
+    log line, so the resolver runs - but
+    ResolvePlayerByFirstName matched none of the name
+    forms offered on the spike (exact first name,
+    trailing-space full name, vault resref; probe round
+    8), so by-name is not built here; see PLAYER.md,
+    Chat."""
+    t = text.encode()
+    return build_message(0x09, 0x04,
+                         struct.pack("<I", player_id & 0xFFFFFFFF)
+                         + struct.pack("<I", len(t)) + t + b"\x00")
 
 
 def build_party_chat(text: str) -> bytes:
@@ -453,16 +548,34 @@ def _read_loc_string(body: bytes, pos: int):
 
 
 def _parse_chat_tail(body: bytes, pos: int):
-    """The full-form chat tail after speaker + text: Vector
-    speaker position, BOOL, LocString, LocString, BOOL,
-    CExoString (COMMANDS.md SS6; the two LocStrings carry
-    the speaker's name forms, the BOOLs' and trailing
-    string's exact roles were not pinned by the decompile).
-    The BOOL width is not pinned either, so accept the
-    width (1 or 4 bytes) under which both LocStrings
-    validate and the trailing string ends exactly at the
-    message end. Returns a dict, or None when neither
-    width validates."""
+    """The full-form chat tail after speaker + text.
+
+    Live-observed form (spike, 2026-12-03, three captures
+    from two speakers, one cross-checked against the
+    server's own location record to the centimetre):
+    Vector speaker position, then the speaker's two name
+    forms as plain CExoStrings (first, last), then ONE
+    trailing byte (0xd1 in every capture; role unknown).
+    The Dec 1 decompile reading (BOOL, LocString, LocString,
+    BOOL, CExoString - COMMANDS.md SS6) is kept as a
+    fallback: accept the BOOL width (1 or 4) under which
+    both LocStrings validate and the trailing string ends
+    exactly at the message end. Returns a dict, or None
+    when no form validates."""
+    try:
+        p = pos
+        x, y, z = struct.unpack_from("<fff", body, p)
+        p += 12
+        name, p = _read_exo_string(body, p)
+        name2, p = _read_exo_string(body, p)
+        if len(body) - p in (0, 1):
+            return {"position": (x, y, z),
+                    "speaker_name": name,
+                    "speaker_name2": name2,
+                    "trailing": body[p:].hex(),
+                    "tail_ok": True}
+    except (ValueError, struct.error, IndexError):
+        pass
     for boolw in (1, 4):
         try:
             p = pos
@@ -706,3 +819,473 @@ def parse_play_module_character(payload: bytes):
         "portrait": portrait,
         "class_id": tail[1],
     }
+
+
+# ------------------------------------------------------- object stream
+
+# Server -> client game-object updates (major 5, minor 1),
+# CNWSMessage::SendServerToPlayerGameObjUpdate. The gate
+# that elicits the stream is (3, 2) ModuleLoaded after the
+# character load (session.MODULE_LOADED); the layout below
+# was reversed 2026-12-04 from live spike captures with
+# ground truth (a bridge-driven walk, witnessed by the
+# module's own location record) and cross-checked against
+# the server binary's writers
+# (WriteGameObjUpdate_UpdateObject @0x5c7510 writes
+# CHAR 0x55; WriteGameObjUpdate_PlayerUpdate @0x5ab360
+# writes CHAR 0x49).
+#
+# A (5, 1) body is a sequence of typed records plus ONE
+# trailing bit-region byte (the BOOL field bits, as in
+# the chat builders):
+#
+#   - an optional leading section of (OBJECTID, WORD)
+#     pairs with WORD 0x8000 - the area-object sync sent
+#     to an area's occupants when a creature loads in:
+#     the area objects' ids, no positions;
+#   - UpdateObject records (CHAR 0x55): BYTE 0x05,
+#     OBJECTID (creatures carry the roster id with the
+#     high bit set, as in the chat tails), a DWORD field
+#     mask, then field groups per the mask:
+#       mask & 0x07: the position group - x and y as
+#         u16 words (WriteFLOAT at 16 bits: the value
+#         quantized in centimetre steps over the area
+#         range; cm-accurate against the location
+#         record in every capture), 3 opaque bytes and
+#         a float32 (1.0 in every sample - the sender's
+#         visual-transform scale write);
+#       a movement-target group, present while the
+#         creature has a path target: a DWORD (nonzero
+#         when a target follows), a BYTE, and the target
+#         x/y in the same u16 form - the pathfinding
+#         destination, NOT the raw commanded point (a
+#         bridge move to (50.0, 37.44) carried target
+#         (50.90, 37.39), where the creature stopped);
+#         the cleared form is the zero DWORD + BYTE;
+#       mask & 0x40: a 6-byte group (ff ff .. .. .. ..),
+#         not decoded.
+#   - PlayerUpdate records (CHAR 0x49): OBJECTID, then a
+#     variable body (spell-panel and action data - one
+#     sample carries the queued move action's destination
+#     as full floats). Only the subject oid is decoded;
+#     the record is treated as the message's last.
+#
+# Anything not understood stops the walk: the records
+# decoded so far stand, the rest is reported as an
+# unparsed tail - a witness that drops its failures is
+# worth nothing (same rule as the chat parser).
+
+
+def _obj_word_pos(body, pos):
+    """One quantized position pair: two u16 LE words,
+    centimetres (see the family note above)."""
+    x, y = struct.unpack_from("<HH", body, pos)
+    return (x / 100.0, y / 100.0)
+
+
+def parse_object_update(payload: bytes):
+    """Parse one server -> client game-object update
+    message (P 05 01), given with its 7-byte message
+    header like the other server-message parsers.
+    Returns a list of record dicts:
+
+        {"kind": "area_object", "object_id"}
+        {"kind": "update_object", "object_id", "wire_oid",
+         "mask", "position": (x, y) | None,
+         "target": (x, y) | None}
+        {"kind": "player_update", "object_id", "wire_oid"}
+
+    object_id is the roster-form id (high bit cleared);
+    wire_oid is the id as it arrived. Returns None for
+    non-(5, 1) messages; a (5, 1) whose body does not
+    parse at all returns an empty list."""
+    if len(payload) < 7 or payload[0] != 0x50 \
+            or payload[1] != 0x05 or payload[2] != 0x01:
+        return None
+    body = payload[7:]
+    if not body:
+        return []
+    # The final byte is the message's bit region, not a
+    # record byte.
+    end = len(body) - 1
+    records = []
+    pos = 0
+    # Leading (oid, 0x8000) area-object pairs.
+    while pos + 6 <= end:
+        (oid,) = struct.unpack_from("<I", body, pos)
+        (word,) = struct.unpack_from("<H", body, pos + 4)
+        if word != 0x8000 or oid & 0x80000000 or oid == 0:
+            break
+        records.append({"kind": "area_object",
+                        "object_id": oid})
+        pos += 6
+    while pos < end:
+        rtype = body[pos]
+        if rtype == 0x49:
+            # PlayerUpdate: subject oid only; the body is
+            # variable and undecoded, and the record is
+            # the message's last in every capture.
+            if pos + 5 > end:
+                break
+            (wire,) = struct.unpack_from("<I", body, pos + 1)
+            records.append({
+                "kind": "player_update",
+                "object_id": wire & 0x7FFFFFFF,
+                "wire_oid": wire})
+            break
+        if rtype != 0x55:
+            break
+        # UpdateObject record.
+        if pos + 10 > end:
+            break
+        (wire,) = struct.unpack_from("<I", body, pos + 2)
+        (mask,) = struct.unpack_from("<I", body, pos + 6)
+        rec = {"kind": "update_object",
+               "object_id": wire & 0x7FFFFFFF,
+               "wire_oid": wire, "mask": mask,
+               "position": None, "target": None}
+        p = pos + 10
+        ok = True
+        if mask & 0x07 == 0x07:
+            # Position group (11 bytes): x, y words, 3
+            # opaque bytes, a float32 (1.0 in every
+            # sample). The float is the alignment check:
+            # if it is not a plausible scale, the group
+            # is not what the captures pinned - drop the
+            # position rather than invent one.
+            if p + 11 > end:
+                ok = False
+            else:
+                (scale,) = struct.unpack_from(
+                    "<f", body, p + 7)
+                if 0.05 < scale < 20.0:
+                    rec["position"] = _obj_word_pos(body, p)
+                p += 11
+        # Optional groups, in either order, until the
+        # record's bytes run out: the movement-target
+        # group and (mask & 0x40) the undecoded 6-byte
+        # group (ff ff ..).
+        while ok and p < end:
+            if body[p] in (0x55, 0x49):
+                break  # the next record starts here
+            if body[p] == 0xFF and p + 1 < end \
+                    and body[p + 1] == 0xFF:
+                if mask & 0x40 and p + 6 <= end:
+                    p += 6
+                    continue
+                break
+            if p + 5 <= end:
+                (flag,) = struct.unpack_from("<I", body, p)
+                if flag:
+                    if p + 9 > end:
+                        ok = False
+                        break
+                    rec["target"] = _obj_word_pos(body, p + 5)
+                    p += 9
+                else:
+                    p += 5
+                continue
+            break
+        records.append(rec)
+        if not ok or p <= pos:
+            break
+        pos = p
+    return records
+
+
+# ------------------------------------------------------- input / movement
+
+# Player movement rides major 6 (Input): the client sends
+# DESTINATIONS and the server pathfinds (design:
+# docs/movement-design.md, from the client binary's
+# SendPlayerToServerInput_* senders and the matching server
+# handlers). The builders below follow the surveyed write
+# order. LIVE STATUS (spike, 2026-12-03): seven WalkTo
+# constructions were sent to a direct-loaded protocol
+# creature and none produced movement or a server-log
+# trace; the creature stands at (0, 0, 0) - the direct
+# load never runs the entry placement that puts a
+# GUI-entered PC at the module start - and is absent from
+# the module's location-persistence table. The working
+# conclusion is that input is not processed for a creature
+# in that un-placed state, not that one of the seven
+# bodies was necessarily the wrong one; the flag bytes in
+# the (6, 1) body also remain unpinned by meaning (the
+# design's GUI-diff step). Treat these builders as
+# construction-verified only until a placed creature
+# answers one. See PLAYER.md, Movement.
+
+OBJECT_INVALID = 0x7F000000
+
+
+def build_input_walk_to(area_oid: int, x: float, y: float,
+                        z: float = 0.0,
+                        target_oid: int = OBJECT_INVALID,
+                        mid: bytes = b"\x00\x00\x00\x00") -> bytes:
+    """WalkToWayPoint (6, 1): OBJECTID (read by the handler
+    just before it fetches the creature's current area -
+    the design reads it as the area oid, validated against
+    where the creature stands), Vector destination, the
+    BYTE/BOOL/BOOL/BYTE flag group (queue + gait options,
+    meanings unpinned - `mid` carries the four bytes
+    verbatim, zeroed by default), OBJECTID walk-to-object
+    target (OBJECT_INVALID for a plain ground click). Sent
+    in the length-fielded form with the trailing zero byte
+    (the A5 construction of the 2026-12-03 probes)."""
+    body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
+            + struct.pack("<fff", x, y, z)
+            + bytes(mid)
+            + struct.pack("<I", target_oid & 0xFFFFFFFF))
+    return build_message(0x06, 0x01, body + b"\x00")
+
+
+def build_input_follow(object_id: int) -> bytes:
+    """FollowMe (6, 27): OBJECTID to follow, then the
+    constant INT -5 (part of the wire form, not a
+    parameter). Length-fielded with the trailing zero
+    byte, like the other input builders. Not yet
+    live-verified (see the family note above)."""
+    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<i", -5))
+    return build_message(0x06, 0x1B, body + b"\x00")
+
+
+def build_input_turn_on_spot(x: float, y: float) -> bytes:
+    """TurnOnSpot (6, 28): face a point (FLOAT x, FLOAT y)
+    without moving. Length-fielded with the trailing zero
+    byte. Not yet live-verified."""
+    return build_message(0x06, 0x1C,
+                         struct.pack("<ff", x, y) + b"\x00")
+
+
+# ------------------------------------------------------------ level-up
+#
+# The level-up family (major 0x1D), from the published
+# message spec (niv's nwn-message registry, itself read
+# out of the game binary) cross-checked against the
+# handler read sequences in this build's server binary
+# (HandlePlayerToServerLevelUpMessage @0x668130;
+# CHARGEN_RESEARCH.md has the full derivation). Flow:
+# client sends Begin (1D, 04, empty); server answers
+# (1D, 04) with a BYTE count and the valid-class bit
+# list; client sends the submission (1D, 00); server
+# validates (CNWSCreatureStats::ValidateLevelUp) and
+# answers Confirmation (1D, 01) or Deny (1D, 02).
+
+
+def build_levelup_begin() -> bytes:
+    """Level-up Begin request (1D, 04): the BARE form -
+    'p', major, minor and nothing else. The real client
+    sends exactly 3 bytes (tap capture, Glimmer's Lueur
+    level-up, 2026-12-04T13:01:37Z: dispatch len=3,
+    handler buflen=0). The length-fielded form this
+    builder used before leaves the u32 length in the
+    handler's buffer (buflen=3, cursor=4 on the L2 run -
+    a read past the end), the handler's underflow check
+    aborts it, and the level-up state is never armed:
+    no Begin reply is sent and a following submission
+    reaches the handler's CanLevelUp()-false branch
+    with a null state pointer and crashes the server
+    (L2, 2026-12-04T05:57Z). Same lesson as the DM IFO
+    message: handlers that read nothing want the bare
+    form. The server's answer to a clean Begin carries
+    which classes the character may take."""
+    return b"p" + bytes([0x1D, 0x04])
+
+
+def build_levelup_submission(class_id, hit_die,
+                             skill_changes=None,
+                             skill_points_remaining=0,
+                             feats=None, spells_added=None,
+                             spells_removed=None,
+                             ability_gain=None,
+                             familiar_type=0, familiar_name="",
+                             companion_type=0,
+                             companion_name="",
+                             domains=None, school=None) -> bytes:
+    """Level-up submission (1D, 00). Body fields in
+    the order the SERVER handler reads them -
+    CNWSMessage::HandlePlayerToServerLevelUpMessage,
+    read instruction-by-instruction from the binary
+    (2026-12-04) and proven live the same day (below).
+    This order overturns the layout this builder was
+    first written with, which had been reverse-derived
+    from a GUI capture whose zero-valued fields hid
+    the transpositions:
+
+      BYTE class taken (ReadBYTE @0x668379);
+      BYTE ability gain - ONLY when `ability_gain` is
+        not None: the handler reads this byte only
+        when its GetLevel gate fires (@0x66839d,
+        ReadBYTE @0x6683ae), i.e. when the level being
+        gained carries an ability increase (a multiple
+        of 4); passing None omits the byte entirely;
+      BYTE hit die rolled (ReadBYTE @0x6683c7);
+      DWORD skill bitmask (ReadDWORD @0x6683e1; bit i
+        = skill 2DA row i changed) + one CHAR (signed)
+        rank change per set bit, ascending
+        (ReadCHAR @0x66843a) - rows >= 32 cannot be
+        signalled through the DWORD and raise
+        ValueError;
+      WORD skill points remaining (ReadWORD @0x668478,
+        stored at CNWLevelStats+0x158) - BEFORE the
+        feat count; the old builder had these two
+        swapped, which misaligned every field after
+        them whenever the feat count was nonzero and
+        left the handler one byte short otherwise;
+      BYTE feat count (ReadBYTE @0x668498) + WORD
+        feat ids (ReadWORD @0x6684b0);
+      spell changes for spell levels 0..9 (@0x6684e8),
+        each: BYTE added count + DWORD ids, BYTE
+        removed count + DWORD ids (`spells_added` /
+        `spells_removed` are {level: [ids]});
+      INT familiar type (ReadINT @0x668594) +
+        CExoString familiar name (@0x6685b7);
+      INT animal-companion type (ReadINT @0x668602) +
+        CExoString name (@0x668621);
+      BYTE domain x2 - only when `domains` is given:
+        read at the TAIL (@0x668848/@0x66885d), gated
+        on the class-rules flag at +0x4f4 (Cleric);
+      BYTE spell school - only when `school` is
+        given: read last (@0x6686a4), gated on the
+        class-rules flag at +0x4f8 (Wizard). The old
+        builder emitted this byte before the spells
+        and added a phantom post-companion "choice
+        byte"; @0x6686a4 IS the school read - there is
+        no choice byte. After these reads the handler
+        runs its MessageReadOverflow/Underflow checks
+        (@0x6686b2/@0x6686c2) and ValidateLevelUp.
+      one trailing zero byte (the message's bit
+        region, appended by the return below): NOT
+        optional framing - CNWMessage::SetReadMessage
+        rejects a message whose boundary DWORD equals
+        its total length, and the dispatcher then drops
+        it without ever calling the handler (proven
+        live 2026-12-04T22:16-22:47Z: three submissions
+        built without the trailing byte were dispatched
+        and silently dropped; the same content with it
+        reached the handler).
+
+    Live proof (spike, 2026-12-04T22:53:15Z and
+    22:53:25Z): legalplayer3 (Druid, XP 3026) leveled
+    1->2 and 2->3 with submissions in exactly this
+    layout (points 8, feats [], companion 6
+    "Limarik"); the server applied both (the saved
+    .bic went from one LvlStatList entry to three,
+    SkillPoints 8) and did not crash, because the
+    seat was ARMED: it had sent (3, 2) ModuleLoaded
+    at entry, so the update cycle had created the
+    CNWSPlayerLastUpdateObject at player+0xa8 that
+    the handler's post-validation code dereferences
+    (@0x668815). The identical content from an
+    unarmed seat crashed nwserver twice
+    (2026-12-04T05:57:39Z, 21:52:01Z) - never submit
+    except through PlayerSession.level_up(), whose
+    session always sends (3, 2) at entry.
+
+    Glimmer's GUI capture (Wizard 1->2, tap
+    2026-12-04T13:09:19Z) is this same layout with
+    ONE extra 0x00 inserted at body offset 9, between
+    the skill CHARs and the points WORD: with that
+    byte removed, this builder reproduces her
+    submission byte-exact (regression test). Why the
+    GUI's writer emits the extra byte is not pinned
+    (a rules-driven extra CHAR read for her skill
+    set is the leading candidate); the handler
+    consumed her submission and applied her choices
+    exactly (points 3, spells added [66, 417] at
+    level 1, familiar 6 "Mouche", school 0).
+
+    The server validates the whole submission
+    (ValidateLevelUp + ELC): an illegal combination
+    is denied, not corrected."""
+    changes = {int(k): int(v)
+               for k, v in (skill_changes or {}).items()}
+    feats = feats or []
+    spells_added = {int(k): v for k, v in
+                    (spells_added or {}).items()}
+    spells_removed = {int(k): v for k, v in
+                      (spells_removed or {}).items()}
+    for row in changes:
+        if not 0 <= row <= 31:
+            raise ValueError(
+                f"skill row {row} cannot be signalled "
+                "through the DWORD skill mask (rows 0-31 "
+                "only)")
+    for mapping in (spells_added, spells_removed):
+        for level in mapping:
+            if not 0 <= level <= 9:
+                raise ValueError(
+                    f"spell level {level} is outside 0-9; "
+                    "the submission loop would silently "
+                    "drop it")
+    if len(feats) > 0xFF:
+        raise ValueError("feat count exceeds a BYTE")
+    mask = 0
+    for row in changes:
+        mask |= 1 << row
+    body = struct.pack("<B", class_id & 0xFF)
+    if ability_gain is not None:
+        body += struct.pack("<B", ability_gain & 0xFF)
+    body += struct.pack("<B", hit_die & 0xFF)
+    body += struct.pack("<I", mask)
+    for row in sorted(changes):
+        body += struct.pack("<b", changes[row])
+    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
+    body += struct.pack("<B", len(feats))
+    for feat in feats:
+        body += struct.pack("<H", int(feat) & 0xFFFF)
+    for level in range(10):
+        added = [int(s) for s in spells_added.get(level, [])]
+        removed = [int(s) for s in spells_removed.get(level, [])]
+        if len(added) > 0xFF or len(removed) > 0xFF:
+            raise ValueError("spell change count exceeds a "
+                             "BYTE")
+        body += struct.pack("<B", len(added))
+        for spell in added:
+            body += struct.pack("<I", spell & 0xFFFFFFFF)
+        body += struct.pack("<B", len(removed))
+        for spell in removed:
+            body += struct.pack("<I", spell & 0xFFFFFFFF)
+    for typ, name in ((familiar_type, familiar_name),
+                      (companion_type, companion_name)):
+        encoded = (name or "").encode("utf-8")
+        body += struct.pack("<i", int(typ))
+        body += struct.pack("<I", len(encoded)) + encoded
+    if domains is not None:
+        d = [int(x) for x in domains]
+        if len(d) != 2:
+            raise ValueError("domains must be a pair")
+        body += struct.pack("<BB", d[0] & 0xFF, d[1] & 0xFF)
+    if school is not None:
+        body += struct.pack("<B", int(school) & 0xFF)
+    return build_message(0x1D, 0x00, body + b"\x00")
+
+
+def build_login_new_character(bic_bytes: bytes) -> bytes:
+    """Character creation upload (02, 0x13): DWORD length
+    + the raw .bic bytes (a VOIDPtr in the handler's
+    read), then the trailing bit-region byte. There
+    is no chargen protocol on this build - the client
+    builds the character locally and uploads the finished
+    file; the login handler passes it to
+    LoadCharacterStart / ValidateCharacter, so ELC
+    legality is the server's call (CHARGEN_RESEARCH.md).
+
+    The bit-region byte is 0x60, NOT the 0x00 the other
+    builders append: the native writer seeds every
+    message with a 3-bit write (CNWMessage::CreateWrite
+    Message writes 3 zero bits before any field), so the
+    first fragments byte carries the valid-bit count 3
+    in its top three bits (0b011 << 5 = 0x60) with the
+    three seeded bits zero. Byte-verified 2026-12-04
+    against dripbilliam/NWNClientRewrite's
+    characterBlobRequest (its NativeMessageWriter is a
+    binary-derived reimplementation): for the same .bic
+    the reference output and this builder's differed in
+    exactly this one byte. A 0x00 byte declares zero
+    valid bits, and the upload died with it at every
+    size tried (CHARGEN_RESEARCH.md SS4/SS5 L3)."""
+    body = (struct.pack("<I", len(bic_bytes)) + bytes(bic_bytes)
+            + b"\x60")
+    return build_message(0x02, 0x13, body)

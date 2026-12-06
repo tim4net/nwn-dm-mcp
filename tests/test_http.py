@@ -114,7 +114,8 @@ def main():
             "dm_freeze", "dm_inspect",
             "player_connect", "player_disconnect", "player_status",
             "player_say", "player_chat", "player_invite",
-            "player_accept",
+            "player_accept", "player_shout", "player_tell", "player_perception",
+            "player_move", "player_level_up", "player_create",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

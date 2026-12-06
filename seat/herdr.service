@@ -1,0 +1,11 @@
+[Unit]
+Description=herdr terminal multiplexer server (persistent agent sessions)
+After=network.target
+
+[Service]
+ExecStart=/home/saskia/.local/bin/herdr server
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

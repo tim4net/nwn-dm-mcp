@@ -18,7 +18,8 @@ sys.path.insert(0, os.path.join(
 
 from nwn_dm_mcp.protocol import (build_character_select,  # noqa: E402
                                  build_login_load_character)
-from nwn_dm_mcp.session import DM_LOGIN_IFO, DMSession  # noqa: E402
+from nwn_dm_mcp.session import (DM_LOGIN_IFO, DMSession,  # noqa: E402
+                                SessionError)
 
 
 def server_msg(major, minor, body):
@@ -115,6 +116,34 @@ def main():
     assert st["selected_character"] == "testdm"
     assert st["phase"] == "entry-requested", st["phase"]
     assert st["characters"][0]["resref"] == "testdm"
+
+    # Fail fast (Dec 3, 2026): connect with no character
+    # configured raises before any network activity - the
+    # DM list is empty by construction, so the direct load
+    # would never be sent and the session would idle in
+    # the lobby until the in-world timeout.
+    s = DMSession()
+    try:
+        s.connect("127.0.0.1", 51220, "dm", "PUBLICID", "pw",
+                  "cdkey", [], character=None)
+    except SessionError as e:
+        assert "character resref" in str(e), e
+    else:
+        raise AssertionError(
+            "connect without a character must fail fast")
+
+    # Status carries the entry diagnostics.
+    s = FakeSession()
+    st = s.status()
+    assert st["want_character"] is None
+    assert st["character_list_received"] is False
+    assert st["direct_load_sent"] is False
+    s._want_character = "testdm"
+    s._handle_data_payload(char_list([]))
+    st = s.status()
+    assert st["want_character"] == "testdm"
+    assert st["character_list_received"] is True
+    assert st["direct_load_sent"] is True
 
     print("test_dm_select: PASS")
     return 0

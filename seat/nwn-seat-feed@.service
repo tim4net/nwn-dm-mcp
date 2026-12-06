@@ -1,0 +1,19 @@
+[Unit]
+Description=NWN seat event feed (%i)
+After=network.target
+
+# One instance per seat. The instance name is the basename of
+# the seat's feed config in ~/.config/nwn-seat-feed/:
+#
+#   systemctl --user enable --now nwn-seat-feed@dm-seat
+#
+# serves ~/.config/nwn-seat-feed/dm-seat.json. Clone recipe:
+# seat/README.md ("The event feed").
+
+[Service]
+ExecStart=/usr/bin/python3 %h/nwn-dm-mcp/tools/seat_feed.py --config %h/.config/nwn-seat-feed/%i.json
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

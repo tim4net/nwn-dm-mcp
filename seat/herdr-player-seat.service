@@ -1,0 +1,12 @@
+[Unit]
+Description=Player seat supervisor pane in herdr (bootstrap)
+After=herdr.service
+Requires=herdr.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/saskia/nwn-dm-mcp/seat/player_herdr_bootstrap.sh
+
+[Install]
+WantedBy=default.target

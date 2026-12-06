@@ -33,17 +33,26 @@ hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
 NWN_DM_PASS_FILE, NWN_PLAYER_PASS_FILE, NWN_CDKEY_INI,
 NWN_FLOOD_FILE, NWN_BRIDGE_DB,
 plus HYDROGEN_LIB for the pre-overhaul LibHydrogen build.
+
+Seat event emission (events.py) is configured per session with
+the NWN_DM_* / NWN_PLAYER_* families: <prefix>_EVENTS_FILE (the
+switch), <prefix>_SEAT_NAME, <prefix>_OWN_NAMES,
+<prefix>_MENTION_NAMES, <prefix>_ALWAYS_CHANNELS,
+<prefix>_MENTION - or the matching connect arguments.
 """
 import argparse
 import hmac
 import json
 import os
+import sqlite3
 import sys
 import threading
 import time
 
 from . import __version__, hydrogen
 from .bridge import BridgeError, BridgeQueue
+from .events import (DM_ALWAYS_CHANNELS, PLAYER_ALWAYS_CHANNELS,
+                     EventSink, SeatEventConfig, config_from_env)
 from .poll import poll_server
 from .protocol import load_cdkey_token
 from .session import DMSession, PlayerSession, SessionError
@@ -60,6 +69,11 @@ class Context:
         self.session = DMSession()
         self.player = PlayerSession()
         self.bridge_db = os.environ.get("NWN_BRIDGE_DB")
+        # Player-seat world state, resolved at player_connect
+        # (see _player_world_config): account/character plus
+        # the module world-DB placement + bridge movement
+        # configuration for the connected seat.
+        self.player_world = None
 
 
 CTX = Context()
@@ -68,6 +82,63 @@ CTX = Context()
 def _env(name):
     v = os.environ.get(name)
     return v if v else None
+
+
+def _configure_seat_events(session, prefix, args, seat_default,
+                           dm):
+    """Attach a seat's frame-time event emission (events.py)
+    from connect arguments or environment, before connect:
+
+        events_file    arg or <prefix>_EVENTS_FILE - the
+                       switch; unset means emission off
+        seat_name      arg or <prefix>_SEAT_NAME
+        own_names      arg (comma list) or <prefix>_OWN_NAMES
+        mention_names  arg (comma list) or
+                       <prefix>_MENTION_NAMES
+
+    Reconfigures on every connect, so a reconnect picks up
+    the current configuration; with no events file the
+    session is explicitly detached."""
+    path = args.get("events_file") or _env(f"{prefix}_EVENTS_FILE")
+    if not path:
+        session.configure_events(None, None)
+        return None
+    config, _env_sink = config_from_env(prefix, seat_default, dm)
+    if config is None:
+        # The file came from the arguments alone: build the
+        # config from arguments + the kind's defaults.
+        config = SeatEventConfig(
+            seat=seat_default,
+            always_channels=(DM_ALWAYS_CHANNELS if dm
+                             else PLAYER_ALWAYS_CHANNELS))
+    own = tuple(n.strip() for n in
+                (args.get("own_names")
+                 or _env(f"{prefix}_OWN_NAMES") or "")
+                .split(",") if n.strip()) or config.own_names
+    mentions = tuple(
+        n.strip() for n in
+        (args.get("mention_names")
+         or _env(f"{prefix}_MENTION_NAMES") or "")
+        .split(",") if n.strip()) or config.mention_names \
+        or own
+    config = SeatEventConfig(
+        seat=args.get("seat_name") or config.seat,
+        own_names=own, mention_names=mentions,
+        always_channels=config.always_channels,
+        mention=config.mention,
+        emit_joins=config.emit_joins,
+        emit_party=config.emit_party)
+    sink = EventSink(path)
+    session.configure_events(config, sink)
+    return sink
+
+
+def _seat_events_line(se):
+    dropped = f", {se['dropped']} dropped" if se["dropped"] \
+        else ""
+    return (f"Seat events: {se['file']} "
+            f"(last seq {se['last_seq']}, "
+            f"{se['emitted']} emitted{dropped})")
 
 
 def _text(s, is_error=False):
@@ -139,13 +210,26 @@ def tool_connect(args):
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
+    character = args.get("character") or _env("NWN_DM_CHARACTER")
+    if not character:
+        # Fail fast, before the login: the DM vault list is
+        # empty by construction on this build, so without a
+        # configured character the direct load is never sent
+        # and the session idles in the lobby until the
+        # in-world timeout (Dec 3, 2026).
+        raise ToolError(
+            "DM entry needs a character resref: pass "
+            "'character' or set NWN_DM_CHARACTER - the DM "
+            "vault list is empty by construction, so there "
+            "is no default to fall back to")
+    _configure_seat_events(CTX.session, "NWN_DM", args,
+                           f"{account}-dm", dm=True)
     try:
         st = CTX.session.connect(
             host, port, account, public_id,
             password, cdkey, flood_frames,
             in_world_timeout=in_world_timeout,
-            character=args.get("character")
-            or _env("NWN_DM_CHARACTER"))
+            character=character)
     except SessionError as e:
         raise ToolError(str(e))
     lines = [
@@ -203,10 +287,19 @@ def tool_status(args):
     if st.get("selected_character"):
         lines.append(f"Selected character: "
                      f"{st['selected_character']}")
+    if st["host"]:
+        # Entry diagnosability (Dec 3, 2026): a lobby stall
+        # shows up here without a trace.
+        lines.append(
+            f"DM character: {st.get('want_character') or '(none configured)'}; "
+            f"list received: {'yes' if st.get('character_list_received') else 'no'}; "
+            f"direct load sent: {'yes' if st.get('direct_load_sent') else 'no'}")
     lines.append(f"Frames in/out: {st['frames_in']}/"
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
                  f"{st['chats_heard']} (dm_chat)")
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
     lines.append(f"Bridge DB: "
                  f"{CTX.bridge_db or 'not configured'}")
     if st["last_error"]:
@@ -330,12 +423,13 @@ def tool_say(args):
         raise ToolError(str(e))
     return _text(
         "DM chat queued on the session (sent on the next hold-loop "
-        "tick). Delivery caveat (2026-12-02 spike witness): in "
-        "two-seat tests no client chat reached any protocol "
-        "session - the witnesses' wires carried no major-9 frames "
-        "at all, while roster/status/script traffic arrived "
-        "normally (PLAYER.md, Chat). Receipt by a GUI client is "
-        "untested.")
+        "tick). Delivery status (2026-12-03 spike tests): a "
+        "DM-channel send from this seat was not received by "
+        "player seats - consistent with DM-channel scoping to "
+        "DM sessions. Chat RECEIVING works on protocol seats: "
+        "tells and shouts from GUI and protocol senders are "
+        "delivered and readable via dm_chat / player_chat "
+        "(PLAYER.md, Chat).")
 
 
 def _tool_chat(session, label, args):
@@ -453,6 +547,212 @@ def _load_cdkey_and_flood(args):
     return cdkey, flood_frames
 
 
+def _player_world_config(args, account, charname):
+    """Resolve the player seat's world-DB configuration from
+    connect arguments or environment:
+
+        world_db       arg or NWN_PLAYER_WORLD_DB - the
+                       module world SQLite DB (the one the
+                       module's own scripts write:
+                       arc1_player_location +
+                       bridge_action_queue live there)
+        bridge_tag     arg or NWN_PLAYER_BRIDGE_TAG - the
+                       Tag the seat's fixture .bic carries;
+                       the module bridge drives that creature
+        entry_area     arg or NWN_PLAYER_ENTRY_AREA
+                       (default dmfi_start_area)
+        entry_x/y      args or NWN_PLAYER_ENTRY_X/Y
+                       (defaults: this module's entry point)
+
+    Returns a dict, or None when no world DB is configured
+    (placement + bridge movement are then unavailable and
+    the seat behaves as it did before they existed)."""
+    db = args.get("world_db") or _env("NWN_PLAYER_WORLD_DB")
+    if not db:
+        return None
+    try:
+        entry_x = float(args.get("entry_x")
+                        or _env("NWN_PLAYER_ENTRY_X") or 54.0)
+        entry_y = float(args.get("entry_y")
+                        or _env("NWN_PLAYER_ENTRY_Y") or 34.0)
+    except (TypeError, ValueError):
+        raise ToolError("entry_x / entry_y must be numbers")
+    return {
+        "db": os.path.expanduser(db),
+        "account": account,
+        "charname": charname,
+        "bridge_tag": args.get("bridge_tag")
+        or _env("NWN_PLAYER_BRIDGE_TAG"),
+        "entry_area": args.get("entry_area")
+        or _env("NWN_PLAYER_ENTRY_AREA") or "dmfi_start_area",
+        "entry_x": entry_x,
+        "entry_y": entry_y,
+    }
+
+
+def _world_location(db_path, account, charname):
+    """The module location record for one character:
+    {area_tag, area_resref, x, y, z, facing, updated_at} or
+    None. This table is the server's own ground truth for
+    where a creature stands - the module writes it on
+    heartbeat and logout for every PC that has an area."""
+    con = sqlite3.connect(db_path, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT area_tag, area_resref, x, y, z, facing,"
+            " updated_at FROM arc1_player_location"
+            " WHERE account = ? AND charname = ?",
+            (account, charname)).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        return None
+    return {"area_tag": row[0], "area_resref": row[1],
+            "x": row[2], "y": row[3], "z": row[4],
+            "facing": row[5], "updated_at": row[6]}
+
+
+_AREA_DIRECTORY = None  # False once a load attempt failed
+
+
+def _area_directory():
+    """The static area directory: authored area contents
+    keyed by area resref, built by tools/area_directory.py
+    from the module's .are/.git files and stored at
+    data/area_directory.json (NWN_AREA_DIRECTORY overrides
+    the path). Loaded lazily and cached. None when the
+    file is absent - perception then serves live data
+    only. This is STATIC / authored state, never live:
+    it says how the module was built, not what is in the
+    area right now."""
+    global _AREA_DIRECTORY
+    if _AREA_DIRECTORY is not None:
+        return _AREA_DIRECTORY or None
+    path = _env("NWN_AREA_DIRECTORY") or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))),
+        "data", "area_directory.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            _AREA_DIRECTORY = json.load(fh)
+    except (OSError, ValueError):
+        _AREA_DIRECTORY = False
+        return None
+    return _AREA_DIRECTORY
+
+
+def _perception_area_directory_lines():
+    """The static-directory section of player_perception:
+    the authored contents of the seat's current area -
+    the seat's area from its module location record,
+    the contents from the static directory. Labeled
+    STATIC in the output so no reader mistakes authored
+    state for the live stream."""
+    cfg = CTX.player_world
+    if not cfg:
+        return []
+    try:
+        loc = _world_location(cfg["db"], cfg["account"],
+                              cfg["charname"])
+    except sqlite3.Error:
+        return []
+    if loc is None:
+        return []
+    doc = _area_directory()
+    if doc is None:
+        return []
+    area = doc.get("areas", {}).get(
+        (loc["area_resref"] or "").lower())
+    if area is None:
+        return [f"Static area directory: no entry for "
+                f"area resref {loc['area_resref']!r}."]
+    lines = [
+        "Authored area contents (STATIC directory built "
+        "from the module files - authored state, NOT the "
+        "live stream; objects may have moved, opened, "
+        "or been destroyed in play):",
+        f"Area: {area['name'] or area['resref']} "
+        f"(resref {area['resref']}, tag {area['tag']}, "
+        f"{area['width_tiles']}x{area['height_tiles']} "
+        f"tiles).",
+    ]
+    for key, label in (("placeables", "Placeables"),
+                       ("doors", "Doors"),
+                       ("waypoints", "Waypoints"),
+                       ("creatures", "Creatures"),
+                       ("triggers", "Triggers"),
+                       ("stores", "Stores"),
+                       ("encounters", "Encounters")):
+        objs = area["objects"].get(key, [])
+        if not objs:
+            continue
+        lines.append(f"{label} ({len(objs)}):")
+        for o in objs:
+            x, y, z = o["position"]
+            desc = o["name"] or o["tag"] or o["resref"]
+            lines.append(
+                f"- {desc} (tag {o['tag'] or '?'}, "
+                f"resref {o['resref'] or '?'}) "
+                f"@ ({x}, {y}, {z})")
+    return lines
+
+
+def _world_seed_location(cfg):
+    """Insert the module-entry location record for the seat
+    when none exists, so the module's entry restore jump
+    has somewhere to carry the creature (a seat with no
+    record loads un-placed and stays that way). Returns
+    True when a row was seeded."""
+    con = sqlite3.connect(cfg["db"], timeout=10)
+    try:
+        cur = con.execute(
+            "INSERT OR IGNORE INTO arc1_player_location"
+            " (account, charname, area_tag, area_resref,"
+            " x, y, z, facing, updated_at) VALUES"
+            " (?, ?, ?, ?, ?, ?, 0.0, 0.0, datetime('now'))",
+            (cfg["account"], cfg["charname"], cfg["entry_area"],
+             cfg["entry_area"], cfg["entry_x"], cfg["entry_y"]))
+        con.commit()
+        return cur.rowcount > 0
+    finally:
+        con.close()
+
+
+def _bridge_queue_move(cfg, area_tag, x, y, z):
+    """Queue a bridge `move` for the seat's tagged creature.
+    The module bridge consumer resolves the actor by Tag and
+    runs ActionMoveToLocation - the server-side path that
+    moves a protocol seat's creature (PLAYER.md, Movement).
+    Returns the queue row id."""
+    loc = f"{area_tag}:{x}:{y}:{z}"
+    con = sqlite3.connect(cfg["db"], timeout=10)
+    try:
+        cur = con.execute(
+            "INSERT INTO bridge_action_queue"
+            " (created_at, actor_tag, action, target_tag,"
+            " location, message, param, status) VALUES"
+            " (datetime('now'), ?, 'move', '', ?, '', '',"
+            " 'pending')",
+            (cfg["bridge_tag"], loc))
+        con.commit()
+        return cur.lastrowid
+    finally:
+        con.close()
+
+
+def _bridge_row(db_path, row_id):
+    con = sqlite3.connect(db_path, timeout=10)
+    try:
+        row = con.execute(
+            "SELECT status, result FROM bridge_action_queue"
+            " WHERE id = ?", (row_id,)).fetchone()
+    finally:
+        con.close()
+    if row is None:
+        return None
+    return {"status": row[0], "result": row[1]}
+
+
 def tool_player_connect(args):
     host = args.get("host") or _env("NWN_DM_HOST")
     if not host:
@@ -493,6 +793,8 @@ def tool_player_connect(args):
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
+    _configure_seat_events(CTX.player, "NWN_PLAYER", args,
+                           f"{account}-player", dm=False)
     try:
         st = CTX.player.connect(
             host, port, account, public_id, password, cdkey,
@@ -521,10 +823,167 @@ def tool_player_connect(args):
                      "requested)")
     if st["phase"] != "in-world" and st["last_error"]:
         lines.append(f"Note: {st['last_error']}")
+    # Placement (PLAYER.md): with a world DB configured,
+    # make sure the module has a location record for this
+    # character - its entry restore is what carries a
+    # protocol seat's creature into an area. A seat with no
+    # record loads un-placed and stays that way.
+    CTX.player_world = None
+    charname = None
+    for c in st["characters"]:
+        if st["selected_character"] and c["resref"].lower() \
+                == st["selected_character"].lower():
+            charname = c["name"]
+            break
+    if charname:
+        try:
+            cfg = _player_world_config(args, account, charname)
+        except ToolError:
+            raise
+        except Exception as e:
+            cfg = None
+            lines.append(f"Placement: world config error ({e})")
+        if cfg is not None:
+            CTX.player_world = cfg
+            try:
+                loc = _world_location(cfg["db"], account,
+                                      charname)
+                if loc is None:
+                    _world_seed_location(cfg)
+                    lines.append(
+                        "Placement: no location record "
+                        "existed; seeded the module entry "
+                        f"point ({cfg['entry_x']}, "
+                        f"{cfg['entry_y']}) in "
+                        f"{cfg['entry_area']} - the module "
+                        "restore places the seat there on "
+                        "entry.")
+                else:
+                    lines.append(
+                        "Placement: location record "
+                        f"({loc['x']}, {loc['y']}) in "
+                        f"{loc['area_resref']} (saved "
+                        f"{loc['updated_at']}) - the module "
+                        "restore carries the seat there on "
+                        "entry.")
+            except sqlite3.Error as e:
+                lines.append(f"Placement: world DB read "
+                             f"failed ({e})")
+    return _text("\n".join(lines))
+
+
+def tool_player_create(args):
+    """Create a character on the server by uploading a
+    .bic (PLAYER.md, Creation). Runs on a THROWAWAY
+    PlayerSession - the standing seat (CTX.player) is not
+    touched: login, upload (02, 0x13), entry on the
+    uploaded character, then a clean disconnect so the
+    server saves the character into the account's vault.
+    Connection arguments mirror player_connect's; the
+    character file is 'bic_file', a path on the driver
+    host."""
+    bic_file = args.get("bic_file")
+    if not bic_file:
+        raise ToolError("player_create needs 'bic_file': "
+                        "the path of the .bic to upload")
+    bic_file = os.path.expanduser(bic_file)
+    try:
+        with open(bic_file, "rb") as f:
+            bic = f.read()
+    except OSError as e:
+        raise ToolError(f"cannot read bic file {bic_file}: "
+                        f"{e.strerror or e}")
+    if len(bic) < 100:
+        raise ToolError(f"bic file {bic_file} is only "
+                        f"{len(bic)} bytes - not a character")
+    host = args.get("host") or _env("NWN_DM_HOST")
+    if not host:
+        raise ToolError("no server host: pass the 'host' "
+                        "argument or set NWN_DM_HOST")
+    port = int(args.get("port") or _env("NWN_DM_PORT")
+               or 5122)
+    account = args.get("account") or _env("NWN_ACCOUNT") \
+        or "player"
+    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    if not public_id:
+        raise ToolError("no public CD key id: pass "
+                        "'public_id' or set NWN_PUBLIC_ID")
+    password = ""
+    pass_file = args.get("password_file") \
+        or _env("NWN_PLAYER_PASS_FILE")
+    if pass_file:
+        pass_file = os.path.expanduser(pass_file)
+        try:
+            with open(pass_file) as f:
+                password = f.read().strip()
+        except OSError as e:
+            raise ToolError(f"cannot read player password "
+                            f"file {pass_file}: "
+                            f"{e.strerror or e}")
+    cdkey, flood_frames = _load_cdkey_and_flood(args)
+    try:
+        in_world_timeout = float(
+            args.get("in_world_timeout")
+            or _env("NWN_IN_WORLD_TIMEOUT") or 60.0)
+    except (TypeError, ValueError):
+        raise ToolError("in_world_timeout must be a number "
+                        "of seconds")
+    try:
+        hydrogen.load()
+    except Exception as e:
+        raise ToolError(f"libhydrogen unavailable ({e}); "
+                        "set HYDROGEN_LIB to a pre-overhaul "
+                        "build (see hydrogen.py)")
+    from .session import PlayerSession
+    sess = PlayerSession()
+    verdict = []
+    try:
+        st = sess.connect(
+            host, port, account, public_id, password, cdkey,
+            flood_frames, in_world_timeout=in_world_timeout,
+            upload_bic=bic)
+        phase = st["phase"]
+        state = st["state"]
+        last_error = st["last_error"]
+        verdict = st["login_replies"]
+    except SessionError as e:
+        verdict = [{"minor": m, "body": b.hex()}
+                   for m, b, _t in sess.login_replies]
+        sess.disconnect()
+        names = {0x05: "Confirm", 0x06: "Deny",
+                 0x12: "CharacterFail"}
+        seen = ", ".join(
+            f"(02, {v['minor']:02x}) {names.get(v['minor'], '?')}"
+            f" body {v['body'] or '(empty)'}"
+            for v in verdict) or "none"
+        raise ToolError(f"creation login failed: {e} "
+                        f"(login replies seen: {seen})")
+    sess.disconnect()
+    names = {0x05: "Confirm", 0x06: "Deny",
+             0x12: "CharacterFail"}
+    seen = ", ".join(
+        f"(02, {v['minor']:02x}) {names.get(v['minor'], '?')}"
+        f" body {v['body'] or '(empty)'}"
+        for v in verdict) or "none"
+    lines = [
+        f"Uploaded {len(bic)} bytes from {bic_file} as a "
+        f"new character for '{account}' at {host}:{port} "
+        f"(wire (02, 0x13)).",
+        f"Login replies: {seen}.",
+        f"Session reached phase '{phase}' (state "
+        f"'{state}') before the clean disconnect that "
+        "saves the character to the vault.",
+    ]
+    if last_error:
+        lines.append(f"Note: {last_error}")
+    lines.append("Verify with a normal player_connect on "
+                 "the same account: the new character "
+                 "should appear in the vault list.")
     return _text("\n".join(lines))
 
 
 def tool_player_disconnect(args):
+    CTX.player_world = None
     if CTX.player.disconnect():
         return _text("Player session disconnected. The server "
                      "reaps the vanished session after ~75-95 s; "
@@ -559,6 +1018,8 @@ def tool_player_status(args):
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
                  f"{st['chats_heard']} (player_chat)")
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -574,13 +1035,357 @@ def tool_player_say(args):
         raise ToolError(str(e))
     return _text(
         "Player chat queued on the session (wire message 9/1, "
-        "sent on the next hold-loop tick). Delivery caveat "
-        "(2026-12-02 spike witness): in two-seat tests no client "
-        "chat reached any protocol session - the witnesses' "
-        "wires carried no major-9 frames at all, while "
-        "roster/status/script traffic arrived normally "
-        "(PLAYER.md, Chat). Receipt by a GUI client is "
-        "untested.")
+        "sent on the next hold-loop tick). Delivery status "
+        "(2026-12-03 spike tests): talk dies pre-handler for "
+        "an UNPLACED seat, but a placed seat's talk is "
+        "delivered and logged by the server (CHAT [ch 1]) - "
+        "placement is the difference (PLAYER.md, Placement). "
+        "Receiving works: player_chat hears tells, shouts "
+        "and party chat delivered to this seat (PLAYER.md, "
+        "Chat).")
+
+
+def tool_player_shout(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("player_shout needs a non-empty 'text'")
+    try:
+        CTX.player.shout(text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Player shout queued on the session (wire message "
+        "9/2). Live-verified 2026-12-03: delivered to "
+        "protocol seats and GUI clients alike, and echoed "
+        "back to this seat with its own position in the "
+        "tail (player_perception reads it).")
+
+
+def tool_player_tell(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError("player_tell needs a non-empty 'text'")
+    player_id = args.get("player_id")
+    if not isinstance(player_id, int) or player_id < 0:
+        raise ToolError(
+            "player_tell needs a non-negative integer "
+            "'player_id' - the target connection's server "
+            "player slot (the engine log's 'Joined as "
+            "Player N' is wire id N-1)")
+    try:
+        CTX.player.tell(player_id, text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Player tell queued on the session (wire message "
+        "9/4, by-id form). Live-verified 2026-12-03 on the "
+        "spike: the target seat records the tell and the "
+        "server logs CHAT [ch 4]. Addressing is by server "
+        "player id, not character name or roster object "
+        "id - see PLAYER.md, Chat.")
+
+
+def _int_map(raw, what):
+    """JSON object with string keys -> {int: int}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ToolError(f"{what} must be an object mapping "
+                        "numbers to numbers")
+    out = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = int(v)
+        except (TypeError, ValueError):
+            raise ToolError(f"{what} keys and values must be "
+                            f"numbers (got {k!r}: {v!r})")
+    return out
+
+
+def _int_list_map(raw, what):
+    """JSON object with string keys -> {int: [int, ...]}."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ToolError(f"{what} must be an object mapping "
+                        "spell levels to lists of ids")
+    out = {}
+    for k, v in raw.items():
+        try:
+            out[int(k)] = [int(x) for x in v]
+        except (TypeError, ValueError):
+            raise ToolError(f"{what} keys must be numbers and "
+                            f"values lists of numbers "
+                            f"(got {k!r}: {v!r})")
+    return out
+
+
+def tool_player_level_up(args):
+    try:
+        class_id = int(args.get("class_id"))
+        hit_die = int(args.get("hit_die"))
+    except (TypeError, ValueError):
+        raise ToolError("player_level_up needs integer "
+                        "'class_id' and 'hit_die'")
+    ability_gain = args.get("ability_gain")
+    if ability_gain is not None:
+        try:
+            ability_gain = int(ability_gain)
+        except (TypeError, ValueError):
+            raise ToolError("'ability_gain' must be an "
+                            "ability index or null (null = no "
+                            "ability increase due; the byte "
+                            "is then omitted, as the server "
+                            "only reads it when one is due)")
+    domains = args.get("domains")
+    if domains is not None:
+        try:
+            domains = [int(d) for d in domains]
+        except (TypeError, ValueError):
+            raise ToolError("'domains' must be [domain1, "
+                            "domain2] or null")
+        if len(domains) != 2:
+            raise ToolError("'domains' must have exactly two "
+                            "entries or be null")
+    school = args.get("school")
+    if school is not None:
+        try:
+            school = int(school)
+        except (TypeError, ValueError):
+            raise ToolError("'school' must be an integer or "
+                            "null")
+    timeout = float(args.get("timeout") or 20.0)
+    try:
+        res = CTX.player.level_up(
+            class_id, hit_die,
+            skill_changes=_int_map(args.get("skill_changes"),
+                                   "skill_changes"),
+            skill_points_remaining=int(
+                args.get("skill_points_remaining") or 0),
+            feats=[int(f) for f in (args.get("feats") or [])],
+            spells_added=_int_list_map(
+                args.get("spells_added"), "spells_added"),
+            spells_removed=_int_list_map(
+                args.get("spells_removed"), "spells_removed"),
+            ability_gain=ability_gain,
+            familiar_type=int(args.get("familiar_type") or 0),
+            familiar_name=args.get("familiar_name") or "",
+            companion_type=int(args.get("companion_type") or 0),
+            companion_name=args.get("companion_name") or "",
+            domains=domains, school=school, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(f"invalid level-up submission: {e}")
+    lines = [f"Level-up verdict: {res['outcome']} "
+             f"({res['elapsed_s']} s)."]
+    if res["begin_reply"] is not None:
+        body = res["begin_reply"]
+        lines.append(
+            f"Begin reply (1D, 04): {len(body)} bytes, "
+            f"valid-class count byte "
+            f"{body[0] if body else '?'}, raw {body.hex()}")
+    else:
+        lines.append("Begin reply (1D, 04): none arrived "
+                     "before the submission went out.")
+    minors = ", ".join(
+        f"0x{ev['minor']:02x}" for ev in res["events"])
+    lines.append(f"Level-up family messages seen: "
+                 f"{minors or 'none'}.")
+    lines.append("Wire flow: (1D, 04) Begin -> server Begin "
+                 "reply -> (1D, 00) submission -> (1D, 01) "
+                 "Confirmation / (1D, 02) Deny. See PLAYER.md, "
+                 "Level-up.")
+    return _text("\n".join(lines))
+
+
+def tool_player_perception(args):
+    st = CTX.player.status()
+    if st["state"] == "disconnected":
+        raise ToolError("the player session is not connected; "
+                        "perception needs a live session")
+    snap = CTX.player.perception_snapshot()
+    lines = [
+        f"Perception for the player session "
+        f"({snap['server_name'] or '(unnamed server)'}, "
+        f"module: {snap['module'] or '?'}), "
+        f"state {snap['state']}."]
+    own = snap["own"]
+    lines.append(
+        f"Own character: {own['name'] or '(unknown)'} "
+        f"(resref {own['resref'] or '?'}, object "
+        f"{own['object_id'] and hex(own['object_id']) or '?'}). "
+        "Own position is not streamed, and the shout "
+        "echo's tail is not a valid own-position witness "
+        "for a protocol seat (PLAYER.md, Placement); it "
+        "is read from the module location record when a "
+        "world DB is configured.")
+    lines.append(f"Characters in-world "
+                 f"({len(snap['characters'])}):")
+    for e in snap["characters"]:
+        lines.append(
+            f"- {e['name']} (object "
+            f"0x{e['object_id']:08x}, class {e['class_id']}, "
+            f"reported {e['age_s']} s ago)")
+    if snap.get("objects"):
+        names = {e["object_id"]: e["name"]
+                 for e in snap["characters"]}
+        lines.append(
+            "Object stream (LIVE, from (5, 1) game-object "
+            "updates - event-driven: a position is where "
+            "the object was when it last changed, not a "
+            "continuous feed):")
+        for o in snap["objects"]:
+            label = names.get(o["object_id"])
+            head = (f"- {label} " if label else "- ")
+            head += f"object 0x{o['object_id']:08x} " \
+                    f"({o['kind']})"
+            if o["position"] is not None:
+                x, y = o["position"]
+                head += f" @ ({x}, {y})"
+                if o["target"] is not None:
+                    tx, ty = o["target"]
+                    head += f" -> moving to ({tx}, {ty})"
+            else:
+                head += " (no position reported)"
+            head += f" - updated {o['age_s']} s ago"
+            lines.append(head)
+    if snap["heard_positions"]:
+        lines.append("Heard positions (speakers, at the "
+                     "moment they spoke):")
+        for h in snap["heard_positions"]:
+            x, y, z = h["position"]
+            lines.append(
+                f"- {h['speaker_name'] or h['speaker_id']} "
+                f"@ ({x}, {y}, {z}) via {h['channel']} "
+                f"{h['age_s']} s ago: \"{h['text']}\"")
+    if snap["server_texts"]:
+        lines.append("Server texts heard:")
+        for t in snap["server_texts"]:
+            lines.append(f"- ({t['age_s']} s ago) {t['text']}")
+    lines.append(
+        f"Stream: area_loaded_sent="
+        f"{snap['stream']['area_loaded_sent']}, "
+        f"(54, 2) ticks={snap['stream']['ticks_54_2']}, "
+        f"(5, 1) object messages="
+        f"{snap['stream'].get('object_messages_5_1', 0)}, "
+        f"module_loaded_sent="
+        f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.extend(_perception_area_directory_lines())
+    return _text("\n".join(lines))
+
+
+def _player_move_bridge(cfg, x, y, z, timeout):
+    """Bridge-backed player_move: queue a `move` on the
+    module bridge for the seat's tagged creature and watch
+    the module's own location record for the result. The
+    record is written on the module's ~60 s heartbeat (and
+    on logout), so the watch runs longer than a wire move
+    and polls it. Returns the move_to result shape plus
+    the bridge queue id and final row state."""
+    import math
+
+    def pos():
+        loc = _world_location(cfg["db"], cfg["account"],
+                              cfg["charname"])
+        if loc is None:
+            return None
+        return (loc["x"], loc["y"], loc["z"]), loc
+
+    got = pos()
+    if got is None:
+        raise ToolError(
+            "no location record for this character - the "
+            "seat is not placed (reconnect so player_connect "
+            "can seed one, or check NWN_PLAYER_WORLD_DB)")
+    start, start_loc = got
+    row_id = _bridge_queue_move(cfg, start_loc["area_tag"],
+                                x, y, z)
+    dest = (float(x), float(y), float(z))
+    t0 = time.time()
+    samples = 0
+    last_pos = start
+    last_move_at = time.time()
+    outcome = None
+    bridge_state = None
+    while time.time() - t0 < timeout:
+        time.sleep(3.0)
+        bridge_state = _bridge_row(cfg["db"], row_id)
+        if bridge_state and bridge_state["status"] == "refused":
+            outcome = "refused"
+            break
+        got = pos()
+        if got is None:
+            continue
+        p, _loc = got
+        samples += 1
+        if math.dist(p[:2], last_pos[:2]) > 0.05:
+            last_pos = p
+            last_move_at = time.time()
+        if math.dist(p[:2], dest[:2]) <= 1.0:
+            outcome = "arrived"
+            break
+        if bridge_state and bridge_state["status"] == "done" \
+                and time.time() - last_move_at >= 65.0:
+            # The bridge action completed and a full save
+            # cycle passed with no movement: the walk was
+            # accepted and went nowhere (bad destination or
+            # an unplaced actor after all).
+            outcome = "stuck"
+            break
+    if outcome is None:
+        outcome = "timeout"
+    return {"outcome": outcome, "from": start,
+            "destination": dest, "end": last_pos,
+            "elapsed_s": round(time.time() - t0, 1),
+            "samples": samples, "bridge_row": row_id,
+            "bridge": bridge_state}
+
+
+def tool_player_move(args):
+    try:
+        x = float(args.get("x"))
+        y = float(args.get("y"))
+        z = float(args.get("z") or 0.0)
+    except (TypeError, ValueError):
+        raise ToolError("player_move needs numeric 'x' and "
+                        "'y' (and optional 'z')")
+    cfg = CTX.player_world
+    if cfg is not None and cfg.get("bridge_tag"):
+        timeout = float(args.get("timeout") or 150.0)
+        try:
+            res = _player_move_bridge(cfg, x, y, z, timeout)
+        except sqlite3.Error as e:
+            raise ToolError(f"world DB error: {e}")
+        bridge = res.get("bridge") or {}
+        return _text(
+            f"Move outcome: {res['outcome']} "
+            f"(from {res['from']}, destination "
+            f"{res['destination']}, end {res['end']}, "
+            f"{res['elapsed_s']} s, {res['samples']} "
+            "position samples) via the module bridge "
+            f"(queue #{res['bridge_row']}, "
+            f"{bridge.get('status')}: "
+            f"{bridge.get('result')}). Movement runs "
+            "server-side: the wire WalkTo is accepted but "
+            "never answered for a protocol seat "
+            "(PLAYER.md, Movement).")
+    timeout = float(args.get("timeout") or 30.0)
+    try:
+        res = CTX.player.move_to(x, y, z, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Move outcome: {res['outcome']} "
+        f"(from {res['from']}, destination "
+        f"{res['destination']}, end {res['end']}, "
+        f"{res['elapsed_s']} s, {res['samples']} position "
+        "samples) via the wire WalkTo. Note the 2026-12-03 "
+        "spike finding: the walk verbs are accepted but "
+        "never answered for a protocol seat, placed or "
+        "not; configure NWN_PLAYER_WORLD_DB + "
+        "NWN_PLAYER_BRIDGE_TAG for bridge movement "
+        "(PLAYER.md, Movement).")
 
 
 def _party_object_id(args):
@@ -687,14 +1492,17 @@ TOOLS = [
         "name": "dm_connect",
         "description": "Connect the DM session to a NWN:EE server "
                        "and log in (fresh BNCS/BNVS), replay the "
-                       "settings flood, select the DM vault "
-                       "character from the server's list (the "
+                       "settings flood, load the DM character "
+                       "directly from the server vault (the "
                        "'character' argument or NWN_DM_CHARACTER "
-                       "names the resref; default is the first "
-                       "listed), send the entry request, and hold "
-                       "the in-world session open. Credentials "
-                       "come from arguments or environment, never "
-                       "from the repo.",
+                       "names the resref - REQUIRED, there is no "
+                       "default: the DM vault list is empty by "
+                       "construction on this build, so a session "
+                       "with no configured character idles in the "
+                       "lobby forever), send the entry request, "
+                       "and hold the in-world session open. "
+                       "Credentials come from arguments or "
+                       "environment, never from the repo.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -703,6 +1511,8 @@ TOOLS = [
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "bridge_db": _STR,
                 "character": _STR,
+                "events_file": _STR, "seat_name": _STR,
+                "own_names": _STR, "mention_names": _STR,
                 "in_world_timeout": {"type": "number"},
             },
         },
@@ -884,7 +1694,19 @@ TOOLS = [
                        "character resref to enter with (default: "
                        "the first in the list). The session is "
                        "kept even if world entry is not reached; "
-                       "the reply reports the phase honestly.",
+                       "the reply reports the phase honestly. "
+                       "Placement: with 'world_db' (or "
+                       "NWN_PLAYER_WORLD_DB) naming the module "
+                       "world DB, the connect ensures the "
+                       "module has a location record for the "
+                       "character (seeding the module entry "
+                       "point - 'entry_area'/'entry_x'/'entry_y' "
+                       "- when none exists) so the module "
+                       "restore places the seat on entry; "
+                       "'bridge_tag' (or NWN_PLAYER_BRIDGE_TAG) "
+                       "names the Tag the seat's fixture .bic "
+                       "carries, enabling bridge movement in "
+                       "player_move.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -892,10 +1714,47 @@ TOOLS = [
                 "account": _STR, "public_id": _STR,
                 "password_file": _STR, "cdkey_ini": _STR,
                 "flood_file": _STR, "character": _STR,
+                "events_file": _STR, "seat_name": _STR,
+                "own_names": _STR, "mention_names": _STR,
+                "world_db": _STR, "bridge_tag": _STR,
+                "entry_area": _STR,
+                "entry_x": {"type": "number"},
+                "entry_y": {"type": "number"},
                 "in_world_timeout": {"type": "number"},
             },
         },
         "handler": tool_player_connect,
+    },
+    {
+        "name": "player_create",
+        "description": "Create a character on the server "
+                       "by uploading a .bic file (wire "
+                       "(02, 0x13)): there is no chargen "
+                       "protocol - the client builds the "
+                       "character locally and uploads the "
+                       "finished file, and the server's "
+                       "ValidateCharacter (ELC) is the "
+                       "judge. Runs on a throwaway session "
+                       "(the standing player seat is not "
+                       "touched): login, upload, entry on "
+                       "the uploaded character, then a "
+                       "clean disconnect so the server "
+                       "saves it into the account's vault. "
+                       "Connection arguments mirror "
+                       "player_connect's; 'bic_file' is a "
+                       "path on the driver host.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "host": _STR, "port": {"type": "integer"},
+                "account": _STR, "public_id": _STR,
+                "password_file": _STR, "cdkey_ini": _STR,
+                "flood_file": _STR, "bic_file": _STR,
+                "in_world_timeout": {"type": "number"},
+            },
+            "required": ["bic_file"],
+        },
+        "handler": tool_player_create,
     },
     {
         "name": "player_disconnect",
@@ -919,13 +1778,14 @@ TOOLS = [
         "name": "player_say",
         "description": "Send a player talk chat message (wire "
                        "message 9/1). Requires the player session "
-                       "to be in-world. Delivery caveat "
-                       "(2026-12-02 spike witness): in two-seat "
-                       "tests no client chat reached any protocol "
-                       "session (no major-9 frames on the "
-                       "witnesses' wires); receipt by a GUI "
-                       "client is untested. player_chat reads "
-                       "what this session has heard.",
+                       "to be in-world. Delivery status "
+                       "(2026-12-03): talk dies pre-handler for "
+                       "an UNPLACED seat, but a placed seat's "
+                       "talk is delivered and logged by the "
+                       "server (CHAT [ch 1]) - placement is "
+                       "the difference (PLAYER.md, Placement "
+                       "+ Chat). player_chat reads what this "
+                       "session has heard.",
         "inputSchema": {
             "type": "object",
             "properties": {"text": _STR},
@@ -961,6 +1821,157 @@ TOOLS = [
             },
         },
         "handler": tool_player_chat,
+    },
+    {
+        "name": "player_shout",
+        "description": "Send a player shout (wire message "
+                       "9/2). Requires the player session "
+                       "in-world. Live-verified 2026-12-03: "
+                       "delivered to protocol seats and GUI "
+                       "clients, and echoed back to this seat "
+                       "with the seat's own position in the "
+                       "tail.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": _STR},
+            "required": ["text"],
+        },
+        "handler": tool_player_shout,
+    },
+    {
+        "name": "player_tell",
+        "description": "Send a player tell (wire message "
+                       "9/4) to the connection holding the "
+                       "given server player id - the 0-based "
+                       "slot the engine log prints one "
+                       "higher ('Joined as Player N' is "
+                       "wire id N-1). Requires the player "
+                       "session in-world. Live-verified "
+                       "2026-12-03 on the spike (target "
+                       "seat's census + the server's CHAT "
+                       "[ch 4] log line). By-name tells are "
+                       "not supported: the server's "
+                       "first-name resolver matched none of "
+                       "the name forms offered (PLAYER.md, "
+                       "Chat).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "player_id": {"type": "integer"},
+                "text": _STR,
+            },
+            "required": ["player_id", "text"],
+        },
+        "handler": tool_player_tell,
+    },
+    {
+        "name": "player_level_up",
+        "description": "Level the player session's "
+                       "in-world character up (wire major "
+                       "0x1D): sends the Begin request "
+                       "(1D, 04), then the submission "
+                       "(1D, 00) with the caller's choices, "
+                       "and reports the server's verdict - "
+                       "(1D, 01) Confirmation or (1D, 02) "
+                       "Deny. Field rules (PLAYER.md, "
+                       "Level-up): 'ability_gain' is an "
+                       "ability index, sent only when an "
+                       "increase is due (null omits the "
+                       "byte - the server reads it only "
+                       "then); 'skill_changes' maps skill "
+                       "2DA rows 0-31 to signed rank "
+                       "changes; 'feats' is a list of feat "
+                       "ids; 'spells_added'/'spells_removed' "
+                       "map spell levels 0-9 to id lists; "
+                       "'domains' is [d1, d2] for classes "
+                       "that pick domains, else null; "
+                       "'school' likewise. The server "
+                       "validates everything (ELC): an "
+                       "illegal submission is denied, not "
+                       "corrected.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "class_id": {"type": "integer"},
+                "hit_die": {"type": "integer"},
+                "ability_gain": {"type": ["integer", "null"]},
+                "skill_changes": {"type": "object"},
+                "skill_points_remaining": {"type": "integer"},
+                "feats": {"type": "array",
+                          "items": {"type": "integer"}},
+                "spells_added": {"type": "object"},
+                "spells_removed": {"type": "object"},
+                "familiar_type": {"type": "integer"},
+                "familiar_name": _STR,
+                "companion_type": {"type": "integer"},
+                "companion_name": _STR,
+                "domains": {"type": ["array", "null"],
+                            "items": {"type": "integer"}},
+                "school": {"type": ["integer", "null"]},
+                "timeout": {"type": "number"},
+            },
+            "required": ["class_id", "hit_die"],
+        },
+        "handler": tool_player_level_up,
+    },
+    {
+        "name": "player_perception",
+        "description": "What the player session can "
+                       "currently perceive: the in-world "
+                       "roster (names, classes, object ids - "
+                       "no positions), the live object stream "
+                       "((5, 1) game-object updates, elicited "
+                       "by (3, 2) ModuleLoaded: other "
+                       "creatures' positions as they change, "
+                       "with movement targets, plus the "
+                       "area's object ids), positions of "
+                       "speakers heard (full-form chat "
+                       "carries the speaker's true "
+                       "position), server text messages, and "
+                       "the stream state. Own "
+                       "position is not streamed; it appears "
+                       "in the heard positions after the seat "
+                       "shouts (the echo). When a world DB "
+                       "is configured and the static area "
+                       "directory (data/area_directory.json) "
+                       "is present, it also appends the "
+                       "authored contents of the seat's "
+                       "current area - clearly labeled "
+                       "STATIC, distinct from the live "
+                       "stream.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_player_perception,
+    },
+    {
+        "name": "player_move",
+        "description": "Move the player session's character "
+                       "to a destination (destinations not "
+                       "steering; the server pathfinds). With "
+                       "a world DB + bridge tag configured "
+                       "(player_connect), the move runs "
+                       "through the module bridge and is "
+                       "verified against the module's own "
+                       "location record (arrived / refused / "
+                       "stuck / timeout over ~150 s - the "
+                       "record updates on the module's ~60 s "
+                       "save cadence). Without that "
+                       "configuration it sends the wire "
+                       "WalkTo (6/1) and watches shout echoes "
+                       "- but the walk verbs are accepted "
+                       "and never answered for a protocol "
+                       "seat, placed or not (PLAYER.md, "
+                       "Movement), so expect 'stuck' there.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "z": {"type": "number"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["x", "y"],
+        },
+        "handler": tool_player_move,
     },
     {
         "name": "player_invite",

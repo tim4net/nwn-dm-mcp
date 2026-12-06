@@ -22,6 +22,13 @@ Three operations, all layout-preserving except where noted:
       entry) in place; NAME must have the same byte length
       as the current name, so no field-data offset changes.
 
+  --tag VALUE
+      Set the root Tag CExoString. The new string is appended
+      at the end of the field-data block and the Tag field is
+      repointed at it; the field-indices and list-indices
+      sections shift by the appended size and their header
+      offsets are adjusted. No existing field data moves.
+
   --replace OLD=NEW
       Replace every occurrence of the byte string OLD with
       NEW (equal lengths required) - e.g. scrubbing an
@@ -183,6 +190,89 @@ class Editor:
         self.gff = GFF(bytes(self.data))
         return removed_total
 
+    def empty_lists(self, list_label):
+        """Remove EVERY element of every list field named
+        list_label (file-wide, like prune_lists). The list
+        fields themselves stay, with zero elements; removed
+        element structs are left unreferenced in the Struct
+        Array, which the GFF spec does not prohibit (see
+        GFF_AUDIT.md on prune_lists). Returns the number of
+        elements removed. Raises KeyError if no list field
+        carries the label."""
+        g = self.gff
+        lists = self._all_list_fields()
+        kept = {}
+        removed_total = 0
+        for fi, label, doo, members in lists:
+            if label != list_label:
+                continue
+            kept[fi] = []
+            removed_total += len(members)
+            self.changes.append(("empty", "%s (field %d)"
+                                  % (list_label, fi),
+                                  len(members), 0))
+        if not kept:
+            raise KeyError("no list field named %r" % list_label)
+        # Rebuild the list-indices block exactly as
+        # prune_lists does: original offset order, block is
+        # the last section of the file.
+        lists.sort(key=lambda item: item[2])
+        block = bytearray()
+        new_off = {}
+        for fi, label, doo, members in lists:
+            new_off[fi] = len(block)
+            use = kept.get(fi, members)
+            block += struct.pack("<I", len(use))
+            for si in use:
+                block += struct.pack("<I", si)
+        base = g.list_indices_off
+        if base + g.list_indices_count != len(self.data):
+            raise ValueError("list-indices block is not the file "
+                             "tail; refusing to rebuild")
+        del self.data[base:]
+        self.data += block
+        for fi, label, doo, members in lists:
+            struct.pack_into("<I", self.data, self._rec_off(fi),
+                             new_off[fi])
+        # Header: list_indices_count is u32 #11 (byte 52).
+        struct.pack_into("<I", self.data, 52, len(block))
+        self.gff = GFF(bytes(self.data))
+        return removed_total
+
+    # ---------------------------------------------------------- --tag
+
+    def set_tag(self, value):
+        g = self.gff
+        fields = self._fields(0)
+        if "Tag" not in fields:
+            raise KeyError("no Tag field")
+        fi, ftype, doo = fields["Tag"]
+        if ftype != 10:
+            raise TypeError("Tag is not a CExoString")
+        old = g.string_value(doo)
+        raw = value.encode("utf-8")
+        payload = struct.pack("<I", len(raw)) + raw
+        insert_at = g.field_data_off + g.field_data_count
+        self.data[insert_at:insert_at] = payload
+        shift = len(payload)
+        # Header u32s: field_data_count @36, field_indices_off
+        # @40, list_indices_off @48. The two sections after the
+        # field-data block move by the appended size; their
+        # byte counts do not change.
+        struct.pack_into("<I", self.data, 36,
+                         g.field_data_count + shift)
+        struct.pack_into("<I", self.data, 40,
+                         g.field_indices_off + shift)
+        struct.pack_into("<I", self.data, 48,
+                         g.list_indices_off + shift)
+        # Repoint the Tag field at the appended string (its
+        # offset within the field-data block is the old size).
+        struct.pack_into("<I", self.data, self._rec_off(fi),
+                         g.field_data_count)
+        self.gff = GFF(bytes(self.data))
+        self.changes.append(("tag", "Tag", old, value))
+        return old
+
     # ---------------------------------------------------------- --firstname
 
     def rename_firstname(self, new_name):
@@ -241,6 +331,13 @@ class Editor:
                 if got != new:
                     raise AssertionError("%s: wrote %r, read %r"
                                          % (what, new, got))
+            elif kind == "tag":
+                fields = ed._fields(0)
+                _fi, _ft, doo = fields["Tag"]
+                got = g2.string_value(doo)
+                if got != new:
+                    raise AssertionError("Tag reads %r, want %r"
+                                         % (got, new))
             elif kind == "firstname":
                 fields = ed._fields(0)
                 _fi, _ft, doo = fields["FirstName"]
@@ -278,6 +375,10 @@ def main(argv):
             print("pruned %d element(s) from %s lists (field %s in "
                   "%s)" % (n, list_label, field_label,
                            ",".join(str(v) for v in sorted(values))))
+            i += 2
+        elif op == "--tag":
+            old = ed.set_tag(ops[i + 1])
+            print("Tag: %r -> %r" % (old, ops[i + 1]))
             i += 2
         elif op == "--firstname":
             old = ed.rename_firstname(ops[i + 1])

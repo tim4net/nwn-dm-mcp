@@ -559,6 +559,32 @@ in-world (see the follow-up probe section above);
 `dm_status` reports phase `entry-requested` while the
 direct load is in flight.
 
+## Root cause, Dec 3, 2026 — the lobby stall was never the flood
+
+Two `dm_connect` attempts (spike 51220, live 5121) both logged
+in and then sat in the lobby for the full 120 s in-world
+timeout with no P 31 03. The flood was suspected; it was
+innocent. The `dm_connect` tool path had never sent the
+(02, 11) direct load at all, because no DM character was
+configured: neither the `character` argument nor
+`NWN_DM_CHARACTER` was set, and the DM vault list is empty
+by construction, so `_maybe_select()` could never fire and
+`_want_character` stayed `None`. The Dec 2 in-world successes
+were probe-script runs that passed an explicit resref; the
+tool path had never reached in-world on its own. Fix: the
+client now fails fast when no character is configured
+(`server.py` `tool_connect` + `session.py` `DMSession.connect`),
+the tool description no longer claims a "first listed"
+default, and `dm_status` reports the configured character,
+whether the list arrived, and whether a direct load was sent.
+The DM character is `merrickdupelade`
+(`/home/saskia/nwn-spike/dmvault/merrickdupelade.bic`),
+configured as `NWN_DM_CHARACTER` in the remote env file
+(`~/.config/nwn-dm-mcp/env` on xps-1). If a future lobby stall
+appears WITH a character configured, check the vault first
+(is the `.bic` still in the server's dmvault?) before
+re-litigating the flood.
+
 ## Still owed (server-side / rig)
 
 - ~~The resman wall~~ — **resolved 2026-12-02** (see

@@ -23,22 +23,27 @@ import time
 from collections import deque
 
 from . import hydrogen
+from .events import join_event, party_event, qualify_chat
 from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
-                       CHAT_CHANNELS,
+                       CHAT_CHANNELS, OBJECT_INVALID,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
-                       build_character_select,
-                       build_dm_chat, build_frame, build_login_ifo,
+                       build_character_select, build_chat_shout,
+                       build_chat_tell, build_dm_chat, build_frame,
+                       build_frame_multi,
+                       build_input_walk_to, build_levelup_begin,
+                       build_levelup_submission, build_login_ifo,
                        build_login_load_character,
+                       build_login_new_character,
                        build_party_accept, build_party_chat,
                        build_party_invite,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
-                       parse_frame,
+                       parse_frame, parse_object_update,
                        parse_play_module_character)
 
 class SessionError(Exception):
@@ -129,6 +134,17 @@ class DMSession:
     # different route and may legitimately stay connected in
     # the character-list lobby (PLAYER.md).
     _require_in_world = True
+    # The DM fail-fast in connect() (a configured character
+    # is required) applies to the DM session only: a player
+    # session legitimately defaults to the first listed
+    # character.
+    _character_required = True
+    # Delay between the character load going out and the
+    # (3, 2) ModuleLoaded message that follows it (see
+    # _tick). The live probes that established the message
+    # sent it seconds after the load; one second keeps the
+    # load itself fully dispatched first.
+    MODULE_LOADED_DELAY_S = 1.0
 
     def __init__(self):
         self._state_lock = threading.Lock()
@@ -174,6 +190,40 @@ class DMSession:
         # (AUTH.md SS7).
         self.chat_log = deque(maxlen=200)
         self._chat_seq = 0
+        # Server text messages (18, 0x0b): module/server
+        # texts pushed to the seat (on-enter notices,
+        # feedback strings), recorded by
+        # _record_server_messages. Part of the perception
+        # record: the module layer can reach a protocol
+        # seat with text even though no object stream
+        # follows (2026-12-03 census).
+        self.server_messages = deque(maxlen=50)
+        # The game-object stream (5, 1), decoded by
+        # _record_object_stream into a per-object table:
+        # object_id -> {kind, wire_oid, position, target,
+        # seen_at, updates}. The stream is elicited by
+        # (3, 2) ModuleLoaded after the load (see _tick);
+        # its records are event-driven - an entry sync for
+        # the area's objects, then an update per change -
+        # so an entry here is where the object was when it
+        # last changed, not a live feed (PLAYER.md,
+        # Perception).
+        self.object_stream = {}
+        self.object_stream_messages = 0
+        # Post-AreaLoaded housekeeping ticks (54, 2),
+        # counted by _record_server_messages. The stream
+        # starts only after the client answers (4, 3); the
+        # 5-byte body carries no object or position data.
+        self.stream_ticks = 0
+        self._area_loaded_sent = False
+        # Seat event emission (events.py): when configured,
+        # the recorders below hand qualifying items to the
+        # sink the moment they are parsed - the frame-time
+        # event stream a wake hook long-polls. Unconfigured
+        # (the default) the session records exactly as before.
+        # Set via configure_events(); survives reconnects.
+        self.event_config = None
+        self.event_sink = None
         self.selected_character = None
         self._want_character = None
         self._select_sent = False
@@ -189,6 +239,9 @@ class DMSession:
         self._3103_seen_at = None
         self._entry_requested_at = None
         self._world_traffic_at = None
+        self._module_loaded_sent = False
+        self._module_loaded_due_at = None
+        self._list_received = False
         # hold-thread-owned frame bookkeeping
         self._next_id = 0
         self._last_ack = 0xFFFF
@@ -200,6 +253,18 @@ class DMSession:
                 public_id: str, password: str, cdkey: str,
                 flood_frames: list, in_world_timeout: float = 25.0,
                 character: str = None):
+        if not character and self._character_required:
+            # Fail fast: the DM vault list is empty by
+            # construction on this build, so without a
+            # configured character the direct load is never
+            # sent and the session idles in the lobby until
+            # the in-world timeout (Dec 3, 2026: two
+            # dm_connect attempts burned 120 s each this way).
+            raise SessionError(
+                "DM entry needs a character resref: pass "
+                "'character' or set NWN_DM_CHARACTER - the DM "
+                "vault list is empty by construction, so there "
+                "is no default to fall back to")
         with self._state_lock:
             if self.state not in ("disconnected",):
                 raise SessionError(
@@ -213,6 +278,11 @@ class DMSession:
         self.party_messages = []
         self.chat_log = deque(maxlen=200)
         self._chat_seq = 0
+        self.server_messages = deque(maxlen=50)
+        self.object_stream = {}
+        self.object_stream_messages = 0
+        self.stream_ticks = 0
+        self._area_loaded_sent = False
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -221,6 +291,9 @@ class DMSession:
         self._3103_seen_at = None
         self._entry_requested_at = None
         self._world_traffic_at = None
+        self._module_loaded_sent = False
+        self._module_loaded_due_at = None
+        self._list_received = False
         try:
             # A cleartext poll first: names the server for status,
             # and fails fast if the target does not answer at all.
@@ -318,12 +391,58 @@ class DMSession:
 
     # ------------------------------------------------------------ hold loop
 
+    # Net-layer fragmentation (INWORLD.md Door 1, traced
+    # from the real client): a frame carries at most 948
+    # payload bytes (960-byte frame cap minus the 12-byte
+    # header); a longer message rides as N frames whose
+    # headers carry the total count and each frame's own
+    # payload length (protocol.build_frame_multi). The
+    # server's receive window is 16 frames, so a burst is
+    # paced: a short pause between frames and a longer
+    # one every FRAGMENT_BATCH frames keeps an unacked
+    # burst inside the window while the server drains it.
+    FRAGMENT_CHUNK = 948
+    FRAGMENT_BATCH = 12
+    FRAGMENT_FRAME_PAUSE_S = 0.015
+    FRAGMENT_BATCH_PAUSE_S = 0.4
+
     def _send_data(self, ftype, payload):
+        if len(payload) > self.FRAGMENT_CHUNK:
+            return self._send_data_fragmented(ftype, payload)
         frame = build_frame(self._next_id, self._last_ack, ftype,
                             payload)
         self._sess.send_plaintext(frame)
         self._next_id = (self._next_id + 1) & 0xFFFF
         self.frames_out += 1
+        return time.time()
+
+    def _send_data_fragmented(self, ftype, payload):
+        """Send one message as a multi-frame burst. Until
+        2026-12-04 _send_data emitted ANY payload as a
+        single frame (build_frame hardcodes a frame count
+        of 1 and caps the length byte at 255), so every
+        message over the 960-byte frame cap - in practice
+        only the (02, 0x13) character upload - went out as
+        one oversized frame and died in the server's net
+        layer before dispatch (CHARGEN_RESEARCH.md SS5
+        L3). Small messages keep the established
+        single-frame form byte-for-byte."""
+        chunks = [payload[i:i + self.FRAGMENT_CHUNK]
+                  for i in range(0, len(payload),
+                                 self.FRAGMENT_CHUNK)]
+        total = len(chunks)
+        for idx, chunk in enumerate(chunks):
+            frame = build_frame_multi(self._next_id,
+                                      self._last_ack, ftype,
+                                      chunk, total)
+            self._sess.send_plaintext(frame)
+            self._next_id = (self._next_id + 1) & 0xFFFF
+            self.frames_out += 1
+            if idx + 1 < total:
+                if (idx + 1) % self.FRAGMENT_BATCH == 0:
+                    time.sleep(self.FRAGMENT_BATCH_PAUSE_S)
+                else:
+                    time.sleep(self.FRAGMENT_FRAME_PAUSE_S)
         return time.time()
 
     def _send_control(self):
@@ -355,6 +474,7 @@ class DMSession:
                     raw = None
                 if raw is not None:
                     last_send = self._send_data(0x4A, raw)
+                self._tick(now)
                 if now - last_send >= 1.5:
                     last_send = self._send_control()
                 try:
@@ -428,6 +548,26 @@ class DMSession:
             sess.close()
 
     # ---------------------------------------------------- subclass hooks
+
+    def _tick(self, now):
+        """Per-iteration hold-loop hook (called roughly every
+        half second while connected). The base session sends
+        the (3, 2) ModuleLoaded message once, shortly after
+        the character load: the real client sends it when it
+        has loaded the module, and live probes (2026-12-04,
+        PLAYER.md Perception) show the server's major-5
+        object-update stream to a seat stays shut until it
+        arrives - the entry (5, 1) burst and later
+        other-creature updates appear only in sessions that
+        sent it after the load (the same message sent in the
+        character-list lobby, before any load, changed
+        nothing). Subclasses drive their own timers on top
+        (the player session's delayed entry request)."""
+        if not self._module_loaded_sent \
+                and self._module_loaded_due_at is not None \
+                and now >= self._module_loaded_due_at:
+            self._send_data(0x4A, MODULE_LOADED)
+            self._module_loaded_sent = True
 
     def _build_chat(self, text: str) -> bytes:
         return build_dm_chat(text)
@@ -520,6 +660,29 @@ class DMSession:
             self.state = "in-world"
         self._in_world_evt.set()
 
+    # ---------------------------------------------------- seat events
+
+    def configure_events(self, config, sink):
+        """Attach (or, with None, detach) this seat's event
+        emission: a SeatEventConfig saying what qualifies and
+        the EventSink that streams it (events.py). Called by
+        the server layer at connect time from configuration;
+        rigs may call it directly. Emission happens in the
+        recorders, on the hold thread, at frame-parse time."""
+        self.event_config = config
+        self.event_sink = sink
+
+    def _emit(self, event, ts=None):
+        """Hand one built event to the sink. Never raises:
+        the sink already swallows write errors, and a bug in
+        qualification must not kill the hold loop either."""
+        if event is None or self.event_sink is None:
+            return
+        try:
+            self.event_sink.emit(event, ts=ts)
+        except Exception:
+            pass
+
     # ------------------------------------------------------------ roster
 
     def _record_roster(self, payload: bytes):
@@ -536,6 +699,8 @@ class DMSession:
         character lingers in the server's list through its
         reap window (~75-95 s), and roster_snapshot ages say
         how fresh each entry is."""
+        known = set(self.roster)
+        fresh = []
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50 or (maj, mino) != (0x31, 0x03):
                 continue
@@ -544,9 +709,20 @@ class DMSession:
             if entry is None:
                 continue
             entry = dict(entry)
+            if entry["object_id"] not in known:
+                fresh.append(entry)
             entry["seen_at"] = time.time()
             with self._state_lock:
                 self.roster[entry["object_id"]] = entry
+        # A push for a character this seat had not recorded
+        # is a join, emitted at frame time (events.py). The
+        # join-time full set therefore reports everyone who
+        # was already in-world, the seat itself included
+        # (tagged "self"); a refresh of a known entry is not
+        # news. There is no leave event - the wire has none.
+        for entry in fresh:
+            self._emit(join_event(self.event_config, entry),
+                       ts=entry["seen_at"])
 
     def request_roster(self):
         """Ask the server for the PlayModule character list
@@ -581,6 +757,8 @@ class DMSession:
                 body = payload[off + 7:off + total]
                 with self._state_lock:
                     self.party_messages.append((maj, mino, body))
+                self._emit(party_event(self.event_config,
+                                       maj, mino, body))
 
     def party_snapshot(self) -> list:
         """The recorded incoming party traffic: one dict per
@@ -621,6 +799,12 @@ class DMSession:
                 self._chat_seq += 1
                 entry["seq"] = self._chat_seq
                 self.chat_log.append(entry)
+            # Frame-time emission for the seat's wake feed
+            # (events.py): qualifying chat - addressed to
+            # the seat, or naming it - leaves the session
+            # the moment it is parsed, not on a later poll.
+            self._emit(qualify_chat(self.event_config, entry),
+                       ts=entry["received_at"])
 
     def chat_snapshot(self, limit: int = 20,
                       since_seq: int = None) -> list:
@@ -648,6 +832,185 @@ class DMSession:
                                  for v in e["position"]]
         return entries
 
+    def _record_server_messages(self, payload: bytes):
+        """Record server text messages (18, 0x0b) - the
+        module/server text channel (on-enter notices,
+        script feedback) - and count the post-AreaLoaded
+        housekeeping ticks (54, 2). Both ride DATA payloads
+        the chat and roster recorders ignore; together they
+        complete the census of what reaches a protocol seat
+        (2026-12-03: these, roster pushes, chat, and the
+        small status ticks are the whole list)."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            if (maj, mino) == (0x12, 0x0B):
+                raw = payload[off:off + total]
+                entry = {"received_at": time.time(),
+                         "text": _printable_text(raw[7:]),
+                         "raw": raw.hex()}
+                with self._state_lock:
+                    self.server_messages.append(entry)
+            elif (maj, mino) == (0x36, 0x02):
+                with self._state_lock:
+                    self.stream_ticks += 1
+
+    def _record_object_stream(self, payload: bytes):
+        """Record every game-object update (5, 1) in a DATA
+        payload into self.object_stream, decoded by
+        protocol.parse_object_update: area-object ids from
+        the entry sync, and per-creature records carrying
+        the creature's position (and movement target while
+        it has one). A record with a position replaces the
+        stored position AND target (a positioned update
+        with no target group is an arrival - the target is
+        spent); a record without one only refreshes the
+        object's seen stamp. Records the parser cannot
+        decode are counted in the message total but add no
+        entries - the census and the table never invent
+        objects."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or (maj, mino) != (0x05, 0x01):
+                continue
+            raw = payload[off:off + total]
+            records = parse_object_update(raw)
+            now = time.time()
+            with self._state_lock:
+                self.object_stream_messages += 1
+                if not records:
+                    continue
+                for rec in records:
+                    if rec["kind"] == "area_object":
+                        oid = rec["object_id"]
+                        entry = self.object_stream.get(oid)
+                        if entry is None:
+                            entry = {"object_id": oid,
+                                     "wire_oid": oid,
+                                     "kind": "area",
+                                     "position": None,
+                                     "target": None,
+                                     "updates": 0}
+                            self.object_stream[oid] = entry
+                    else:
+                        oid = rec["object_id"]
+                        entry = self.object_stream.get(oid)
+                        if entry is None:
+                            entry = {"object_id": oid,
+                                     "wire_oid": rec["wire_oid"],
+                                     "kind": "creature",
+                                     "position": None,
+                                     "target": None,
+                                     "updates": 0}
+                            self.object_stream[oid] = entry
+                        if rec["kind"] == "update_object" \
+                                and rec["position"] is not None:
+                            entry["position"] = \
+                                list(rec["position"])
+                            entry["target"] = (
+                                list(rec["target"])
+                                if rec["target"] is not None
+                                else None)
+                    entry["seen_at"] = now
+                    entry["updates"] += 1
+
+    def object_stream_snapshot(self) -> list:
+        """The decoded object stream: one dict per object
+        the stream has reported, freshest last-writer-wins,
+        each with age_s (seconds since its last update).
+        Sorted by object id descending, like the roster."""
+        now = time.time()
+        with self._state_lock:
+            entries = [dict(e)
+                       for e in self.object_stream.values()]
+        for e in entries:
+            e["age_s"] = round(now - e.pop("seen_at"), 1)
+        entries.sort(key=lambda e: -e["object_id"])
+        return entries
+
+    def perception_snapshot(self) -> dict:
+        """What this session can currently perceive of the
+        world, assembled from everything the wire actually
+        delivers to a protocol seat (spike census,
+        2026-12-03; PLAYER.md, Perception):
+
+        - the PlayModule roster: who is in-world (name,
+          first class, portrait, object id) - no area, no
+          position;
+        - heard chat: full-form deliveries carry the
+          speaker's true position (cross-checked against
+          the server's own location record), so a speaker
+          is perceivable, positioned, at the moment they
+          speak. (A seat's own shout echo is NOT a
+          position source: its tail read (0, 0, 0) while
+          the server held the creature at (40, 40) -
+          own position comes from the module's location
+          record, see PLAYER.md, Placement);
+        - server text messages (18, 0x0b);
+        - the (54, 2) tick stream state;
+        - the game-object stream (5, 1), once elicited by
+          (3, 2) ModuleLoaded: the area's object ids on
+          entry, and other creatures' positions as they
+          change (decoded by _record_object_stream -
+          event-driven, so a position is where the
+          creature was when it last changed).
+
+        NOT delivered on this build: (3, 1) ModuleInfo or
+        (4, 1) ClientArea (the real client's module-load
+        phase owns those), a continuous position feed, and
+        any own-position stream."""
+        now = time.time()
+        own_name = None
+        for name, resref in self.characters:
+            if self.selected_character \
+                    and resref.lower() \
+                    == self.selected_character.lower():
+                own_name = name
+                break
+        own_oid = None
+        if own_name:
+            for e in self.roster.values():
+                if e["name"] == own_name:
+                    own_oid = e["object_id"]
+        heard = []
+        with self._state_lock:
+            chat_entries = [dict(e) for e in self.chat_log]
+            server_texts = [dict(e) for e in self.server_messages]
+            ticks = self.stream_ticks
+            area_loaded = self._area_loaded_sent
+        for e in chat_entries:
+            if e.get("position"):
+                heard.append({
+                    "speaker_name": e.get("speaker_name"),
+                    "speaker_id": e.get("speaker_id"),
+                    "position": [round(v, 2)
+                                 for v in e["position"]],
+                    "text": e.get("text"),
+                    "channel": e.get("channel"),
+                    "age_s": round(now - e["received_at"], 1),
+                })
+        texts = [{"text": e["text"],
+                  "age_s": round(now - e["received_at"], 1)}
+                 for e in server_texts]
+        with self._state_lock:
+            stream_messages = self.object_stream_messages
+        return {
+            "state": self.state,
+            "server_name": self.server_name,
+            "module": self.module,
+            "own": {"name": own_name,
+                    "resref": self.selected_character,
+                    "object_id": own_oid},
+            "characters": self.roster_snapshot(),
+            "objects": self.object_stream_snapshot(),
+            "heard_positions": heard,
+            "server_texts": texts,
+            "stream": {"area_loaded_sent": area_loaded,
+                       "ticks_54_2": ticks,
+                       "object_messages_5_1": stream_messages,
+                       "module_loaded_sent":
+                           self._module_loaded_sent},
+        }
+
     def roster_snapshot(self) -> list:
         """The recorded roster: one dict per character the
         server has reported, freshest data last-writer-wins,
@@ -673,6 +1036,8 @@ class DMSession:
         self._record_roster(payload)
         self._record_party(payload)
         self._record_chat(payload)
+        self._record_server_messages(payload)
+        self._record_object_stream(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature directly.
@@ -682,6 +1047,7 @@ class DMSession:
             if d != 0x50:
                 continue
             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
+                self._list_received = True
                 chars = parse_character_list(
                     payload[off:off + total])
                 if chars:
@@ -742,6 +1108,8 @@ class DMSession:
         self._send_data(0x4A, build_login_load_character(resref))
         self._direct_load_sent = True
         self._mark_entry_requested()
+        self._module_loaded_due_at = (time.time()
+                                      + self.MODULE_LOADED_DELAY_S)
 
     # ------------------------------------------------------------ actions
 
@@ -797,6 +1165,17 @@ class DMSession:
             {"name": n, "resref": r} for n, r in self.characters]
         st["selected_character"] = self.selected_character
         st["ifo_confirmed"] = self._ifo_confirmed
+        # Entry diagnosability (Dec 3, 2026): a lobby stall is
+        # diagnosable from dm_status alone - was the list
+        # received, was a direct load sent, and was a
+        # character even configured?
+        st["want_character"] = self._want_character
+        st["character_list_received"] = self._list_received
+        st["direct_load_sent"] = self._direct_load_sent
+        st["module_loaded_sent"] = self._module_loaded_sent
+        st["seat_events"] = (self.event_sink.stats()
+                             if self.event_sink is not None
+                             else None)
         if self.state == "in-world":
             st["phase"] = "in-world"
         elif self._ifo_sent or self._direct_load_sent:
@@ -808,6 +1187,30 @@ class DMSession:
         else:
             st["phase"] = self.state
         return st
+
+
+def _dist2d(a, b) -> float:
+    """Planar distance between two (x, y, ...) points."""
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+
+
+def _printable_text(body: bytes) -> str:
+    """Best-effort text of a server text message body: the
+    longest run of printable ASCII (the wire form carries a
+    small binary header - strref and friends - ahead of the
+    text, which may itself carry <c...> colour tags)."""
+    best = ""
+    run = []
+    for b in body:
+        if 0x20 <= b < 0x7F:
+            run.append(chr(b))
+        else:
+            if len(run) > len(best):
+                best = "".join(run)
+            run = []
+    if len(run) > len(best):
+        best = "".join(run)
+    return best.strip()
 
 
 def _walk_messages(payload: bytes):
@@ -840,14 +1243,29 @@ class PlayerSession(DMSession):
     player BNVS, and an empty password is legitimate (a server
     with no player password). After the settings flood the
     server sends the vault character list (P 11 02); the
-    session selects a character (p 11 03) and asks to enter
-    the world with it (p 02 0f, Login_LoginIFOCharacter).
-    The IFO answer on this build is NeedCharacter (P 02 10)
-    - nothing is ever staged, and the answer never reaches
-    the player client - so the session follows the select
-    and IFO with the direct server-vault load (02, 11)
-    itself, the door that actually enters the world
-    (INWORLD.md).
+    session selects a character (p 11 03) and loads it
+    directly from the server vault (p 02 11), then sends the
+    entry request (p 02 0f, Login_LoginIFOCharacter) AFTER
+    the load, on a delay (IFO_DELAY_S).
+
+    The order is load-bearing (live probes, 2026-12-03,
+    PLAYER.md "Placement"): with the IFO sent before or
+    back-to-back with the load, the creature loads un-placed
+    (no area; the module's location-restore jump lands
+    nowhere and its saves no-op). With the IFO following the
+    load, the module entry chain runs against the loaded
+    creature: a saved location is restored by script jump,
+    the creature takes its area, and the module's heartbeat
+    and exit saves record it. The IFO's own answer on this
+    build is NeedCharacter (P 02 10) - nothing is ever
+    staged, and the answer never reaches the player client -
+    but the request's arrival after the load is what the
+    entry chain keys on (INWORLD.md). The (4, 3) AreaLoaded
+    answer is likewise scheduled, for after the module's
+    entry-restore jump (~8 s post-load): it is the answer
+    that commits the jump's area transition, and a session
+    that answers early or never stays un-placed even though
+    the restore fired.
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -857,6 +1275,22 @@ class PlayerSession(DMSession):
     """
 
     _require_in_world = False
+    _character_required = False
+
+    # Seconds between the direct vault load (02, 11) and the
+    # entry request (02, 0f). The probes that pinned the
+    # placement behaviour used 8 s (the module's entry chain
+    # has its own delays of the same order); the exact value
+    # is not critical, the order is.
+    IFO_DELAY_S = 8.0
+
+    # Seconds between the direct load and the (4, 3)
+    # AreaLoaded answer. The module's entry restore jump
+    # fires ~8 s after the load; the answer must land AFTER
+    # it to commit the area transition (see the note in
+    # _handle_data_payload). 14 s leaves margin on both
+    # sides.
+    AREA_LOADED_DELAY_S = 14.0
 
     def __init__(self):
         super().__init__()
@@ -865,16 +1299,40 @@ class PlayerSession(DMSession):
         self._want_character = None
         self._select_sent = False
         self._ifo_sent = False
+        self._load_sent_at = None
+        self._area_loaded_due_at = None
+        # Character creation (PLAYER.md, Creation): when an
+        # upload is configured, the vault-list message triggers
+        # a (02, 0x13) .bic upload instead of a select/load,
+        # and the entry timers key off the upload the way they
+        # key off the direct load on the normal path.
+        self._want_upload = None
+        self._upload_sent = False
+        # Server login-family replies seen this connection:
+        # (minor, body, time) for (02, 05) Confirm, (02, 06)
+        # Deny and (02, 12) CharacterFail.
+        self.login_replies = []
+        # Server level-up family messages (major 0x1D) seen
+        # this connection: dicts {minor, body, at}. (1D, 04)
+        # is the Begin reply, (1D, 01) Confirmation,
+        # (1D, 02) Deny, (1D, 03) LevelUpButtonOn.
+        self.levelup_events = []
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
                 flood_frames: list, in_world_timeout: float = 25.0,
-                character: str = None):
+                character: str = None, upload_bic: bytes = None):
         self._want_character = character
+        self._want_upload = upload_bic
         self.characters = []
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
+        self._load_sent_at = None
+        self._area_loaded_due_at = None
+        self._upload_sent = False
+        self.login_replies = []
+        self.levelup_events = []
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -949,10 +1407,156 @@ class PlayerSession(DMSession):
         self._check_in_world("send party chat")
         self._raw_queue.put(build_party_chat(text))
 
+    def shout(self, text: str):
+        """Send a shout (wire (9, 2)). The server delivers
+        it to the area's seats (on this module, evidently
+        further) AND echoes it back to the sender with the
+        full-form tail - the echo is the seat's only wire
+        source of its own position (perception_snapshot)."""
+        self._check_in_world("shout")
+        self._raw_queue.put(build_chat_shout(text))
+
+    def tell(self, player_id: int, text: str):
+        """Send a tell (wire (9, 4)) to the connection
+        holding server player id `player_id` - the 0-based
+        slot the engine log prints one higher ("Joined as
+        Player N" is wire id N-1; protocol.build_chat_tell
+        has the full wire story). Live-verified 2026-12-03
+        on the spike: the target seat's census records the
+        tell and the server logs CHAT [ch 4]."""
+        self._check_in_world("send a tell")
+        self._raw_queue.put(build_chat_tell(player_id, text))
+
+    # ------------------------------------------------------------ movement
+
+    def _echo_position(self, marker: str, wait_s: float = 8.0):
+        """Own position from a shout echo (see shout()):
+        send the marker, wait for the server's echo of it
+        in the heard-chat ring, return its (x, y, z) or
+        None."""
+        self.shout(marker)
+        t0 = time.time()
+        while time.time() - t0 < wait_s:
+            for e in self.chat_snapshot(50):
+                if e.get("text") == marker \
+                        and e.get("position") is not None:
+                    return tuple(e["position"])
+            time.sleep(0.5)
+        return None
+
+    def move_to(self, x, y, z=0.0, timeout=30.0,
+                arrive_radius=1.0, area_oid=OBJECT_INVALID,
+                position_provider=None, poll_s=2.0,
+                stuck_after=6.0):
+        """pc_move_to (docs/movement-design.md SS5): send
+        WalkToWayPoint (6, 1) for a destination, then watch
+        own position until arrival, stuck, or timeout -
+        blocking-with-timeout, the approved v1 shape (walk
+        only: the run option lives in the body's unpinned
+        flag group).
+
+        Position comes from `position_provider` (a callable
+        returning (x, y, z) or None) when given - tests and
+        rigs with a ground-truth feed inject one - and
+        otherwise from shout echoes, one short probe shout
+        per sample (visible in other clients' chat logs on
+        a populated server; prefer a provider there).
+
+        Returns {outcome, from, destination, end,
+        elapsed_s, samples}; outcome is arrived / stuck
+        (no movement for 6 s while still outside the
+        radius) / timeout / unverifiable (no position
+        sample could be read at all).
+
+        LIVE STATUS (spike, 2026-12-03): the send is
+        accepted silently and the creature does not move -
+        even once the creature is verifiably placed (the
+        placement fix in the class docstring), WalkTo and
+        FollowMe draw no movement, while TurnOnSpot does
+        rotate the creature, so the Input family is
+        dispatched but the walk verbs specifically go
+        unanswered (PLAYER.md, Movement). The MCP layer's
+        player_move therefore drives movement through the
+        module bridge when one is configured, and this wire
+        verb remains for the day the walk answers."""
+        self._check_in_world("move")
+        dest = (float(x), float(y), float(z))
+
+        def sample():
+            if position_provider is not None:
+                p = position_provider()
+                return tuple(p) if p is not None else None
+            return self._echo_position(
+                f"pcpos-{int(time.time() * 1000) % 100000000}")
+
+        start = sample()
+        self._raw_queue.put(build_input_walk_to(
+            area_oid, dest[0], dest[1], dest[2]))
+        t0 = time.time()
+        last_pos = start
+        last_move_at = time.time()
+        samples = 0
+        got_any = start is not None
+        outcome = None
+        while time.time() - t0 < timeout:
+            time.sleep(poll_s)
+            pos = sample()
+            if pos is None:
+                continue
+            got_any = True
+            samples += 1
+            if last_pos is None \
+                    or _dist2d(pos, last_pos) > 0.05:
+                last_pos = pos
+                last_move_at = time.time()
+            if _dist2d(pos, dest) <= arrive_radius:
+                outcome = "arrived"
+                break
+            if time.time() - last_move_at >= stuck_after:
+                outcome = "stuck"
+                break
+        if outcome is None:
+            outcome = "timeout" if got_any else "unverifiable"
+        return {"outcome": outcome, "from": start,
+                "destination": dest, "end": last_pos,
+                "elapsed_s": round(time.time() - t0, 1),
+                "samples": samples}
+
+    def _record_levelup(self, payload: bytes):
+        """Record the server's level-up family messages
+        (major 0x1D): the Begin reply (04), Confirmation
+        (01), Deny (02) and LevelUpButtonOn (03), with their
+        raw bodies, for level_up() to judge the outcome."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x1D:
+                continue
+            self.levelup_events.append({
+                "minor": mino,
+                "body": payload[off + 7:off + total],
+                "at": time.time()})
+
+    def _record_login_replies(self, payload: bytes):
+        """Record the login family's verdict messages:
+        (02, 05) Confirm, (02, 06) Deny, (02, 12)
+        CharacterFail (body carries a DWORD reason). These
+        are the creation upload's verdicts (PLAYER.md,
+        Creation)."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != 0x02:
+                continue
+            if mino in (0x05, 0x06, 0x12):
+                self.login_replies.append(
+                    (mino, payload[off + 7:off + total],
+                     time.time()))
+
     def _handle_data_payload(self, payload: bytes):
         self._record_roster(payload)
         self._record_party(payload)
         self._record_chat(payload)
+        self._record_server_messages(payload)
+        self._record_object_stream(payload)
+        self._record_levelup(payload)
+        self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
@@ -961,6 +1565,13 @@ class PlayerSession(DMSession):
                     payload[off:off + total])
                 if chars:
                     self.characters = chars
+                if self._want_upload is not None \
+                        and not self._upload_sent:
+                    # Creation: the list message (empty or
+                    # not) is the cue to upload the new
+                    # character's .bic instead of selecting.
+                    self._send_upload()
+                elif chars:
                     self._maybe_select()
             elif self._ifo_sent \
                     and (maj, mino) not in _PRE_WORLD_KINDS \
@@ -971,12 +1582,25 @@ class PlayerSession(DMSession):
                 with self._state_lock:
                     self.state = "in-world"
                 self._in_world_evt.set()
+                # The (4, 3) AreaLoaded answer is NOT sent
+                # here: it is scheduled from _tick, after the
+                # module's entry-restore jump has fired. An
+                # answer that arrives before the jump (or
+                # never) leaves the creature un-placed - the
+                # server treats the area transition as
+                # uncommitted and the jump's effect evaporates
+                # (live probes, 2026-12-03: PLACE1 vs PLACE6;
+                # PLAYER.md, Placement).
         # Same-bundle race guard as the DM session: evidence
         # recorded above (roster, latched (31, 03)) is
         # re-evaluated now that any entry request is sent.
         self._maybe_mark_in_world()
 
     def _maybe_select(self):
+        if self._want_upload is not None:
+            # Creation session: never select an existing
+            # character; the upload is the entry path.
+            return
         if self._select_sent or not self.characters:
             return
         want = self._want_character
@@ -992,23 +1616,175 @@ class PlayerSession(DMSession):
         self.selected_character = pick[1]
         self._send_data(0x4A, build_character_select(0, pick[1]))
         self._select_sent = True
-        self._send_data(0x4A, build_login_ifo())
-        self._ifo_sent = True
-        # The IFO request cannot enter on this build: nothing
-        # stages the character for it, and its NeedCharacter
-        # answer (P 02 10) never reaches the player client
-        # (observed live - INWORLD.md, PLAYER.md). The direct
-        # server-vault load (02, 11) is the door that enters,
-        # so send it right behind the IFO request.
+        # The direct server-vault load (02, 11) is the door
+        # that enters (the IFO request alone cannot: nothing
+        # stages a character for it on this build). Send the
+        # load now and the IFO request after it, from _tick -
+        # the order is what places the creature (see the
+        # class docstring).
         self._send_data(0x4A, build_login_load_character(pick[1]))
         self._direct_load_sent = True
         self._mark_entry_requested()
+        self._load_sent_at = time.time()
+        self._area_loaded_due_at = (self._load_sent_at
+                                    + self.AREA_LOADED_DELAY_S)
+        self._module_loaded_due_at = (self._load_sent_at
+                                      + self.MODULE_LOADED_DELAY_S)
+
+    def _send_upload(self):
+        """Upload a new character's .bic with (02, 0x13)
+        (build_login_new_character). The server's
+        LoadCharacterStart loads the uploaded character the
+        way the direct load loads a vault one, so the entry
+        timers key off the upload exactly as off the load:
+        _tick sends the entry request at +IFO_DELAY_S and
+        the AreaLoaded answer at +AREA_LOADED_DELAY_S, and
+        the hold loop's in-world flip accepts the upload as
+        an entry request (_direct_load_sent). The server's
+        verdict lands in login_replies ((02, 05) Confirm /
+        (02, 06) Deny / (02, 12) CharacterFail)."""
+        self._send_data(0x4A, build_login_new_character(
+            self._want_upload))
+        self._upload_sent = True
+        self._direct_load_sent = True
+        self._mark_entry_requested()
+        self._load_sent_at = time.time()
+        self._area_loaded_due_at = (self._load_sent_at
+                                    + self.AREA_LOADED_DELAY_S)
+
+    # ------------------------------------------------------------ level-up
+
+    def level_up(self, class_id, hit_die, skill_changes=None,
+                 skill_points_remaining=0, feats=None,
+                 spells_added=None, spells_removed=None,
+                 ability_gain=None, familiar_type=0,
+                 familiar_name="", companion_type=0,
+                 companion_name="", domains=None, school=None,
+                 timeout=20.0):
+        """Level the in-world character up (wire major
+        0x1D; PLAYER.md, Level-up). Sends the Begin request
+        (1D, 04) in its bare form, waits for the server's
+        Begin reply (the valid-class list), and - ONLY if
+        that reply arrived - sends the submission (1D, 00)
+        built by protocol.build_levelup_submission, then
+        waits for the verdict. The verdict IS the
+        Confirmation: SendServerToPlayerLevelUp_
+        Confirmation(player, flag) sends minor 0x01 for
+        success and minor 0x02 for failure, both with an
+        EMPTY body (disasm @0x5bdb50) - the minor is the
+        flag, there is no body byte to read. Returns a
+        dict: outcome ("confirmed" / "denied" /
+        "no-verdict" / "no-begin-reply"), confirmation
+        ("success" / "failure" / None, from the verdict
+        minor), the Begin reply body (bytes, or None),
+        and the level-up events recorded during the
+        call.
+
+        Caveat, live-proven 2026-12-04T22:53Z: in the
+        proof runs (legalplayer3, Druid 1->2 and 2->3,
+        both applied - the saved .bic gained both
+        LvlStatList entries) NO Confirmation arrived on
+        the protocol seat's wire inside the wait, so a
+        "no-verdict" outcome does NOT mean the level-up
+        failed; it means the wire gave no verdict. The
+        applied level in the character's persisted
+        state is the ground truth.
+
+        The Begin-reply gate is a crash guard, not a
+        courtesy. The handler validates an order-correct
+        submission and then dereferences the player's
+        LastUpdateObject (player+0xa8), which exists
+        only because this session sent (3, 2)
+        ModuleLoaded at entry and the update cycle ran
+        (see build_levelup_submission's docstring). A
+        submission that reaches the handler from a seat
+        whose state was never armed segfaults the
+        server - proven twice (2026-12-04T05:57Z,
+        21:52:01Z). The Begin reply is the wire witness
+        that the server considers the character
+        level-up-able (a CanLevelUp()-false Begin is
+        answered with a failure Confirmation instead),
+        so no reply means no submission, ever. The
+        verdict wait is strict: no verdict inside
+        `timeout` seconds is reported, never guessed."""
+        self._check_in_world("level up")
+        t0 = time.time()
+        mark = len(self.levelup_events)
+        self._raw_queue.put(build_levelup_begin())
+        # Wait briefly for the Begin reply (minor 04).
+        begin_body = None
+        deadline = min(t0 + 6.0, t0 + timeout)
+        while time.time() < deadline:
+            for ev in self.levelup_events[mark:]:
+                if ev["minor"] == 0x04:
+                    begin_body = ev["body"]
+                    break
+            if begin_body is not None:
+                break
+            time.sleep(0.1)
+        if begin_body is None:
+            return {"outcome": "no-begin-reply",
+                    "confirmation": None,
+                    "begin_reply": None,
+                    "events": self.levelup_events[mark:],
+                    "elapsed_s": round(time.time() - t0, 1)}
+        self._raw_queue.put(build_levelup_submission(
+            class_id, hit_die, skill_changes=skill_changes,
+            skill_points_remaining=skill_points_remaining,
+            feats=feats, spells_added=spells_added,
+            spells_removed=spells_removed,
+            ability_gain=ability_gain,
+            familiar_type=familiar_type,
+            familiar_name=familiar_name,
+            companion_type=companion_type,
+            companion_name=companion_name,
+            domains=domains, school=school))
+        outcome = "no-verdict"
+        confirmation = None
+        while time.time() - t0 < timeout:
+            for ev in self.levelup_events[mark:]:
+                if ev["minor"] == 0x01:
+                    outcome = "confirmed"
+                    confirmation = "success"
+                elif ev["minor"] == 0x02:
+                    outcome = "denied"
+                    confirmation = "failure"
+            if outcome != "no-verdict":
+                break
+            time.sleep(0.1)
+        return {"outcome": outcome,
+                "confirmation": confirmation,
+                "begin_reply": begin_body,
+                "events": self.levelup_events[mark:],
+                "elapsed_s": round(time.time() - t0, 1)}
+
+    def _tick(self, now):
+        super()._tick(now)
+        if self._load_sent_at is not None \
+                and not self._ifo_sent \
+                and now - self._load_sent_at >= self.IFO_DELAY_S:
+            self._load_sent_at = None
+            try:
+                self._send_data(0x4A, build_login_ifo())
+            except Exception:
+                return
+            self._ifo_sent = True
+        if self._area_loaded_due_at is not None \
+                and not self._area_loaded_sent \
+                and now >= self._area_loaded_due_at:
+            self._area_loaded_due_at = None
+            self._area_loaded_sent = True
+            self._raw_queue.put(AREA_LOADED)
 
     def status(self) -> dict:
         st = super().status()
         st["characters"] = [
             {"name": n, "resref": r} for n, r in self.characters]
         st["selected_character"] = self.selected_character
+        st["upload_sent"] = self._upload_sent
+        st["login_replies"] = [
+            {"minor": m, "body": b.hex()}
+            for m, b, _t in self.login_replies]
         if self.state == "in-world":
             st["phase"] = "in-world"
         elif self._ifo_sent:
@@ -1030,3 +1806,24 @@ class PlayerSession(DMSession):
 # underflow check. The player session keeps its own form
 # (PLAYER.md); the two were verified separately.
 DM_LOGIN_IFO = b"p\x02\x0f"
+
+# The AreaLoaded answer (4, 3), bare form: the client sends
+# it once it has the area; live census (2026-12-03) shows the
+# server's (54, 2) housekeeping stream to a seat starts only
+# after this answer. The length-fielded form was also sent
+# in the same probe window; the bare form alone was later
+# shown sufficient (the stream began the same second).
+AREA_LOADED = b"p\x04\x03"
+
+# The ModuleLoaded message (3, 2), bare form: the client
+# sends it once it has loaded the module. The flood capture
+# predates module load, so the replay never contained it,
+# and no seat sent it until the 2026-12-04 perception
+# probes: sent after the character load it unlocks the
+# server's major-5 object-update stream to the seat (the
+# entry (5, 1) burst plus event-driven updates for other
+# creatures); sent in the character-list lobby it changed
+# nothing. It does NOT unlock (3, 1) ModuleInfo or
+# (4, 1) ClientArea - those remain ungated only for the
+# real client's module-load phase (PLAYER.md, Perception).
+MODULE_LOADED = b"p\x03\x02"

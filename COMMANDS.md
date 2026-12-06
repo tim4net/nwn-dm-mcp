@@ -181,7 +181,7 @@ noted. Minor 14 is the already-implemented DM channel.
 | 1 | Talk | CExoString |
 | 2 | Shout | CExoString |
 | 3 | Whisper | CExoString |
-| 4 | Tell | BOOL by-name flag, then DWORD player id + CExoString — or (TellName form) CExoString target name + CExoString |
+| 4 | Tell | The by-name BOOL is a BIT in the trailing bit region (last body byte, 0x80 mask), not a byte in the stream. By-id (bit clear): DWORD server player id + CExoString. By-name (bit set): CExoString target first name + CExoString — server resolver matched no offered name form on the spike; by-id is the shipped form (`build_chat_tell`, live-verified 2026-12-03) |
 | 6 | Party | CExoString |
 | 14 | Dungeon Master | CExoString (**implemented** as `dm_say`) |
 
@@ -270,6 +270,19 @@ Two payload shapes, from the server senders:
   the two BOOLs and the trailing string was not pinned down.
 - Server tell (5) is a bare CExoString (no speaker).
 
+**Live correction (2026-12-03, spike captures):** the
+full-form tail as actually written by the server is
+Vector position, then the two name forms as plain
+**CExoStrings** (first, last), then ONE trailing byte
+(0xd1; a seat's own shout echo carries 0xd0) - no BOOLs,
+no LocStrings. The speaker position is genuine (a GUI
+tell's tail matched the server's location record for
+that player to the centimetre). Chat speaker ids are
+the roster object ids with the high bit set. The parser
+accepts the live form first and the decompile layout as
+fallback; captures are pinned in
+tests/test_chat_captured.py.
+
 ## 7. Adjacent families (not DM-specific, listed for completeness)
 
 | Message | Sender | Payload | Notes |
@@ -295,15 +308,30 @@ Top 10, in recommended order:
    send risk. *Wire-implementable.* **BUILT 2026-12-02:**
    `parse_chat_message` (short + full form + server tell),
    per-session ring buffers on both session classes, MCP
-   tools `dm_chat` / `player_chat`. Talk delivery was
-   live-verified the same day once the send form was
-   fixed (full length-fielded form + trailing zero byte;
-   the short send form is silently dropped) - recorded
-   frames pinned in tests/test_chat_captured.py; DM talk
-   (9, 14) live confirmation still owed. See PLAYER.md,
-   Chat.
+   tools `dm_chat` / `player_chat`. **SOLVED 2026-12-03:**
+   the decisive re-test (a GUI player's tell to a listening
+   protocol seat) was DELIVERED and parsed, as were GUI and
+   protocol shouts both ways; the parser's tail now matches
+   the live form (see the SS6 correction). Talk delivery was
+   live-verified 2026-12-02 once the send form was fixed
+   (full length-fielded form + trailing zero byte; the short
+   send form is silently dropped) - recorded frames pinned
+   in tests/test_chat_captured.py. The Dec 2 negative witness
+   is superseded - PLAYER.md, Chat. DM talk (9, 14) live
+   confirmation is still owed.
 2. **Chat channels shout (9, 2) and tell (9, 4).** Trivial
    extensions of the proven (9, 14) send path. *Wire-implementable.*
+   **Shout BUILT + VERIFIED 2026-12-03** (`build_chat_shout`,
+   `player_shout`): delivered to protocol and GUI seats;
+   whisper (9, 3) sends verified the same day. **Tell SOLVED
+   2026-12-03** (`build_chat_tell`, `player_tell`): the
+   by-name BOOL is a bit in the trailing bit region, not a
+   byte in the stream - the twenty earlier constructions
+   all carried a flag byte and died pre-relay. By-id form
+   live-verified (target census + CHAT [ch 4] log);
+   by-name reaches the resolver but matched no name form
+   offered. Talk (9, 1) sends still die before the
+   handler. See PLAYER.md, Chat.
 3. **Targeted verb pack** (31, 0x20 heal / 0x21 kill / 0x22 goto /
    0x23 possess / 0x24 invulnerable / 0x25 rest / 0x26 limbo /
    0x2b toggle AI). One OBJECTID body each; replaces most of

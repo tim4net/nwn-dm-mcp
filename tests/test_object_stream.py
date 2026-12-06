@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Object-stream (5, 1) decoder test: the byte fixtures
+are the live spike captures of 2026-12-04 (perception
+decode lane rig, observer playbot3 + mover playbot1 in
+dmfi_start_area), with ground truth from the module's
+own location record:
+
+  - mover Legal1 (roster oid 0x7fffffdb, wire form
+    0xffffffdb) stood at (58.29, 37.04) before the move;
+    a bridge move to (50.0, 37.44) walked it to
+    (50.91, 37.40) (record after the move) - the
+    stream's final position (50.90, 37.39) is that
+    point at the wire's centimetre quantization, and
+    the movement target the stream carried during the
+    walk is the same point (the pathfinding
+    destination), not the raw commanded (50.0, 37.44);
+  - the entry sync names the area objects 0x7a6d0544 /
+    0x7a6c0544 and a PlayerUpdate for the observer
+    (Tharivol Ironhelm, 0x7fffffcf).
+
+Run: python3 tests/test_object_stream.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "src"))
+
+from nwn_dm_mcp.protocol import parse_object_update  # noqa: E402
+from nwn_dm_mcp.session import PlayerSession  # noqa: E402
+
+MOVER = 0x7FFFFFDB
+OBSERVER = 0x7FFFFFCF
+AREA_A = 0x7A6D0544
+AREA_B = 0x7A6C0544
+
+# PlayerUpdate for the observer, sent on its own entry.
+SELF_SYNC_OBS = bytes.fromhex(
+    "5005011400000049cfffffff00010144240000006f")
+# Entry sync to the observer when the mover loaded.
+ENTRY_SYNC = bytes.fromhex(
+    "5005012a00000044056d7a008044056c7a008049cfffffff"
+    "0020020000006d7a00806c7a008000000000bb")
+# The mover's own PlayerUpdate on entry.
+SELF_SYNC_MOV = bytes.fromhex(
+    "5005011400000049dbffffff00010144240000006f")
+# Move start, observer's copy: bit-0x40 group only.
+MOVE_FLAG = bytes.fromhex(
+    "500501170000005505dbffffff40000000ffff010000018f")
+# Move start, mover's self copy: position + target +
+# bit-0x40 group, then a PlayerUpdate carrying the
+# queued action's destination as full floats.
+MOVE_SELF = bytes.fromhex(
+    "500501440000005505dbffffff47000000ac16790e0f0f36"
+    "0000803f0200000100e2139b0effff0100000149dbffffff"
+    "0001014100000100000048428fc2154200000000a2")
+# Mid-walk, observer's copy: position + target.
+MOVE_MID = bytes.fromhex(
+    "500501250000005505dbffffff070000009d16790e0f0f36"
+    "0000803f0200000100e2139b0e82")
+# Arrival, both seats' copy: position, target cleared.
+MOVE_END = bytes.fromhex(
+    "500501270000005505dbffffff47000000e2139b0e0f0f36"
+    "0000803f0000000000ffff0000000182")
+# Post-move PlayerUpdate for the mover.
+AFTER = bytes.fromhex(
+    "5005011400000049dbffffff000101440000010062")
+# Second A/B run (the eastward walk back): the area
+# sync arriving alone, a single placeable sync, and a
+# walk-start update whose target is the pathfinding
+# destination (58.0, 37.43) of a (58.0, 37.44) command;
+# the walk ended at (57.99, 37.43) per the record.
+AREA_SYNC_ALONE = bytes.fromhex(
+    "5005011300000044056d7a008044056c7a0080b9")
+PLACEABLE_SYNC = bytes.fromhex(
+    "5005010d0000004409a719008083")
+WALK_START_EAST = bytes.fromhex(
+    "5005012b0000005505dbffffff47000000e813730e0f0faa"
+    "0000803f0200000100a8169f0effff01000001a3")
+
+
+def main():
+    # Non-(5, 1) messages are not this parser's.
+    assert parse_object_update(SELF_SYNC_OBS[:2] + b"\x09"
+                               + SELF_SYNC_OBS[3:]) is None
+
+    recs = parse_object_update(SELF_SYNC_OBS)
+    assert recs == [{"kind": "player_update",
+                     "object_id": OBSERVER,
+                     "wire_oid": 0xFFFFFFCF}], recs
+
+    recs = parse_object_update(ENTRY_SYNC)
+    assert recs[0] == {"kind": "area_object",
+                       "object_id": AREA_A}, recs
+    assert recs[1] == {"kind": "area_object",
+                       "object_id": AREA_B}, recs
+    assert recs[2]["kind"] == "player_update"
+    assert recs[2]["object_id"] == OBSERVER, recs
+
+    recs = parse_object_update(MOVE_FLAG)
+    assert len(recs) == 1, recs
+    assert recs[0]["kind"] == "update_object"
+    assert recs[0]["object_id"] == MOVER, recs
+    assert recs[0]["mask"] == 0x40, recs
+    assert recs[0]["position"] is None, recs
+
+    recs = parse_object_update(MOVE_SELF)
+    assert len(recs) == 2, recs
+    assert recs[0]["position"] == (58.04, 37.05), recs
+    assert recs[0]["target"] == (50.90, 37.39), recs
+    assert recs[1]["kind"] == "player_update", recs
+    assert recs[1]["object_id"] == MOVER, recs
+
+    recs = parse_object_update(MOVE_MID)
+    assert recs[0]["position"] == (57.89, 37.05), recs
+    assert recs[0]["target"] == (50.90, 37.39), recs
+
+    recs = parse_object_update(MOVE_END)
+    assert recs[0]["position"] == (50.90, 37.39), recs
+    assert recs[0]["target"] is None, recs
+
+    recs = parse_object_update(AREA_SYNC_ALONE)
+    assert recs == [{"kind": "area_object",
+                     "object_id": AREA_A},
+                    {"kind": "area_object",
+                     "object_id": AREA_B}], recs
+
+    recs = parse_object_update(PLACEABLE_SYNC)
+    assert recs == [{"kind": "area_object",
+                     "object_id": 0x19A70944}], recs
+
+    recs = parse_object_update(WALK_START_EAST)
+    assert recs[0]["position"] == (50.96, 36.99), recs
+    assert recs[0]["target"] == (58.0, 37.43), recs
+
+    # Session level: the same payloads through the
+    # recorder land in the perception snapshot - the
+    # mover tracked across the walk, the area objects
+    # listed, positions labelled as stream data.
+    s = PlayerSession()
+    s._handle_data_payload(ENTRY_SYNC + MOVE_FLAG)
+    s._handle_data_payload(MOVE_MID)
+    snap = s.perception_snapshot()
+    objs = {o["object_id"]: o for o in snap["objects"]}
+    assert objs[AREA_A]["kind"] == "area", objs
+    assert objs[AREA_B]["kind"] == "area", objs
+    assert objs[MOVER]["position"] == [57.89, 37.05], objs
+    assert objs[MOVER]["target"] == [50.90, 37.39], objs
+    assert snap["stream"]["object_messages_5_1"] == 3, snap
+    s._handle_data_payload(MOVE_END)
+    snap = s.perception_snapshot()
+    objs = {o["object_id"]: o for o in snap["objects"]}
+    assert objs[MOVER]["position"] == [50.90, 37.39], objs
+    assert objs[MOVER]["target"] is None, objs
+
+    print("test_object_stream: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

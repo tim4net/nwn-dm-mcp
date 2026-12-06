@@ -1,0 +1,1 @@
+{"bridge_db_by_port":{"5121":"/home/saskia/nwn-server/database/rougaroux.sqlite3nwnxee","5122":"/home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee","51220":"/home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee"},"default_port":51220,"remote_launcher":"/home/saskia/nwn-dm-mcp/run-stdio.sh","ssh_command":["/bin/bash"],"state_dir":"~/.cache/nwn-dm-driver"}
