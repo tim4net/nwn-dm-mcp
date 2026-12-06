@@ -363,3 +363,96 @@ spellcasting seat. (4) Cast builders landed with
 this pass (CAST_REST_RESEARCH.md) — probe on a
 placed spellcasting seat behind the interaction
 probes.
+
+## Probe results — 2026-12-06 (second pass: Use, visit, binary recheck)
+
+Same seat discipline (taptest3 / legalplayer3 only),
+11:0x–11:19 CT. Evidence: `interact_use.json` and
+`interact_visit.json` in the same evidence set.
+
+**Use: zero effects, 12 sends.** Candidates were the
+only current-instance Hall ids any seat stream has
+ever produced — 0x7A6D0544 and 0x7A6C0544 (the Dec 4
+entry-sync pair) and 0x7A6D0545 (delivered to this
+seat as an area object during `ctrl2`'s rest) — each
+sent with bit bytes 0x40 / 0x00 / 0x80 / 0xC0 and a
+6 s observation window. Every window showed only the
+(54, 2) tick: no (5, 1) update (a queued walk-to
+would stream the creature's position, as TurnOnSpot
+did), no server text, no dialog-family frame, no
+movement. So either none of the three ids is a
+usable object in this module instance, or the queued
+action dies instantly on an unresolved target.
+**left_click's bit is therefore still unpinned** —
+the sweep never produced a witness that could
+discriminate the bit assignment.
+
+**The visit plan is closed: no bridge route to a
+same-area target exists.** `visit` tried to
+bridge-move the probe creature to chiontharbank,
+where playbot1's Eltharion was in-world. Both move
+rows were refused: `no stand-in in world (tag
+RGX_IRONHELM)` — the bridge consumer drives
+module-side stand-in creatures, and a protocol
+seat's own creature is not one. The same consumer
+also refuses `inspect` (`unknown action: inspect`,
+rows 153–155) and `spawn` (row 167); per
+`rgx_bridge_poll.nss` its verb set is move / speak /
+follow / wait / attack only. The historical bridge
+`inspect` results (rows 99–138, since replaced
+consumer) returned type/tag/name/resref/area/pos/hp
+but **no object id**, so that lane never could have
+supplied oids either. Net: with current module
+tooling there is no way to obtain a certainly-valid,
+same-area, non-self object id from the client side —
+no stream enumeration of statics, no bridge
+inspect/spawn, no stand-in for a protocol creature.
+
+**Binary recheck (this pass, read-only).** Three
+suspects were cleared and one branch was mapped:
+
+- **Routing is right.** The dispatcher's jump table
+  at 0xb4d76c was decoded in full: minor 0x05 →
+  examine case @0x666b38, 0x0B → use case @0x6661f0,
+  0x03 → 0x666900, 0x0D → 0x666378, 0x1C → 0x667140.
+- **`ReadOBJECTIDServer` @0x543320 is a plain
+  4-byte read that masks the result with
+  0x7FFFFFFF** — wire-form and roster-form oids
+  converge server-side, so oid spelling was never
+  the variable.
+- **The dispatcher's r14 gate is not the blocker.**
+  The dispatcher nulls r14 when the creature's
+  +0x8a4 DWORD is nonzero, and examine/use/rest all
+  bail on r14 == 0. But Rest — which has the same
+  gate — answered this seat twice, proving r14
+  non-null; TurnOnSpot, which bails when r14 is
+  non-null *and* +0x8a4 is nonzero, also answered,
+  proving +0x8a4 == 0 for the probe creature. The
+  gate is open for protocol seats; the failure sits
+  inside the cases: GetGameObject resolution or the
+  type-byte dispatch for examine, target resolution
+  inside the queued action for use.
+- **Use case branch map** (@0x6661f0): after the two
+  ReadBOOLs and the flag checks, if the *second*
+  bool (left_click) is 1 the case jumps to 0x66766e
+  (the CScriptEvent 0x2a path); the fall-through
+  path sets the close_inventory flag when the first
+  bool is set, then `ActionManager(2)` +
+  `AddUseObjectAction(oid)`. Under either bit-order
+  hypothesis at least two of the four swept bytes
+  reach `AddUseObjectAction`, so the sweep's silence
+  points at the target, not the bits.
+
+**Refined next step.** The one variable left
+unisolated is target validity, and the only
+remaining sources of a guaranteed-valid same-area
+oid are (a) a DM-seat spawn witnessed by a watching
+protocol seat, or (b) a module-side pack that adds
+`inspect`-with-oid (or `spawn`) to the bridge
+consumer — a build + spike restart, sequenced
+behind run #94. Until one of those lands, examine
+and use stay **built but unproven**: the builders,
+session methods, reply parser and unit tests are in
+the tree and byte-verified against the binary's read
+sequences, but no `player_examine` / `player_use`
+MCP tool should ship on them yet.

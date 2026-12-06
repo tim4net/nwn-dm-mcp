@@ -631,9 +631,80 @@ def phase_use():
     print("done", flush=True)
 
 
+def bridge_move(s, location, wait_s=45):
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("move", actor_tag="RGX_IRONHELM",
+                       location=location)
+    row = None
+    for _ in range(wait_s // 2):
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    return row
+
+
+def phase_visit():
+    """The decisive examine test: a server-pushed,
+    same-area, non-self creature oid.
+
+    playbot1's Eltharion sits in chiontharbank. Bridge-
+    move the probe creature there (the bridge move verb
+    is live in the current consumer), collect its
+    creature entry from the seat's own (5,1) stream,
+    and examine exactly that oid. Then move back to
+    the Hall so the probe character's saved location
+    is unchanged."""
+    install_frame_hook()
+    s = connect()
+    wait_stream(s)
+    time.sleep(2)
+    log = {"phase": "visit"}
+    own_ids = {e["object_id"]
+               for e in s.object_stream_snapshot()}
+    log["own_ids"] = sorted(own_ids)
+    row = bridge_move(s, "chiontharbank:180:78:0")
+    log["move_out"] = row
+    print("move out:", row, flush=True)
+    time.sleep(10)
+    snap = s.object_stream_snapshot()
+    log["stream_after_move"] = snap
+    print("stream after move:", snap, flush=True)
+    others = [e for e in snap
+              if e["kind"] == "creature"
+              and e["object_id"] not in own_ids]
+    log["examine"] = {}
+    for e in others:
+        for label, oid in (("wire", e["wire_oid"]),
+                           ("roster", e["object_id"])):
+            mark = len(s.examine_replies)
+            s.examine(oid)
+            time.sleep(3.5)
+            got = [parse_reply(r)
+                   for r in s.examine_replies[mark:]]
+            log["examine"]["%s_0x%08x" % (label, oid)] = got
+            print("examine %s 0x%08x -> %s" % (label, oid, got),
+                  flush=True)
+    row = bridge_move(s, "dmfi_start_area:54:34:0")
+    log["move_back"] = row
+    print("move back:", row, flush=True)
+    time.sleep(6)
+    log["frame_kinds"] = {"0x%02x %s" % (t, ks): v
+                          for (t, ks), v in FRAME_KINDS.items()}
+    log["census_counts"] = {"%d,%d" % k: v
+                            for k, v in s.kind_counts.items()}
+    with open(OUT + "/interact_visit.json", "w") as f:
+        json.dump(log, f, indent=1, default=str)
+    s.disconnect()
+    print("done", flush=True)
+
+
 if __name__ == "__main__":
     phase = sys.argv[1]
-    if phase == "use":
+    if phase == "visit":
+        phase_visit()
+    elif phase == "use":
         phase_use()
     elif phase == "hunt2":
         phase_hunt2()
