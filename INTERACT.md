@@ -456,6 +456,52 @@ shape stands, with the evidence behind it. Parsers + fixtures:
 tests/test_rest_feedback.py; full suite 27 test
 files pass.
 
+**Character persistence — pinned 2026-12-06 16:05 CT
+(open-loops session; read-only: live .mod + spike
+settings + vault).** On this spike the .bic persists
+ONLY at logout (engine write on disconnect) or by DM
+wand export. Rest does not save, death does not save,
+no autosave. Evidence: (1) spike autosave DISABLED —
+`~/nwn-spike/settings.tml` `[server.autosave] enabled =
+false` (interval = 5 is moot). (2) Full census — all
+3006 .nss in the live .mod grepped for
+`ExportSingleCharacter` / `ExportAllCharacters`; only
+three hits, none live on rest: `habd_include.nss`
+`HABDSetDBString` is gated `HABD_EXPORTCHAR = FALSE`
+(const, line 796), dead — the death path IS wired
+(`module.ifo` Mod_OnPlrDeath = `rgx_death` →
+`ExecuteScript("habd_onpcdeath")`) but the export
+inside the gate never runs, and `rgx_enter` /
+`rgx_exit` carry no habd calls; `jw_death.nss`
+`Ressurect()` — the JW death system has zero
+includers in the .mod, unwired; `dmfi_execute.nss`
+case 67 `ExportAllCharacters` — DM wand menu only.
+(3) CORRECTION to the 15:05 note: `x2_mod_def_rest`
+is not "called only from `*_mod_def_load`" — the five
+mentions are comments in `*_mod_def_load` telling the
+builder to set it as the OnRest script (and the
+`MODULE_SWITCH_USE_XP2_RESTSYSTEM` line is commented
+out); it has zero runtime callers (`module.ifo`
+Mod_OnPlrRest = `rgx_rest`), and contains no export
+call anyway. (4) Live vault evidence: .bic mtimes
+match logout times to the second (Legal4 12:17:24,
+Legal3 12:17:25, Legal2 12:08:23 CT today, matching
+those characters' last `arc1_player_location`
+updates); playbot2 / Eltharion Moonwatcher, in-world
+continuously since Dec 4 17:10 CT, has NO servervault
+.bic at all. Consequence for the #94 walk: its
+persistence leg must read the NWNX DB / in-memory
+state, or log the character out — it must NOT expect
+a .bic after rest, and the rest-completion .bic witness
+(HP / spell uses restored) requires a logout + vault
+read. Residual: 2 orphan .ncs without .nss source
+(`rgx_edstore`, `npcact_interp`; the other 17 orphans
+are stock BioWare spells) could not be disassembled —
+`nwn_asm` needs the NWN data keys (`nwscript.nss`),
+which live inside the podman container, not on the
+host. The live .bic mtimes corroborate that no
+periodic export runs.
+
 **Bridge spawn: ADDED in PR #30, not yet live.** `ctrl2`
 step 4 tried to spawn a diag creature for a valid
 examine target; the bridge refused
