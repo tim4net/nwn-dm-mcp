@@ -285,6 +285,34 @@ or from construction + live effect, the way level-up closed.
    bytes for (6, 0x12) and (6, 0x0D), framing included.
    Coordinate the window so the tap lane's seats are the
    only other traffic; no server restart needed.
+
+   **Update 2026-12-06 (campaign session): the variant is
+   BUILT and STAGED — `rig/tap_cast.py` (repo) + a copy at
+   `~/tapwork/tap_cast.py` on xps-1.** DispatchBP widened to
+   0x06; ProdBP on `HandlePlayerToServerInputMessage`;
+   chat + level-up ProdBPs dropped (probe does not need
+   them; the level-up handler segfaulted under the tap on
+   Dec 4); separate log `capture_cast.log`. **Arm rule
+   (binding): FIRST attach only, at a fresh spike boot,
+   inside the run #94 window when the spike is already
+   being restarted and seats re-proven — a second gdb
+   attach on a running nwserver has frozen the spike
+   before. Do NOT re-attach to the current process
+   (PID 1885639, already had one attach Dec 4-6).**
+   Launch invocation was never recorded in-repo;
+   reconstruct from `gdb.out6` shape at arm time and
+   verify all breakpoints resolve before `continue`.
+   **Production-tap death, diagnosed this session:**
+   gdb detached cleanly 2026-12-06 16:09 CT (`gdb.out6`:
+   SIGUSR2, then quit on stdin EOF -- the `gdb.in` FIFO
+   feeder was gone); the server survived, players
+   unaffected. Capture had already gone silent at
+   12:15:48 CT (last write) for an OPEN reason -- no
+   dispatch/handler lines for Glimmer's 16:01-16:46 CT
+   joins despite gdb still being attached. If this
+   variant also goes silent while attached, that silence
+   is itself the finding; do not re-attach to the same
+   process to chase it.
 2. **Or construction-first** (the level-up pattern):
    `build_input_cast_spell` / `build_input_rest` /
    `build_input_memorize_spell` / `build_input_unmemorize_spell`

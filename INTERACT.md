@@ -540,7 +540,18 @@ memorized + Ready; fallbacks Light (100) / Resistance
 (151); seat LIVE since Glimmer's 16:53:59 CT report
 (Hall of Heroes dais, HP 10/10). Probe rides the
 window, campaign session's lane; gdb tap DOWN since
-12:15:48 CT, so capture-first needs the tap re-armed.
+12:15:48 CT. **Update 2026-12-06 ~17:45 CT (campaign
+session): construction-first is IN FLIGHT -- ask posted
+to Glimmer in #dev (msg 1579281603073671239): cast Mage
+Armor once, no rest after it yet, no logout asked;
+witness is the spike engine log. Capture-first tooling
+is BUILT + STAGED (`rig/tap_cast.py`, copy at
+`~/tapwork/tap_cast.py`); it arms only at a fresh spike
+boot inside the #94 window (first attach only -- a
+second attach on a running server has frozen the spike
+before). Production tap death diagnosed: clean detach
+16:09 CT on gdb.in FIFO EOF; capture silent since
+12:15:48 CT, cause open.
 
 ## Probe results — 2026-12-06 (second pass: Use, visit, binary recheck)
 
