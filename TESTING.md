@@ -159,6 +159,30 @@ the seat's list goes with it until that is understood.
   DM-seat-spawned same-area target for examine, then
   the Use bit sweep on the stone's live oid, then the
   cast probe on a spellcasting seat.
+  Update 2026-12-06 (passes 2-3, INTERACT.md): the
+  pair experiment supplied the guaranteed-valid
+  same-area target at last. **Use is PROVEN at the
+  queue level** — bit bytes 0x40 / 0x00 / 0x80 each
+  drew the (5, 1) UpdateObject mask-0x42 action-state
+  record naming the target (the server accepted,
+  resolved, and queued `AddUseObjectAction`);
+  **0xC0 queued nothing** (it takes the
+  close-inventory branch) and is documented as a
+  trap. **`player_use` SHIPPED** on that proof
+  (default form left_click / 0x40; the tool refuses
+  0xC0 by construction and reports the queue witness
+  when the record lands — no witness is not proof of
+  failure). The walk/effect witness on a
+  non-colocated or scripted target is still owed,
+  via INTERACT.md path (b) (bridge `inspect`/`spawn`
+  verbs, run #94 window). **`player_rest` SHIPPED**
+  alongside (rest was already proven live).
+  **Examine stays unproven by design**: ~470 sends
+  against valid targets drew zero (0x1B) replies and
+  the binary chain checks out end to end, so no
+  `player_examine` tool ships; the decisive step is
+  a symbol-breakpoint session inside the run #94
+  window (INTERACT.md pass 3).
 - Native wire walking stays unanswered by the server;
   movement works through the module bridge instead
   (PLAYER.md, Movement).

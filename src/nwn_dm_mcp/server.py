@@ -26,7 +26,8 @@ Tools:
   player (session core):    player_connect, player_disconnect,
                             player_status, player_say,
                             player_chat, player_invite,
-                            player_accept
+                            player_accept, player_use,
+                            player_rest
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -1388,6 +1389,134 @@ def tool_player_move(args):
         "(PLAYER.md, Movement).")
 
 
+#: player_use bit forms: the two ReadBOOLs of (6, 0x0B)
+#: (close_inventory at mask 0x80, left_click at mask
+#: 0x40) in the combinations the 2026-12-06 probes
+#: proved queue AddUseObjectAction. The both-bits form
+#: 0xC0 is deliberately absent: it takes the handler's
+#: close-inventory branch and queues nothing
+#: (INTERACT.md pass 3), and no argument to the tool
+#: can produce it.
+_USE_FORMS = {"left_click": 0x40, "radial": 0x00,
+              "close_inventory": 0x80}
+
+
+def tool_player_use(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_use needs integer "
+                        "'object_id' - the target's game "
+                        "object id (from player_perception's "
+                        "object stream or the roster)")
+    form_given = args.get("form") is not None
+    form = args.get("form") or "left_click"
+    if form not in _USE_FORMS:
+        raise ToolError("'form' must be one of left_click "
+                        "/ radial / close_inventory "
+                        f"(got {form!r})")
+    bit_byte = _USE_FORMS[form]
+    raw = args.get("bit_byte")
+    if raw is not None:
+        try:
+            raw = int(raw)
+        except (TypeError, ValueError):
+            raise ToolError("'bit_byte' must be an integer")
+        if raw not in (0x00, 0x40, 0x80):
+            raise ToolError(
+                f"bit_byte 0x{raw & 0xFF:02x} is refused: "
+                "only 0x00 / 0x40 / 0x80 queue the use "
+                "action; 0xC0 (both bits set) takes the "
+                "close-inventory branch and queues "
+                "nothing (INTERACT.md pass 3)")
+        if form_given and raw != bit_byte:
+            raise ToolError("'form' and 'bit_byte' "
+                            "disagree; pass one or the "
+                            "other")
+        bit_byte = raw
+    label = form if (raw is None or form_given) else {
+        v: k for k, v in _USE_FORMS.items()}[bit_byte]
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        res = CTX.player.use_object_witnessed(
+            oid, bit_byte, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Use queued on the player session (wire message "
+        f"6/0B, target object 0x{oid:08x}, form "
+        f"{label} / bit byte 0x{bit_byte:02x}, sent on the next "
+        "hold-loop tick). The server queues "
+        "AddUseObjectAction: the creature walks to the "
+        "object and fires its used/open behaviour."]
+    if res["witnessed"]:
+        w = res["witness"]
+        lines.append(
+            f"Queue witness: a (5, 1) UpdateObject mask "
+            f"0x{w['mask']:02x} for this creature naming "
+            f"the target arrived within {res['elapsed_s']} "
+            "s of the send - the server accepted the "
+            "message, resolved the target, and queued the "
+            "action (INTERACT.md pass 3).")
+    else:
+        lines.append(
+            f"No queue witness within {timeout:g} s: no "
+            "(5, 1) action-state record naming the target "
+            "was observed. That is not proof of failure - "
+            "queue acceptance is server-side, and the "
+            "record is only broadcast for actions the "
+            "stream carries. Witness the effect instead "
+            "(the object's behaviour, dialog frames in "
+            "player_chat, the object stream, the location "
+            "record). player_use ships on queue-level "
+            "proof; the walk/effect witness on a "
+            "non-colocated or scripted target is still "
+            "owed (INTERACT.md, path (b)).")
+    return _text("\n".join(lines))
+
+
+def tool_player_rest(args):
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        CTX.player.rest()
+    except SessionError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 3.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before \
+                    and "rest" in t["text"].lower():
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        "Rest sent on the player session (wire message "
+        "6/0D, empty body). Live-proven 2026-12-06: the "
+        "spike answered \"You have begun to rest\" "
+        "(INTERACT.md)."]
+    if seen:
+        lines.append(f"Server witness: \"{seen}\" "
+                     "arrived within the watch window.")
+    else:
+        lines.append(
+            f"No rest server text within {timeout:g} s - "
+            "the send is queued regardless. Rest is a "
+            "timed process: completion (HP / spell uses "
+            "restored) lands seconds later and is "
+            "witnessed in the saved .bic after logout, "
+            "not on the wire.")
+    return _text("\n".join(lines))
+
+
 def _party_object_id(args):
     try:
         return int(args.get("object_id"))
@@ -1972,6 +2101,78 @@ TOOLS = [
             "required": ["x", "y"],
         },
         "handler": tool_player_move,
+    },
+    {
+        "name": "player_use",
+        "description": "Use an in-world object on the "
+                       "player session (wire message 6/0B, "
+                       "UseObject): the server queues "
+                       "AddUseObjectAction - the creature "
+                       "walks to the object and fires its "
+                       "used/open behaviour (conversations, "
+                       "placeable OnUsed, door open), the "
+                       "same machinery a GUI click drives. "
+                       "Requires the player session "
+                       "in-world. 'object_id' is the "
+                       "target's game object id (from "
+                       "player_perception's object stream "
+                       "or the roster). 'form' selects the "
+                       "bit byte: left_click (0x40, the "
+                       "plain GUI click, default), radial "
+                       "(0x00), close_inventory (0x80); "
+                       "'bit_byte' may name the same three "
+                       "values directly. The both-bits form "
+                       "0xC0 is refused by construction - it "
+                       "takes the handler's close-inventory "
+                       "branch and queues nothing "
+                       "(INTERACT.md pass 3). The tool "
+                       "watches briefly for the queue "
+                       "witness - the (5, 1) UpdateObject "
+                       "mask-0x42 record naming the target "
+                       "- and reports it when seen; no "
+                       "witness is not proof of failure "
+                       "(acceptance is server-side). Ships "
+                       "on queue-level proof (2026-12-06); "
+                       "the walk/effect witness on a "
+                       "non-colocated or scripted target "
+                       "is still owed. There is no "
+                       "player_examine tool: examine stays "
+                       "unproven by design (INTERACT.md).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "form": _STR,
+                "bit_byte": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_use,
+    },
+    {
+        "name": "player_rest",
+        "description": "Rest the player session's "
+                       "in-world character (wire message "
+                       "6/0D, empty body). Live-proven "
+                       "2026-12-06 on the spike: the "
+                       "server answered \"You have begun "
+                       "to rest\"; the tool watches "
+                       "briefly for that server text and "
+                       "reports it when seen. Rest is a "
+                       "timed process - completion (HP / "
+                       "spell uses restored) lands "
+                       "seconds later and is witnessed "
+                       "in the saved .bic after logout, "
+                       "not on the wire. Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_rest,
     },
     {
         "name": "player_invite",

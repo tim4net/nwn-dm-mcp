@@ -18,6 +18,7 @@ configures; there is no port-based refusal.
 import os
 import queue
 import socket
+import struct
 import threading
 import time
 from collections import deque
@@ -215,6 +216,16 @@ class DMSession:
         # Perception).
         self.object_stream = {}
         self.object_stream_messages = 0
+        # Recent (5, 1) UpdateObject records carrying a
+        # mask-0x40 group, kept as witness events for the
+        # interaction verbs: {received_at, object_id, mask,
+        # oids}, where oids is every DWORD in the message
+        # body masked to roster form. The use action-state
+        # record (mask 0x42) embeds its target's oid in the
+        # undecoded 0x40 group (INTERACT.md pass 3), so
+        # membership in oids is how a queued use names its
+        # target on the wire.
+        self.object_update_events = deque(maxlen=100)
         # Post-AreaLoaded housekeeping ticks (54, 2),
         # counted by _record_server_messages. The stream
         # starts only after the client answers (4, 3); the
@@ -286,6 +297,7 @@ class DMSession:
         self.server_messages = deque(maxlen=50)
         self.object_stream = {}
         self.object_stream_messages = 0
+        self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
         self._area_loaded_sent = False
         self.selected_character = None
@@ -917,6 +929,27 @@ class DMSession:
                                 else None)
                     entry["seen_at"] = now
                     entry["updates"] += 1
+                # Witness events for the interaction verbs:
+                # an UpdateObject record with a mask-0x40
+                # group (the use action-state record is the
+                # mask-0x42 case) - keep the message's DWORD
+                # census so a queued use can check whether
+                # the record named its target (the oid rides
+                # inside the undecoded group; INTERACT.md
+                # pass 3).
+                for rec in records:
+                    if rec["kind"] == "update_object" \
+                            and rec["mask"] & 0x40:
+                        oids = set()
+                        for i in range(7, len(raw) - 3):
+                            (v,) = struct.unpack_from(
+                                "<I", raw, i)
+                            oids.add(v & 0x7FFFFFFF)
+                        self.object_update_events.append({
+                            "received_at": now,
+                            "object_id": rec["object_id"],
+                            "mask": rec["mask"],
+                            "oids": oids})
 
     def object_stream_snapshot(self) -> list:
         """The decoded object stream: one dict per object
@@ -931,6 +964,25 @@ class DMSession:
             e["age_s"] = round(now - e.pop("seen_at"), 1)
         entries.sort(key=lambda e: -e["object_id"])
         return entries
+
+    def _own_object_id(self):
+        """This seat's own game object id from the roster
+        (the entry whose name matches the selected
+        character), or None when the roster does not name
+        us yet."""
+        own_name = None
+        for name, resref in self.characters:
+            if self.selected_character \
+                    and resref.lower() \
+                    == self.selected_character.lower():
+                own_name = name
+                break
+        if not own_name:
+            return None
+        for e in self.roster.values():
+            if e["name"] == own_name:
+                return e["object_id"]
+        return None
 
     def perception_snapshot(self) -> dict:
         """What this session can currently perceive of the
@@ -1466,6 +1518,71 @@ class PlayerSession(DMSession):
         self._check_in_world("use an object")
         self._raw_queue.put(
             build_input_use_object(object_id, bit_byte))
+
+    def use_object_witnessed(self, object_id: int,
+                             bit_byte: int = 0x40,
+                             timeout: float = 4.0) -> dict:
+        """Use a world object and watch for the queue
+        witness (INTERACT.md pass 3): an accepted
+        (6, 0x0B) draws a (5, 1) UpdateObject for the
+        acting creature, mask 0x42, whose 0x40 group
+        embeds the target's oid. Returns {"witnessed":
+        bool, "witness": {"actor_oid", "mask", "age_s"}
+        or None, "elapsed_s", "bit_byte"}.
+
+        bit_byte is restricted to the three forms the
+        probes proved queue the action - 0x40 (plain
+        left-click, the default), 0x00 (radial-style),
+        0x80 (close_inventory only). 0xC0 (both bits) is
+        refused outright: it takes the handler's
+        close-inventory branch and queues nothing
+        (INTERACT.md pass 3), so no caller of this
+        method can produce it.
+
+        No witness is NOT proof of failure: queue
+        acceptance is server-side, and the action-state
+        record is only broadcast for actions the stream
+        carries - a use that queues against an object
+        the stream does not track may land silently.
+        Witness the effect instead (the object's
+        behaviour, dialog frames, the location record)."""
+        if bit_byte not in (0x00, 0x40, 0x80):
+            raise ValueError(
+                f"bit_byte 0x{bit_byte & 0xFF:02x} is not a "
+                "proven use form (0x00 / 0x40 / 0x80); "
+                "0xC0 in particular queues nothing - see "
+                "INTERACT.md pass 3")
+        self._check_in_world("use an object")
+        own = self._own_object_id()
+        target = object_id & 0x7FFFFFFF
+        t0 = time.time()
+        self.use_object(object_id, bit_byte)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            with self._state_lock:
+                events = [e for e in self.object_update_events
+                          if e["received_at"] >= t0]
+            for e in events:
+                if target in e["oids"] \
+                        and (own is None
+                             or e["object_id"] == own):
+                    return {
+                        "witnessed": True,
+                        "witness": {
+                            "actor_oid": e["object_id"],
+                            "mask": e["mask"],
+                            "age_s": round(
+                                time.time()
+                                - e["received_at"], 1)},
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "bit_byte": bit_byte}
+            if time.time() >= deadline:
+                return {"witnessed": False, "witness": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "bit_byte": bit_byte}
+            time.sleep(0.1)
 
     def change_door_state(self, object_id: int, animation: int):
         """Drive a door's state directly (wire (6, 3);
