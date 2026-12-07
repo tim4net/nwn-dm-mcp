@@ -550,3 +550,96 @@ OBJECTID + INT command), and the builder's constant INT -5
 reads as an associate command id. The wire form may be right
 under the wrong name — worth the movement lane re-checking
 its label.
+
+## 2026-12-07 00:05-00:55 CT session (Saskia, open-loops run)
+
+Rest #2-#5, the unequip, player_memorize (new), and three
+player_cast attempts. All on the spike (65c83fc2), Lueur /
+glimmer, dmfi_start_area.
+
+**Rest #2 (~00:49 CT, club still equipped): REFUSED —
+"You may not rest while carrying weapons".** Module cause
+pinned from `cs_rest.nss` on xps-1: `cs_rest_GetIsRestPermitted`
+-> `cs_rest_GetIsArmed` counts any right-hand item (left-hand
+except torch/shields). Lueur had club `nw_wblcl001` in her
+right hand (vault .bic RightEquip = club OID, LeftEquip
+invalid). Rest #1's "begun" text was the engine starting the
+rest before the module handler cancelled it — hence no slot.
+
+**Unequip via vault .bic edit (Glimmer's go, #dev 00:28 CT):**
+logged out, `.bic` 00:29:44 CT (md5 a9f0f73a...), removed the
+club struct from Equip_ItemList, appended it to ItemList,
+RightEquip = OBJECT_INVALID. Round-tripped through `nwn_gff`
+(JSON -> GFF), verified twice (JSON re-dump + repo
+`rig/bic_spells.py` / `rig/bic_items.py`): Equip 2, ItemList
+13, club in inventory, MemorizedList1 still [(24, 1)].
+Installed over the vault .bic (md5 0ca377cf...); backup
+`glimmer.bic.bak-preunequip-20261207` kept. Engine accepted
+the edited .bic on the next login and persisted the
+unequipped state (00:35 CT .bic: Equip 2, club in ItemList).
+
+**Rest #3/#4/#5 (club UNEQUIPPED): no server text at all.**
+Three sends (30 s / 5 s / 15 s live watches): no "begun",
+no refusal. The 00:35 CT .bic still shows MemorizedList1
+[(24, 1)] — slot NOT restored. Send path proven live in
+the same session (`player_say "probe-say-0035"` logged by
+the spike as CHAT [ch 1] at 06:36:08), so the (6, 0x0D)
+messages reach the server; the engine is not beginning the
+rest and not refusing it with text. Live hypothesis for the
+silence: the bedroll / rations rules in `cs_rest.nss` report
+via `cs_rest_ShowFloatingTextByID` (feedback id 94), which
+the driver's scraper renders as garbage fragments ("{",
+"t", "b") — invisible to the tool's text watch — while the
+weapons refusal arrives as clean text. Lueur's inventory
+has NO bedroll and NO rations; if `useBedroll` / `useRations`
+is ON in the chest config with a 0.0 multiplier, she can
+never rest. UNPROVEN — the chest's 9 config items have not
+been read yet (the handler's debug traces are OFF in the
+spike log, so the log cannot say whether the handler ran).
+Next step: read the chest config (CS_REST_GLOBAL_CONFIG in
+dmfi_start_area) and, if the bedroll/rations rule is on,
+give Lueur a bedroll + rations and re-run the rest.
+
+**player_memorize (6, 0x10) — BUILT, DEPLOYED, LIVE-PROVEN.**
+Tool + `PlayerSession.memorize_spell()` + registry, same
+shape as player_cast; test `tests/test_player_memorize.py`;
+suite 29/29; committed + pushed 45d7d9e; deployed to xps-1
+with drift-aware `deploy/port_player_memorize.py`
+(smoke-tested: memorize queues (6, 0x10), cast still works,
+examine() survives); glimmer driver daemon restarted
+(only that daemon; PID 1260630 — it does NOT auto-restart,
+relaunch is `setsid nohup dm_remote.py --config
+glimmer-driver.json _daemon`). Live run 00:45-00:46 CT:
+`player_memorize {spell_id 102, spell_slot 1}` sent, no
+server text (refusals silent, as designed); logout wrote
+the .bic 00:45:36 CT (md5 7a6b5a01): **MemorizedList1
+[(24, Ready=1), (102, Ready=0)] — 102 memorized in slot 1.**
+Wire-memorized spells land Ready=0 (the GUI/restered state
+is Ready=1); the engine flipped it to Ready=1 on the next
+logout save (00:48:02 CT .bic).
+
+**player_cast (6, 0x12) — THREE attempts, slot NOT consumed.**
+Cast #1 (00:47 CT, 102 Ready=0 at send): sent, no text;
+00:48:02 CT .bic: 102 still present, Ready flipped 0 -> 1.
+Cast #2 (00:48 CT, 102 Ready=1 at send): sent, no text;
+00:50:01 CT .bic: 102 STILL present, Ready=1. Cast #3
+(00:49 CT, DM-witness attempt): sent, no text; DM seat
+(Merrick, in-world on the spike, in range — he heard
+probe-say-0035 as talk) saw no cast line in dm_chat, and
+Lueur's own perception shows no cast/armor/mage text. The
+cast is not starting at all. Wire bytes verified well-formed
+(`70 06 12 11 00 00 00 66 00 00 00 00 00 00 00 00 00`:
+DWORD 102, 4x BYTE 0, WORD 0, trailing 00 — same framing as
+the proven memorize/rest); the send path is proven by the
+memorize landing on the same daemon. Suspects, in order:
+(1) the (6, 0x12) body layout has a spec error the
+docstring's cross-check missed (needs a GUI-cast capture
+via the gdb packet tap to compare — tap is DOWN, re-arm
+rides the next fresh spike boot); (2) the engine drops the
+cast because of a creature state the protocol seat cannot
+see (stuck rest activity from rest #1 would also explain
+the rest #3-5 silence — one stuck flag, both symptoms);
+(3) the dmfi_start_area set-up state blocks casting for a
+protocol seat. Next step: tap re-arm + GUI-cast byte
+capture, or a dm_perception tool so the DM's combat feed
+is a live witness (dm_chat carries chat only, not combat).
