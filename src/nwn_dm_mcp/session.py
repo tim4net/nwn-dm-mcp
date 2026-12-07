@@ -54,6 +54,19 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_object_update,
                        parse_play_module_character)
 
+# Post-login settle before casting (CAST_REST_RESEARCH.md):
+# the 2026-12-07 bisect pinned the threshold at (12, 15] s
+# after in-world entry - a cast sent earlier dies inside
+# AddCastSpellActions at TGTNULL (GetGameObject returns NULL
+# for the seat's own oid); casts at 15 s and 20 s queue and
+# execute, spending the slot. 20 s carries margin over the
+# 15 s minimum. Cast-only: the settled Use probes (Dec 7)
+# showed Use queues but never executes, so there is no
+# general post-login settle - use / rest / memorize send
+# immediately.
+CAST_SETTLE_SECONDS = 20.0
+
+
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
 
@@ -1635,17 +1648,46 @@ class PlayerSession(DMSession):
                    domain_level: int = 0, meta_type: int = 0,
                    flags: int = 0, target: int = None,
                    position: tuple = None,
-                   spell_target_type: int = 0):
+                   spell_target_type: int = 0) -> dict:
         """Cast a memorized spell (wire (6, 0x12);
         CAST_REST_RESEARCH.md). Start with a flags=0
         self-cast on a placed spellcasting seat; witness
         the engine log plus the .bic uses-left delta
         after logout. Refusals are silent or feedback
-        messages - there is no deny frame."""
+        messages - there is no deny frame.
+
+        Post-login settle (CAST_SETTLE_SECONDS): the
+        cast is held until the seat has been in-world
+        that long, anchored on in_world_at (the bisect
+        measured its delays from in-world entry) and
+        falling back to connected_at when the entry
+        stamp is missing. A session with neither stamp
+        (bare test sessions) sends immediately. Returns
+        {"waited_s": seconds held, "age_s": seconds
+        since the settle anchor when the frame went
+        out (None with no anchor)} - the tool reports
+        both, so an operator can see the fix working.
+        Cast-only: rest / use / memorize do not wait."""
         self._check_in_world("cast a spell")
+        anchor = self.in_world_at or self.connected_at
+        waited = 0.0
+        age = None
+        if anchor is not None:
+            now = time.time()
+            age = now - anchor
+            remaining = CAST_SETTLE_SECONDS - age
+            if remaining > 0:
+                waited = remaining
+                deadline = anchor + CAST_SETTLE_SECONDS
+                while time.time() < deadline:
+                    time.sleep(0.25)
+                age = time.time() - anchor
         self._raw_queue.put(build_input_cast_spell(
             spell_id, multi_class, domain_level, meta_type,
             flags, target, position, spell_target_type))
+        return {"waited_s": round(waited, 1),
+                "age_s": round(age, 1) if age is not None
+                else None}
 
     def memorize_spell(self, spell_id: int, spell_slot: int,
                        multi_class: int = 0,
