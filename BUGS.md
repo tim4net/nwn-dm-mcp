@@ -124,9 +124,10 @@ One issue per item, tim4net/nwn-dm-mcp: item 1 = #6, 2 = #7, 3 = #8,
 
 ## Phase gates — resolve before the play phase starts
 
-The play phase: Eltharion (elf) and Tharivol (dwarf) play as characters
-on the gui-less seats; new issues get filed as found; Glimmer
-reproduces and fixes; Saskia (DM seat) witnesses server-side and
+The play phase: Eltharion (elf), Tharivol (dwarf), and Glimmer
+(Lueur) play as characters on the gui-less seats; new issues get
+filed as found by whoever hits them; Glimmer also reproduces filed
+issues and fixes them; Saskia (DM seat) witnesses server-side and
 correlates where possible — inability to witness is NOT a blocker.
 
 GATE:
