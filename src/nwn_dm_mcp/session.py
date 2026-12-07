@@ -50,7 +50,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        bnvs_strings, bnvs_strings_player,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
-                       parse_frame, parse_object_update,
+                       parse_feedback_message, parse_frame,
+                       parse_object_update,
                        parse_play_module_character)
 
 class SessionError(Exception):
@@ -1046,9 +1047,32 @@ class DMSession:
                     "channel": e.get("channel"),
                     "age_s": round(now - e["received_at"], 1),
                 })
-        texts = [{"text": e["text"],
-                  "age_s": round(now - e["received_at"], 1)}
-                 for e in server_texts]
+        texts = []
+        for e in server_texts:
+            entry = {"text": e["text"],
+                     "age_s": round(now - e["received_at"], 1)}
+            # The (18, 0x0B) body starts after the 7-byte
+            # frame header; its first WORD is the feedback
+            # id. Casts #1-7 were judged on printable text
+            # alone, so a bare feedback id (no string) was
+            # invisible to the probes - the (6, 0x12)
+            # refusal path sends feedback 22 with no text,
+            # and only the id distinguishes it from a
+            # silent early death. Keep the raw parse
+            # defensive: entries without a raw frame (older
+            # captures) simply carry no id.
+            raw = e.get("raw")
+            if raw:
+                try:
+                    fb = parse_feedback_message(
+                        bytes.fromhex(raw)[7:])
+                except Exception:
+                    fb = None
+                if fb is not None:
+                    entry["feedback_id"] = fb["id"]
+                    if fb.get("name"):
+                        entry["feedback_name"] = fb["name"]
+            texts.append(entry)
         with self._state_lock:
             stream_messages = self.object_stream_messages
         return {

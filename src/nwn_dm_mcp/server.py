@@ -515,6 +515,23 @@ def _tool_chat(session, label, args):
     return _text("\n".join(lines))
 
 
+def _server_text_line(t):
+    """One server-text line for the perception tools. A
+    (18, 0x0B) entry that carries only a feedback id (no
+    printable string) still renders, as [feedback <id>] -
+    casts #1-7 were judged on printable text alone, so
+    the (6, 0x12) refusal feedback (id 22, no text) was
+    invisible to the probes. Entries without an id (older
+    stubs) render exactly as before."""
+    fb = t.get("feedback_id")
+    tag = ""
+    if fb is not None:
+        name = t.get("feedback_name")
+        tag = " [feedback %s%s]" % (
+            fb, " " + name if name else "")
+    return "- (%s s ago)%s %s" % (t["age_s"], tag, t["text"])
+
+
 def tool_dm_chat(args):
     return _tool_chat(CTX.session, "DM", args)
 
@@ -597,7 +614,7 @@ def tool_dm_perception(args):
     if snap["server_texts"]:
         lines.append("Server texts heard:")
         for t in snap["server_texts"]:
-            lines.append(f"- ({t['age_s']} s ago) {t['text']}")
+            lines.append(_server_text_line(t))
     else:
         lines.append("Server texts heard: none yet on this "
                      "session.")
@@ -1370,7 +1387,7 @@ def tool_player_perception(args):
     if snap["server_texts"]:
         lines.append("Server texts heard:")
         for t in snap["server_texts"]:
-            lines.append(f"- ({t['age_s']} s ago) {t['text']}")
+            lines.append(_server_text_line(t))
     lines.append(
         f"Stream: area_loaded_sent="
         f"{snap['stream']['area_loaded_sent']}, "

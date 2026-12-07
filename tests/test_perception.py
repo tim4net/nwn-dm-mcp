@@ -25,6 +25,11 @@ SERVER_TEXT = bytes.fromhex(
     "6f6e656e746572207769746820505720434420636865636b3c2f633e"
     "71")
 TICK_54_2 = bytes.fromhex("5036020b0000000000000074")
+# Bare feedback 22 frame: (18, 0x0B), body is the WORD id
+# 22 + the trailing bit-region byte. The (6, 0x12)
+# refusal path sends exactly this shape - no payload, no
+# printable string.
+FEEDBACK_22 = bytes.fromhex("50120b09000000160061")
 TELL = bytes.fromhex(
     "5009044e000000feffffff1b000000"
     "5454322d54454c4c2d475549206775692074656c6c2070726f6265"
@@ -47,6 +52,26 @@ def main():
     assert snap["stream"]["ticks_54_2"] == 1, snap
     assert len(snap["server_texts"]) == 1, snap
     assert "prc_onenter" in snap["server_texts"][0]["text"], snap
+    assert snap["server_texts"][0]["feedback_id"] == 204, snap
+    assert snap["server_texts"][0]["feedback_name"] == \
+        "SEND_MESSAGE_TO_PC", snap
+
+    # A bare feedback id (no printable string) still
+    # surfaces its id in the snapshot - this is the cast
+    # #8 witness: feedback 22 must be visible even though
+    # the entry has no text.
+    s._handle_data_payload(FEEDBACK_22)
+    snap = s.perception_snapshot()
+    assert len(snap["server_texts"]) == 2, snap
+    fb22 = snap["server_texts"][1]
+    assert fb22["feedback_id"] == 22, snap
+    assert "feedback_name" not in fb22, snap
+    # The only printable byte in the body is the trailing
+    # bit-region byte 0x61 ("a") - the id, not a string,
+    # is the signal. (This is also why the probes saw
+    # one-character "garbage" fragments: bare feedback
+    # ids render as their bit byte.)
+    assert fb22["text"] == "a", snap
     heard = snap["heard_positions"]
     assert len(heard) == 1, snap
     assert heard[0]["speaker_name"] == "Tharivol", heard
