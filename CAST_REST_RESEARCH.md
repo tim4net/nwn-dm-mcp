@@ -374,6 +374,63 @@ or from construction + live effect, the way level-up closed.
    the capture-first variant needs the tap re-armed by
    the campaign session; construction-first needs only
    the seat.
+
+   **Cast probe — attempt 1 outcome (2026-12-06 ~17:48 CT,
+   Glimmer driving; verified server-side 18:05 CT, this
+   session).** Ask posted to Glimmer in #dev (msg
+   1579281603073671239, 17:41:15 CT, campaign session):
+   cast Mage Armor once, no rest after, no logout asked;
+   witness the spike engine log. Glimmer clicked the
+   memorized L1 slot 0 (Mage Armor) 23:48:18Z, spell
+   armed, then moved to click Lueur as the self-target —
+   and the cell restarted under her (~23:49Z, third VM
+   restart today; uptime 1 min at 23:50:24Z). Weston,
+   nwmain and the driver all died; she reported in #dev
+   (msg 1579284131282686066, 17:51:18 CT) that the cast
+   did NOT land and the target click never went through.
+   **Server-side evidence says otherwise.** The spike log
+   (last 5000 lines, read-only via podman logs) shows
+   glimmer joined 22:46:21Z and `Left as a Player (2
+   players left)` at 23:50:11Z, with the HABD store at
+   the same second (iHP=10) — the seat drop, matching
+   her report to the second. No cast line appears in
+   the spike log in that window — but no such line is
+   known to exist for a self-buff cast, so its absence
+   is weak evidence either way. The disconnect-written
+   vault .bic (`~/nwn-spike/servervault/EG4JTAPD/
+   glimmer.bic`, mtime 17:50:11 CT, md5
+   2fc2370ea13437db7fd37bba172a4f96; copy kept at
+   `fixtures/bic/glimmer-20261206-1750.bic`) is the
+   strong witness: MemorizedList1 is now `[(24, 1)]`
+   only — Mage Armor 102, memorized + Ready in the Dec 4
+   .bic, is GONE, while Color Spray 24 stays Ready=1,
+   KnownList1 still holds all 8 (102 included), L0
+   memorized is unchanged, HP 9/10, XP 3001. Full JSON
+   diff of the two .bics (517 lines, mostly volatile
+   session noise — item ObjectIds, VarTable order,
+   FactionID 25 -> 81, position): the ONLY
+   spell-related change is MemorizedList1 2 -> 1, first
+   entry 102 -> 24. For a prepared caster, casting
+   REMOVES the memorized entry (it does not go
+   Ready=0 — the 17:15 expectation was mis-shaped);
+   the only spell interaction in the Dec 4 -> Dec 6
+   window was the 23:48:18Z click. **Reading: the cast
+   action reached the server and consumed the slot —
+   the target click most plausibly DID go through
+   before the restart, and the client died before
+   displaying the effect.** The .bic carries no
+   creature effect list, so the applied buff itself is
+   unwitnessed; treat as cast-landed-at-the-.bic-level,
+   not as a wire-proven cast. **Re-run consequences:**
+   Lueur has NO Mage Armor memorized now — a re-run
+   needs a rest first (restores memorized slots), then
+   re-verify the slot is back, then cast again; the
+   .bic HP field is stale (9/10 here despite live 10/10
+   + HABD iHP=10 at the same second), so HP restoration
+   must be witnessed from the HABD store / in-world
+   sheet, never the .bic. Seat is DOWN again (GUI stack
+   died with the restart); relaunch is the session's
+   lane, not this queue's.
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each

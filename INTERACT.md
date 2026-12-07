@@ -551,7 +551,33 @@ boot inside the #94 window (first attach only -- a
 second attach on a running server has frozen the spike
 before). Production tap death diagnosed: clean detach
 16:09 CT on gdb.in FIFO EOF; capture silent since
-12:15:48 CT, cause open.
+12:15:48 CT, cause open. **Update 2026-12-06 18:05 CT
+(open-loops session): attempt 1 did NOT land cleanly —
+Glimmer clicked Mage Armor 23:48:18Z, spell armed, then
+the cell restarted under her (~23:49Z, third VM restart
+today); she reported in #dev (msg 1579284131282686066)
+the cast did NOT land, target click never went through.
+Server-side evidence says otherwise: spike log shows
+glimmer Left as a Player at 23:50:11Z (HABD store
+iHP=10, same second) — the seat drop, matching her
+report — and the disconnect-written vault .bic (mtime
+17:50:11 CT, copy at
+`fixtures/bic/glimmer-20261206-1750.bic`) shows
+MemorizedList1 now `[(24, 1)]` only: Mage Armor 102 is
+GONE (was memorized + Ready in the Dec 4 .bic), the
+only spell-related change in a full .bic diff. Reading:
+the cast action reached the server and consumed the
+slot — most plausibly the target click DID go through
+before the restart. Treat as cast-landed-at-the-.bic-
+level, not wire-proven (no cast line in the spike log,
+and none is known to exist for a self-buff cast). Also
+corrects the 17:15 expectation: a cast REMOVES the
+memorized entry, it does not go Ready=0. Re-run needs
+a rest first (Lueur has no Mage Armor memorized now)
++ re-verify the slot is back; .bic HP is stale (9/10
+vs live 10/10 + HABD iHP=10), so witness HP from HABD
+/ the in-world sheet, never the .bic. Seat DOWN again;
+relaunch is the session's lane.**
 
 ## Probe results — 2026-12-06 (second pass: Use, visit, binary recheck)
 
