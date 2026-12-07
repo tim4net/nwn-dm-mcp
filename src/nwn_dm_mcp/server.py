@@ -27,7 +27,8 @@ Tools:
                             player_status, player_say,
                             player_chat, player_invite,
                             player_accept, player_use,
-                            player_rest, player_cast
+                            player_rest, player_cast,
+                            player_memorize
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -1603,6 +1604,74 @@ def tool_player_cast(args):
     return _text("\n".join(lines))
 
 
+def tool_player_memorize(args):
+    try:
+        spell_id = int(args.get("spell_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_memorize needs integer "
+                        "'spell_id' - the spell's rules id "
+                        "(Mage Armor is 102)")
+    try:
+        spell_slot = int(args.get("spell_slot"))
+    except (TypeError, ValueError):
+        raise ToolError("player_memorize needs integer "
+                        "'spell_slot' - the spellbook slot "
+                        "index (0-based within the spell's "
+                        "level)")
+    try:
+        multi_class = int(args.get("multi_class") or 0)
+        domain_level = int(args.get("domain_level") or 0)
+        meta_type = int(args.get("meta_type") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("player_memorize numeric arguments "
+                        "must be integers: multi_class, "
+                        "domain_level, meta_type")
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        CTX.player.memorize_spell(
+            spell_id, spell_slot, multi_class,
+            domain_level, meta_type)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before:
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        f"Memorize sent on the player session (wire "
+        f"message 6/10, spell {spell_id} into slot "
+        f"{spell_slot}, class index {multi_class}). "
+        f"Spec-pinned (CAST_REST_RESEARCH.md); the "
+        f"memorize is NOT yet live-proven - this tool "
+        f"is the probe vehicle."]
+    if seen:
+        lines.append(f"New server text within the watch "
+                     f"window: \"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "the send is queued regardless. Refusals on "
+            "this path are silent or feedback messages; "
+            "there is no deny frame, so no text is not "
+            "proof of failure. The memorize is witnessed "
+            "in the saved .bic after logout (the "
+            "memorized entry appearing in the list), not "
+            "on the wire.")
+    return _text("\n".join(lines))
+
+
 def _party_object_id(args):
     try:
         return int(args.get("object_id"))
@@ -2311,6 +2380,50 @@ TOOLS = [
             "required": ["spell_id"],
         },
         "handler": tool_player_cast,
+    },
+    {
+        "name": "player_memorize",
+        "description": "Memorize a spell into a spellbook "
+                       "slot from the player session's "
+                       "in-world character (wire message "
+                       "6/10, MemorizeSpell). 'spell_id' "
+                       "is the spell's rules id (Mage "
+                       "Armor is 102); 'spell_slot' is "
+                       "the spellbook slot index (0-based "
+                       "within the spell's level); "
+                       "'multi_class' is the class-list "
+                       "index (0 for a single-class "
+                       "character); 'domain_level' and "
+                       "'meta_type' default 0. The builder "
+                       "and the session method are "
+                       "spec-pinned against the Input "
+                       "handler's read sequence "
+                       "(CAST_REST_RESEARCH.md); the tool "
+                       "itself is NOT yet live-proven. "
+                       "Refusals are silent or feedback "
+                       "messages - there is no deny frame, "
+                       "so the tool watches briefly for "
+                       "any new server text and reports "
+                       "it; no text is not proof of "
+                       "failure. The memorize is witnessed "
+                       "in the saved .bic after logout "
+                       "(the memorized entry appearing in "
+                       "the list), not on the wire. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_id": {"type": "integer"},
+                "spell_slot": {"type": "integer"},
+                "multi_class": {"type": "integer"},
+                "domain_level": {"type": "integer"},
+                "meta_type": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["spell_id", "spell_slot"],
+        },
+        "handler": tool_player_memorize,
     },
     {
         "name": "player_invite",

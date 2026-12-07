@@ -37,6 +37,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_cast_spell,
                        build_input_change_door_state,
                        build_input_examine,
+                       build_input_memorize_spell,
                        build_input_rest,
                        build_input_use_object,
                        build_input_walk_to, build_levelup_begin,
@@ -1621,6 +1622,24 @@ class PlayerSession(DMSession):
         self._raw_queue.put(build_input_cast_spell(
             spell_id, multi_class, domain_level, meta_type,
             flags, target, position, spell_target_type))
+
+    def memorize_spell(self, spell_id: int, spell_slot: int,
+                       multi_class: int = 0,
+                       domain_level: int = 0,
+                       meta_type: int = 0):
+        """Memorize a spell into a spellbook slot (wire
+        (6, 0x10); CAST_REST_RESEARCH.md). A GUI wizard
+        edits the spellbook over the wire, so post-rest
+        re-memorization rides this verb. Lands in
+        CNWSCreatureStats::SetMemorizedSpellSlot. Witness
+        the saved .bic after logout (the memorized entry
+        appearing in the list), not on the wire. Refusals
+        are silent or feedback messages - there is no
+        deny frame."""
+        self._check_in_world("memorize a spell")
+        self._raw_queue.put(build_input_memorize_spell(
+            multi_class, spell_id, spell_slot, domain_level,
+            meta_type))
 
     # ------------------------------------------------------------ movement
 
