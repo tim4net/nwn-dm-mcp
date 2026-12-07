@@ -431,6 +431,49 @@ or from construction + live effect, the way level-up closed.
    sheet, never the .bic. Seat is DOWN again (GUI stack
    died with the restart); relaunch is the session's
    lane, not this queue's.
+
+   **Attempt 1 follow-up (2026-12-06 19:05 CT, this
+   session).** Targeted spike-log sweep of the exact cast
+   window (podman logs --since 2026-12-06T23:47:00Z
+   --until 2026-12-06T23:52:00Z, read-only): ZERO lines
+   matching spell/cast/mage armor — the only glimmer
+   lines are the 23:50:11Z HABD store (iHP=10) + Left.
+   The absence is now a searched absence, not an
+   unsearched one: no spike-log cast line exists for a
+   self-buff cast, so do not wait on a spike line for
+   the re-run either; the .bic slot-consumption is the
+   witness, and it stands (.bic re-verified unchanged
+   this session: mtime 17:50:11 CT, md5
+   2fc2370ea13437db7fd37bba172a4f96 — no logout since).
+   Seat report correction (Glimmer, #dev msg
+   1579296712059523113, 18:41:27 CT): Lueur is NOT at
+   the dais — she is in the east side room off the main
+   hall ("Starting Merchant and Character Set-up
+   Chamber"); the 23:42Z probe frames show the same
+   room, so she was already there before the 23:49Z
+   restart, and the "at the dais" line in the 23:47Z /
+   23:51Z messages was wrong. NEW persistence
+   observation: the relog after the hard kill did NOT
+   restore her dais spot (unlike the Dec 4 stationary
+   relogs). Corroborated from the spike DB this
+   session: glimmer / Glimmer Beausoleil location row
+   updated 2026-12-07 01:12:57 UTC, dmfi_start_area
+   (40.72, 17.31), seconds before the query — she
+   holds in-world. Glimmer's seat spellbook UI is
+   unreliable on BOTH axes right now: the L1 memorized
+   row shows no icons in her frames though the .bic
+   says Color Spray is still memorized (display issue),
+   and click mapping is unreliable (one click briefly
+   unmemorized Daze; she re-added it and verified all
+   three icons back). Cast re-run call ANSWERED in
+   #dev (msg 1579305755402838099, 19:15 CT, reply to
+   her msg 1579296751737643070): rest first (restores
+   memorized slots), driver casts, no re-memorize
+   from her spellbook, no dais walk for the probe —
+   the cast does not care where she stands; the
+   east-room correction is logged for the #94 walk
+   plan. Campaign session picks up rest + cast at
+   19:35 CT.
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each
