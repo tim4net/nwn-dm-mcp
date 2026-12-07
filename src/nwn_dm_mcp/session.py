@@ -21,6 +21,7 @@ import socket
 import struct
 import threading
 import time
+import zlib
 from collections import deque
 
 from . import hydrogen
@@ -48,6 +49,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_party_invite,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
+                       frame_checksum,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
                        parse_feedback_message, parse_frame,
@@ -88,6 +90,27 @@ def iter_message_kinds(payload: bytes):
         pos += 1 + mlen
 
 
+def _buffer_frame_ids(buf: bytes):
+    """Yield the frame id of every frame in a received
+    buffer. A datagram can batch several frames (later
+    headers carry zeroed id fields, read as 0); the walk
+    steps by the [10:12] length, with fragment frames
+    (the compressed forms) running to the end of the
+    buffer when their length field is 0."""
+    pos, n = 0, len(buf)
+    while pos + 12 <= n and buf[0] == 0x4D:
+        ftype = buf[pos + 7]
+        lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
+        if (ftype & 0x3F) in (0x0F, 0x08) and lenf == 0:
+            plen = n - (pos + 12)
+        else:
+            plen = lenf
+        if plen < 0 or pos + 12 + plen > n:
+            return
+        yield int.from_bytes(buf[pos + 3:pos + 5], "big")
+        pos += 12 + plen
+
+
 class NWNSession:
     """Raw encrypted transport to one server (one kx session)."""
 
@@ -98,6 +121,41 @@ class NWNSession:
         self.sock.settimeout(timeout)
         self.kx = None
         self.session_id = None
+        # Net-layer compression (INTERACT.md pass 9): the
+        # server compresses large server->client messages
+        # with one zlib stream per connection (the
+        # CNetLayerWindow deflate/inflate pair, reset only
+        # when the window is initialized). A compressed
+        # message arrives as a frame of type 0x0F - payload
+        # [u32 LE uncompressed size] + deflate bytes - plus
+        # type 0x08 continuation fragments when the
+        # compressed form spans several frames ([8:10]
+        # counts the message's frames). The stream is
+        # persistent: later messages back-reference earlier
+        # plaintext, so a repeated 342-byte ExamineGui panel
+        # arrives as an 11-byte fragment. Type 0x0E is the
+        # standalone form: a complete fresh zlib stream in
+        # one frame. The 0x40 bit on any of these (0x4F /
+        # 0x48 / 0x4E) marks the reliable-window copy: the
+        # server retransmits unacknowledged frames with it
+        # set, so expansions are deduplicated by frame id -
+        # a retransmitted persistent segment fed twice
+        # would desync the stream. recv_plaintext expands
+        # compressed messages back into plain data frames
+        # carrying the inflated bundle, in receive order,
+        # so every consumer sees the traffic the GUI
+        # client sees.
+        self._zobj = zlib.decompressobj()
+        self._zseg = None    # open segment's deflate bytes
+        self._zsize = 0      # announced uncompressed size
+        self._zfrags = 0     # continuation fragments owed
+        self._zhdr = None    # the start frame's header
+        self._zfid = 0       # the start frame's id
+        self._znext = 0      # next continuation id expected
+        self._zseen = set()  # expanded frame ids (dedup)
+        self._zseen_order = deque()
+        self.z_messages = 0  # compressed messages expanded
+        self.z_errors = 0    # segments that failed to inflate
 
     @property
     def local_port(self) -> int:
@@ -135,7 +193,148 @@ class NWNSession:
         data = self._recv()
         assert data[0] == 0x49 and data[1:5] == self.session_id
         rx = self.kx.session[0]
-        return secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
+        plain = secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
+        return self._expand_compressed(plain)
+
+    def _expand_compressed(self, buf: bytes) -> bytes:
+        """Expand net-layer compressed frames in a received
+        buffer (see __init__): 0x0F start frames and their
+        0x08 continuations are replaced, in place, by one
+        plain data frame carrying the inflated message
+        bundle; 0x0E standalone frames inflate through a
+        fresh stream the same way. The 0x40 bit (0x4F /
+        0x48 / 0x4E) is the reliable-window copy of a
+        frame: expansions are deduplicated by frame id,
+        and a continuation is only accepted with the next
+        sequential id of the open segment, so a
+        retransmission can neither re-dispatch a message
+        nor corrupt the persistent stream. A datagram can
+        batch several frames; the walk steps frame to
+        frame by the [10:12] length (fragment frames carry
+        length 0 and run to the end of the buffer).
+        Buffers with no compressed frames are returned
+        unchanged, and on any framing surprise the
+        un-walked remainder passes through verbatim -
+        receive never does worse than the pre-fix client,
+        which silently dropped every compressed frame
+        (the ExamineGui death, INTERACT.md passes 1-8)."""
+        if len(buf) < 12 or buf[0] != 0x4D:
+            return buf
+        out = None
+        pos = 0
+        n = len(buf)
+        while pos + 12 <= n:
+            fid = int.from_bytes(buf[pos + 3:pos + 5], "big")
+            ftype = buf[pos + 7]
+            base = ftype & 0x3F
+            total = int.from_bytes(buf[pos + 8:pos + 10], "big")
+            lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
+            if base in (0x0F, 0x08) and lenf == 0:
+                plen = n - (pos + 12)
+            else:
+                plen = lenf
+            if plen < 0 or pos + 12 + plen > n:
+                break
+            payload = buf[pos + 12:pos + 12 + plen]
+            if base == 0x0F and len(payload) >= 4:
+                if out is None:
+                    out = bytearray(buf[:pos])
+                if fid and fid in self._zseen:
+                    # Reliable-window retransmission of a
+                    # segment already expanded: drop it and
+                    # leave no segment open for its
+                    # continuations.
+                    self._zseg = None
+                else:
+                    self._zhdr = bytes(buf[pos:pos + 12])
+                    self._zfid = fid
+                    self._zsize = int.from_bytes(
+                        payload[:4], "little")
+                    self._zseg = bytearray(payload[4:])
+                    self._zfrags = max(0, total - 1)
+                    self._znext = (fid + 1) & 0xFFFF
+                    if self._zfrags == 0:
+                        self._emit_segment(out)
+            elif base == 0x08 and self._zseg is not None \
+                    and fid == self._znext:
+                if out is None:
+                    out = bytearray(buf[:pos])
+                self._zseg += payload
+                self._zfrags -= 1
+                self._znext = (fid + 1) & 0xFFFF
+                if self._zfrags <= 0:
+                    self._emit_segment(out)
+            elif base == 0x0E and len(payload) >= 4:
+                if out is None:
+                    out = bytearray(buf[:pos])
+                if not fid or fid not in self._zseen:
+                    self._emit_standalone(out, buf[pos:pos + 12],
+                                          fid, payload)
+            elif out is not None:
+                out += buf[pos:pos + 12 + plen]
+            pos += 12 + plen
+        if out is None:
+            return buf
+        out += buf[pos:]
+        return bytes(out)
+
+    def _note_expanded(self, fid):
+        if not fid:
+            return
+        self._zseen.add(fid)
+        self._zseen_order.append(fid)
+        while len(self._zseen_order) > 1024:
+            self._zseen.discard(self._zseen_order.popleft())
+
+    def _emit_bundle(self, out: bytearray, hdr_src: bytes,
+                     bundle: bytes):
+        """Append a plain data frame carrying an inflated
+        bundle. The frame keeps the compressed frame's
+        id/ack (and its 0x40 in-world bit as 0x4A), so the
+        hold loop's dispatch and ack bookkeeping see the
+        frame the GUI client would have seen."""
+        hdr = bytearray(hdr_src)
+        hdr[7] = 0x4A if hdr[7] & 0x40 else 0x0A
+        hdr[8:10] = (1).to_bytes(2, "big")
+        hdr[10:12] = (len(bundle) & 0xFFFF).to_bytes(2, "big")
+        frame = bytes(hdr) + bundle
+        csum = frame_checksum(frame)
+        out += frame[:1] + csum.to_bytes(2, "big") + frame[3:]
+
+    def _emit_segment(self, out: bytearray):
+        """Inflate the completed segment through the
+        connection's persistent zlib stream."""
+        seg = bytes(self._zseg)
+        self._zseg = None
+        try:
+            bundle = self._zobj.decompress(seg)
+        except zlib.error:
+            # A lost fragment desyncs the stream for good;
+            # count it and keep receiving rather than kill
+            # the session's hold loop.
+            self.z_errors += 1
+            return
+        if len(bundle) != self._zsize:
+            self.z_errors += 1
+        self.z_messages += 1
+        self._note_expanded(self._zfid)
+        self._emit_bundle(out, self._zhdr, bundle)
+
+    def _emit_standalone(self, out: bytearray, hdr: bytes,
+                         fid: int, payload: bytes):
+        """Inflate a standalone (0x0E) compressed frame:
+        [u32 size] + a complete fresh zlib stream."""
+        size = int.from_bytes(payload[:4], "little")
+        try:
+            bundle = zlib.decompressobj().decompress(payload[4:])
+        except zlib.error:
+            self.z_errors += 1
+            return
+        if len(bundle) != size:
+            self.z_errors += 1
+        self.z_messages += 1
+        self._note_expanded(fid)
+        self._emit_bundle(out, hdr, bundle)
 
     def close(self):
         try:
@@ -438,6 +637,21 @@ class DMSession:
     FRAGMENT_FRAME_PAUSE_S = 0.015
     FRAGMENT_BATCH_PAUSE_S = 0.4
 
+    def _note_server_frame(self, fid):
+        """Register a received server frame id and advance
+        the cumulative ack our frames carry. The ack is
+        the highest id received this connection; the seen
+        set restarts if the id wraps past 0xFFFF."""
+        if not fid:
+            return
+        if self._last_ack != 0xFFFF \
+                and fid < self._last_ack - 32768:
+            self._seen_server_ids.clear()
+            self._last_ack = fid
+        elif self._last_ack == 0xFFFF or fid > self._last_ack:
+            self._last_ack = fid
+        self._seen_server_ids.add(fid)
+
     def _send_data(self, ftype, payload):
         if len(payload) > self.FRAGMENT_CHUNK:
             return self._send_data_fragmented(ftype, payload)
@@ -521,13 +735,20 @@ class DMSession:
                     continue
                 self.frames_in += 1
                 fr = parse_frame(plain)
-                fid = fr["frame_id"]
-                if fid not in self._seen_server_ids:
-                    self._seen_server_ids.add(fid)
-                    expect = 0 if self._last_ack == 0xFFFF else \
-                        (self._last_ack + 1) & 0xFFFF
-                    if fid == expect:
-                        self._last_ack = fid
+                # Cumulative ack bookkeeping: register
+                # every frame id in the buffer (datagrams
+                # batch frames; compressed traffic arrives
+                # as fragments) and advance the ack to the
+                # highest id received. The exact-sequence
+                # rule this replaces only ever inspected the
+                # buffer-leading frame and deadlocked on the
+                # first gap: the ack starved, the server's
+                # reliable window jammed retransmitting the
+                # entry set, and new reliable deliveries -
+                # ExamineGui replies among them - were never
+                # sent (INTERACT.md pass 9).
+                for bf in _buffer_frame_ids(plain):
+                    self._note_server_frame(bf)
                 payload = fr["payload"]
                 if fr["type"] in (0x0A, 0x4A) \
                         and payload[:1] == b"P":

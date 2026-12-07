@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Net-layer compression test: NWNSession._expand_compressed
+against the server's compressed server->client traffic
+(INTERACT.md pass 9, 2026-12-07).
+
+The server compresses large messages with one persistent
+zlib stream per connection (CNetLayerWindow's inflate
+pair): a compressed message arrives as a type 0x0F frame
+([u32 LE uncompressed size] + deflate bytes) plus type
+0x08 continuation fragments when it spans frames. Before
+the fix the seat's hold loop handled only 0x0A/0x4A
+frames, so every compressed message died silently in the
+seat's receive path - among them every ExamineGui reply
+(major 0x1B), which passes 1-8 had chased through the
+server sender, the send wrapper and the net layer before
+the packet captures pinned the drop in our own client.
+
+Golden half: fixtures/examine_lane2d_buffers.hex is a
+full captured connection (playbot2 on the spike,
+2026-12-07): every recv_plaintext buffer from login
+through three self examines. Replaying it through the
+expander must inflate all 21 compressed messages (18 on
+the persistent stream, 3 standalone 0x0E frames) with
+zero errors, surface the 8404-byte (3, 0x01) entry
+message, and surface all three (0x1B, 0x03) ExamineGui
+replies (356 bytes each).
+
+Synthetic half: a compressor built to the same algorithm
+(persistent stream, Z_SYNC_FLUSH per message, 948-byte
+fragments) round-trips a fragmented message and a
+repeated message (which compresses to a few bytes
+against the stream dictionary), and a plain data frame
+batched ahead of a compressed frame survives verbatim.
+
+Run: python3 tests/test_compressed_frames.py
+"""
+import os
+import struct
+import sys
+import zlib
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "src"))
+
+from nwn_dm_mcp.protocol import frame_checksum  # noqa: E402
+from nwn_dm_mcp.session import NWNSession, iter_message_kinds  # noqa: E402
+
+FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "fixtures", "examine_lane2d_buffers.hex")
+
+
+def walk_frames(buf):
+    """Yield (type, payload) per frame in a buffer, using
+    the expander's walk rules."""
+    pos, n = 0, len(buf)
+    while pos + 12 <= n:
+        ftype = buf[pos + 7]
+        lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
+        if ftype in (0x0F, 0x08) and lenf == 0:
+            plen = n - (pos + 12)
+        else:
+            plen = lenf
+        if plen < 0 or pos + 12 + plen > n:
+            return
+        yield ftype, buf[pos + 12:pos + 12 + plen]
+        pos += 12 + plen
+
+
+def messages_in(buffers):
+    """All (major, minor, span) across expanded buffers."""
+    found = []
+    for buf in buffers:
+        if not buf or buf[0] != 0x4D:
+            continue
+        for ftype, payload in walk_frames(buf):
+            if ftype in (0x0A, 0x4A) and payload[:1] == b"P":
+                pos = 0
+                kinds = list(iter_message_kinds(payload))
+                # iter_message_kinds yields kinds only; walk
+                # again for spans.
+                spans = []
+                while pos + 7 <= len(payload):
+                    mlen = int.from_bytes(
+                        payload[pos + 3:pos + 7], "little")
+                    if mlen < 6 or pos + 1 + mlen > len(payload):
+                        break
+                    spans.append(1 + mlen)
+                    pos += 1 + mlen
+                for (d, maj, minor), span in zip(kinds, spans):
+                    found.append((maj, minor, span))
+    return found
+
+
+def test_golden():
+    with open(FIXTURE) as f:
+        buffers = [bytes.fromhex(ln.strip()) for ln in f
+                   if ln.strip() and not ln.startswith("#")]
+    assert len(buffers) == 126, len(buffers)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        out = [sess._expand_compressed(b) for b in buffers]
+    finally:
+        sess.close()
+    assert sess.z_errors == 0, sess.z_errors
+    assert sess.z_messages == 21, sess.z_messages
+    found = messages_in(out)
+    assert (0x03, 0x01, 8404) in found, "entry (3,1) missing"
+    replies = [m for m in found if m[0] == 0x1B and m[1] == 0x03]
+    assert len(replies) == 3, replies
+    # Each reply's counted span is 355 (bundle 356 with one
+    # trailing byte past the length field).
+    assert all(m[2] == 355 for m in replies), replies
+    # Buffers with no compressed frames pass through
+    # byte-identical (login 'B' replies, control frames).
+    plain = [b for b in buffers if b[:1] != b"M" or b[7] == 0x10]
+    sess2 = NWNSession("127.0.0.1", 51220)
+    try:
+        for b in plain:
+            assert sess2._expand_compressed(b) == b
+    finally:
+        sess2.close()
+    print("test_compressed_frames golden: PASS "
+          "(21 messages inflated, 3 examine replies)")
+
+
+def make_frame(fid, ftype, total, payload):
+    hdr = bytearray(b"\x4d\x00\x00")
+    hdr += struct.pack(">H", fid)
+    hdr += struct.pack(">H", 0)
+    hdr += bytes([ftype])
+    hdr += struct.pack(">H", total)
+    hdr += struct.pack(">H", 0 if ftype in (0x0F, 0x08)
+                       else len(payload))
+    frame = bytes(hdr) + payload
+    csum = frame_checksum(frame)
+    return frame[:1] + csum.to_bytes(2, "big") + frame[3:]
+
+
+def server_frames(comp, fid, bundle):
+    """Compress one bundle the server's way and packetize
+    it: [u32 size] + deflate bytes, 948-byte fragments,
+    0x0F first (with the frame count), 0x08 after."""
+    seg = comp.compress(bundle) + comp.flush(zlib.Z_SYNC_FLUSH)
+    data = struct.pack("<I", len(bundle)) + seg
+    chunks = [data[i:i + 948] for i in range(0, len(data), 948)]
+    frames = []
+    for i, chunk in enumerate(chunks):
+        frames.append(make_frame(
+            fid + i, 0x0F if i == 0 else 0x08,
+            len(chunks) if i == 0 else 0, chunk))
+    return frames
+
+
+def test_synthetic():
+    import random
+    rng = random.Random(20261207)
+    body = (b"The Heroes Stone - Rougaroux. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000)))
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames1 = server_frames(comp, 10, bundle)
+    assert len(frames1) > 1, "bundle must fragment"
+    frames2 = server_frames(comp, 20, bundle)
+    assert len(frames2) == 1 and len(frames2[0]) < 100, \
+        "repeat bundle must compress to one small frame"
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        got = []
+        for fr in frames1 + frames2:
+            got.append(sess._expand_compressed(fr))
+    finally:
+        sess.close()
+    assert sess.z_errors == 0, sess.z_errors
+    assert sess.z_messages == 2, sess.z_messages
+    found = messages_in(got)
+    assert found.count((5, 1, len(bundle))) == 2, found
+    # A plain data frame batched ahead of a compressed
+    # frame survives verbatim, bundle still surfaces.
+    chat = (b"P" + bytes([9, 1]) + struct.pack("<I", 10)
+            + b"hey\x00")
+    plain_frame = make_frame(30, 0x0A, 1, chat)
+    comp2 = zlib.compressobj(9, zlib.DEFLATED, 15)
+    cframes = server_frames(comp2, 31, bundle)
+    sess2 = NWNSession("127.0.0.1", 51220)
+    try:
+        out = sess2._expand_compressed(plain_frame + cframes[0])
+        for fr in cframes[1:]:
+            out += sess2._expand_compressed(fr)
+    finally:
+        sess2.close()
+    assert out[:len(plain_frame)] == plain_frame
+    assert (5, 1, len(bundle)) in messages_in([out])
+    # Standalone form (0x0E): a complete fresh zlib stream
+    # in one frame, unrelated to the persistent stream.
+    solo = zlib.compressobj(9, zlib.DEFLATED, 15)
+    seg = solo.compress(bundle) + solo.flush(zlib.Z_FINISH)
+    frame = make_frame(40, 0x0E, 1,
+                       struct.pack("<I", len(bundle)) + seg)
+    sess3 = NWNSession("127.0.0.1", 51220)
+    try:
+        out3 = sess3._expand_compressed(frame)
+    finally:
+        sess3.close()
+    assert sess3.z_messages == 1 and sess3.z_errors == 0
+    assert (5, 1, len(bundle)) in messages_in([out3])
+    # Reliable-window retransmission (0x4F copy of a 0x0F
+    # segment): expanded once, dropped the second time,
+    # and the persistent stream stays in sync for the
+    # next message.
+    comp3 = zlib.compressobj(9, zlib.DEFLATED, 15)
+    first = server_frames(comp3, 50, bundle)
+    second = server_frames(comp3, 60, bundle)
+    resends = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+               for fr in first]
+    # fix checksums on the retransmission copies
+    resends = [fr[:1] + frame_checksum(fr).to_bytes(2, "big")
+               + fr[3:] for fr in resends]
+    sess4 = NWNSession("127.0.0.1", 51220)
+    try:
+        got = []
+        for fr in first + resends + second:
+            got.append(sess4._expand_compressed(fr))
+    finally:
+        sess4.close()
+    assert sess4.z_errors == 0, sess4.z_errors
+    assert sess4.z_messages == 2, sess4.z_messages
+    assert messages_in(got).count((5, 1, len(bundle))) == 2
+    print("test_compressed_frames synthetic: PASS")
+
+
+def test_ack_tracker():
+    """The cumulative ack (INTERACT.md pass 9): the stock
+    tracker advanced only when a buffer-leading frame id
+    exactly matched the next expected id, so batched or
+    fragmented arrivals starved the ack, the server's
+    reliable window jammed on retransmissions, and new
+    reliable deliveries (ExamineGui replies) never came.
+    The ack must follow the highest id received, gaps and
+    all, and survive an id wrap."""
+    from nwn_dm_mcp.session import DMSession, _buffer_frame_ids
+    s = DMSession()
+    assert s._last_ack == 0xFFFF
+    for fid in (11, 13, 14, 12, 29):
+        s._note_server_frame(fid)
+    assert s._last_ack == 29, s._last_ack
+    s._note_server_frame(0)  # zeroed batch header: no-op
+    assert s._last_ack == 29
+    s._last_ack = 65000
+    s._note_server_frame(3)  # wrapped cycle
+    assert s._last_ack == 3, s._last_ack
+    # Buffer walk: a data frame batched with a compressed
+    # start frame registers both ids.
+    f1 = make_frame(7, 0x0A, 1, b"P\x09\x01\x0a\x00\x00\x00hey\x00")
+    f2 = make_frame(8, 0x0F, 1, b"\x40\x00\x00\x00xxxx")
+    assert list(_buffer_frame_ids(f1 + f2)) == [7, 8]
+    print("test_compressed_frames ack tracker: PASS")
+
+
+def main():
+    test_golden()
+    test_synthetic()
+    test_ack_tracker()
+    print("test_compressed_frames: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
