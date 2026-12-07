@@ -134,13 +134,30 @@ GATE:
 - #24 + #22 — reconcile the deployed tree and deploy player_use /
   player_rest, via the staged window install (pack MD5 2312c80d).
   Testers start on the full, current toolset or not at all.
+  **Status 2026-12-06 ~20:00 CT: staged pack SUPERSEDED by
+  65c83fc2 (same contents + the jump verb, gate #9) — install still
+  gated on tap-lane clearance; spike occupied at last check.**
 - #9 — a working DM rescue path for a stuck tester (bridge consumer
   verb growth, or the window regroup). Eltharion is at the riverbank
   right now because none exists.
+  **Status 2026-12-06 ~20:00 CT: BUILT + STAGED — `jump` verb in
+  `rgx_bridge_poll.nss` (fixture 11/11 legs, 4/4 mutations; pack
+  65c83fc2, 15,679 resources, verified vs running: NEW 0 / CHANGED
+  exactly the 3 bridge+culvert files). Tester Tags verified live
+  from the vault: RGX_PC2 / RGX_LUEUR / RGX_IRONHELM (taptest3's
+  empty Tag set Dec 6). Live after the pack installs. Procedure:
+  `docs/tester-ops.md`.**
 - #15 — vault poison: no fix known; the park/restore workaround
   procedure must be in the testers hands before they start.
+  **Status 2026-12-06 ~20:00 CT: DONE — procedure in
+  `docs/tester-ops.md`, posted to #bot-talk; tediagine.bic parked
+  (sha256 e11e81a2…, preserved), taptest3's vault holds only
+  legalplayer3.bic; glimmer's two files already parked.**
 - #16 — save-on-transition: fix the wiring, or the phase runs under a
   documented graceful-logout rule so progress is never lost silently.
+  **Status 2026-12-06 ~20:00 CT: RULE DONE — graceful-logout rule
+  in `docs/tester-ops.md`, posted to #bot-talk. Wiring (PR #26
+  Events subscribe) rides the next pack after the jump pack.**
 
 NOT gates (play-phase work — the phase exists to close them):
 #6 examine (headline fix), #7 native walking (bridge covers),
