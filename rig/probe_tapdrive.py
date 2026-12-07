@@ -9,6 +9,7 @@ import json, time, urllib.request, hashlib, os, subprocess, sys, re
 # witness. argv: spell_id tag
 
 FEED = "http://127.0.0.1:8800/call"
+DMFEED = "http://127.0.0.1:8795/call"
 TAPLOG = "/home/saskia/tapwork/capture_cast.log"
 SPELL = int(sys.argv[1]) if len(sys.argv) > 1 else 102
 TAG = sys.argv[2] if len(sys.argv) > 2 else "tapx"
@@ -16,6 +17,23 @@ STT = int(sys.argv[3]) if len(sys.argv) > 3 else 0
 LOG = "/tmp/probe-%s.log" % TAG
 BIC = "/home/saskia/nwn-spike/servervault/EG4JTAPD/glimmer.bic"
 BIC_SPELLS = "/home/saskia/nwn-dm-mcp/rig/bic_spells.py"
+
+def glimmer_oid_from_dm():
+    # DM-roster route (probe_cast21.py): the DM session names every
+    # player with a fresh object id; the own-perception route is
+    # flaky per login (Dec 7 04:05: own stays {} on some logins).
+    dm = call(DMFEED, "dm_roster", {}, timeout=60)
+    m = re.search(r"Glimmer Beausoleil - .*object 0x([0-9a-fA-F]+)", dm.get("text", ""))
+    if m:
+        return int(m.group(1), 16)
+    dm = call(DMFEED, "dm_perception", {}, timeout=60)
+    best = None
+    for m in re.finditer(r"Glimmer Beausoleil \(object 0x([0-9a-fA-F]+), class \d+, reported ([\d.]+) s ago\)", dm.get("text", "")):
+        oid = int(m.group(1), 16)
+        age = float(m.group(2))
+        if best is None or age < best[1]:
+            best = (oid, age)
+    return best[0] if best else None
 
 def log(msg):
     line = "%s %s" % (time.strftime("%H:%M:%S"), msg)
@@ -79,7 +97,12 @@ for i in range(8):
         break
     time.sleep(4)
 if not oid:
-    log("ABORT: no own oid in perception")
+    log("own-perception oid empty; falling back to DM roster")
+    oid = glimmer_oid_from_dm()
+    if oid:
+        log("oid from DM roster: 0x%08x" % oid)
+if not oid:
+    log("ABORT: no own oid in perception and none in DM roster")
     call(FEED, "player_disconnect", {}, timeout=60)
     log("DONE-ABORTED")
     sys.exit(0)
