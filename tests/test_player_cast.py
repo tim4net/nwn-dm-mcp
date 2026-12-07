@@ -25,6 +25,12 @@ Pins, in order:
     the 23:07 CT probe call's "cast via player_use"
     was a wire-level error, and this test pins the
     correction - player_use cannot cast.
+  - the post-login settle (CAST_REST_RESEARCH.md):
+    cast_spell holds the frame until 20 s after
+    in-world entry (bisected threshold (12, 15] s),
+    returns the wait, and the tool reports it;
+    a settled or anchor-less session sends at once,
+    and rest / use do not wait (cast-only).
 
 Run: python3 tests/test_player_cast.py
 """
@@ -36,11 +42,13 @@ sys.path.insert(0, os.path.join(
     "src"))
 
 from nwn_dm_mcp import server  # noqa: E402
+from nwn_dm_mcp import session as session_module  # noqa: E402
 from nwn_dm_mcp.protocol import (  # noqa: E402
     CAST_FLAG_HAS_POSITION, CAST_FLAG_HAS_TARGET,
-    build_input_cast_spell)
+    build_input_cast_spell, build_input_rest,
+    build_input_use_object)
 from nwn_dm_mcp.session import (  # noqa: E402
-    PlayerSession, SessionError)
+    CAST_SETTLE_SECONDS, PlayerSession, SessionError)
 
 MAGE_ARMOR = 102
 TARGET = 0x7FFFFFFD
@@ -51,6 +59,8 @@ class StubPlayer:
         self.cast_calls = []
         self.use_calls = []
         self.cast_error = None
+        self.cast_waited = 0.0
+        self.cast_age = None
         self.texts = []
         self.texts_after_cast = None
 
@@ -66,6 +76,8 @@ class StubPlayer:
              spell_target_type))
         if self.texts_after_cast is not None:
             self.texts = self.texts_after_cast
+        return {"waited_s": self.cast_waited,
+                "age_s": self.cast_age}
 
     def use_object_witnessed(self, oid, bit_byte,
                              timeout=4.0):
@@ -95,6 +107,22 @@ def expect_tool_error(args):
         return
     raise AssertionError(
         f"expected ToolError for {args}")
+
+
+class FakeClock:
+    """Stand-in for the time module: now advances only
+    through sleep, so the settle wait runs instantly."""
+
+    def __init__(self, now):
+        self.now = now
+        self.sleeps = []
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
 
 
 def main():
@@ -143,6 +171,22 @@ def main():
         assert "You cast Mage Armor" in text, text
     with_stub(t_witness)
 
+    def t_settle_report(stub):
+        stub.cast_waited = 12.3
+        stub.cast_age = 20.0
+        out = server.tool_player_cast(
+            {"spell_id": MAGE_ARMOR, "timeout": 0.1})
+        text = out["content"][0]["text"]
+        assert "Post-login settle" in text, text
+        assert "12.3" in text and "20.0" in text, text
+        stub.cast_waited = 0.0
+        stub.cast_age = 25.0
+        out = server.tool_player_cast(
+            {"spell_id": MAGE_ARMOR, "timeout": 0.1})
+        assert "Post-login settle" not in \
+            out["content"][0]["text"]
+    with_stub(t_settle_report)
+
     def t_guards(stub):
         expect_tool_error({"spell_id": "not-a-number"})
         expect_tool_error({})
@@ -184,6 +228,60 @@ def main():
     assert sent == build_input_cast_spell(
         MAGE_ARMOR, 0, 0, 0, CAST_FLAG_HAS_TARGET,
         target=TARGET), sent.hex()
+
+    # ---- settle wait (fake clock: now moves only via
+    # sleep, so the 20 s hold runs instantly)
+    assert CAST_SETTLE_SECONDS == 20.0
+    clock = FakeClock(1000.0)
+    orig_time = session_module.time
+    try:
+        session_module.time = clock
+        # Fresh entry: the cast waits out the settle.
+        s = PlayerSession()
+        s.state = "in-world"
+        s.in_world_at = 1000.0
+        res = s.cast_spell(MAGE_ARMOR, 0)
+        assert res == {"waited_s": 20.0, "age_s": 20.0}, res
+        assert clock.sleeps, "fresh cast did not sleep"
+        assert abs(sum(clock.sleeps) - 20.0) < 1e-9
+        assert clock.now >= 1020.0
+        sent = s._raw_queue.get_nowait()
+        assert sent == build_input_cast_spell(
+            MAGE_ARMOR, 0, 0, 0, 0, None, None, 0), sent.hex()
+
+        # Settled entry: no wait, frame out at once.
+        clock.sleeps.clear()
+        s = PlayerSession()
+        s.state = "in-world"
+        s.in_world_at = 970.0
+        res = s.cast_spell(MAGE_ARMOR, 0)
+        assert res == {"waited_s": 0.0, "age_s": 50.0}, res
+        assert clock.sleeps == [], clock.sleeps
+        s._raw_queue.get_nowait()
+
+        # Cast-only: rest and use send immediately on a
+        # fresh seat - no settle sleep for either.
+        clock.sleeps.clear()
+        s = PlayerSession()
+        s.state = "in-world"
+        s.in_world_at = clock.now
+        s.rest()
+        s.use_object(0x11223344)
+        assert clock.sleeps == [], clock.sleeps
+        q = [s._raw_queue.get_nowait() for _ in range(2)]
+        assert q[0] == build_input_rest()
+        assert q[1] == build_input_use_object(0x11223344)
+
+        # No anchor (bare session): sends immediately.
+        clock.sleeps.clear()
+        s = PlayerSession()
+        s.state = "in-world"
+        res = s.cast_spell(MAGE_ARMOR, 0)
+        assert res == {"waited_s": 0.0, "age_s": None}, res
+        assert clock.sleeps == [], clock.sleeps
+        s._raw_queue.get_nowait()
+    finally:
+        session_module.time = orig_time
 
     print("test_player_cast: PASS")
     return 0

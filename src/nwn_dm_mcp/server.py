@@ -1688,13 +1688,15 @@ def tool_player_cast(args):
               CTX.player.perception_snapshot()
               ["server_texts"]}
     try:
-        CTX.player.cast_spell(
+        settle = CTX.player.cast_spell(
             spell_id, multi_class, domain_level, meta_type,
             flags, target, position, spell_target_type)
     except SessionError as e:
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
+    waited = (settle or {}).get("waited_s") or 0.0
+    age = (settle or {}).get("age_s")
     timeout = float(args.get("timeout") or 4.0)
     t0 = time.time()
     seen = None
@@ -1711,8 +1713,17 @@ def tool_player_cast(args):
         f"Cast sent on the player session (wire message "
         f"6/12, spell {spell_id}, class index "
         f"{multi_class}, flags 0x{flags:02x}). Spec-pinned "
-        f"(CAST_REST_RESEARCH.md); the cast is NOT yet "
-        f"live-proven - this tool is the probe vehicle."]
+        f"(CAST_REST_RESEARCH.md); settled casts are "
+        f"live-proven (aq5-20 / aq5-15 executed and spent "
+        f"the slot) - this tool is the probe vehicle."]
+    if waited > 0:
+        age_txt = (f"{age:.1f} s after in-world entry"
+                   if age is not None else "after entry")
+        lines.append(
+            f"Post-login settle: waited {waited:.1f} s "
+            f"before sending, so the cast went out "
+            f"{age_txt} (bisected threshold (12, 15] s; "
+            f"20 s with margin, cast-only).")
     if seen:
         lines.append(f"New server text within the watch "
                      f"window: \"{seen}\".")
@@ -2497,8 +2508,14 @@ TOOLS = [
                        "and the session method are "
                        "spec-pinned against the Input "
                        "handler's read sequence "
-                       "(CAST_REST_RESEARCH.md); the tool "
-                       "itself is NOT yet live-proven. "
+                       "(CAST_REST_RESEARCH.md); settled "
+                       "casts are live-proven (aq5-20 / "
+                       "aq5-15 executed and spent the "
+                       "slot). The session holds the cast "
+                       "until 20 s after in-world entry "
+                       "(bisected threshold (12, 15] s) "
+                       "and reports the wait - cast-only, "
+                       "use / rest / memorize do not wait. "
                        "Refusals are silent or feedback "
                        "messages - there is no deny frame, "
                        "so the tool watches briefly for "

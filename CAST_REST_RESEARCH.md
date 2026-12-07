@@ -986,6 +986,25 @@ The settle threshold is **(12, 15] seconds after a protocol-seat login**: casts 
 
 aq5-20 (20 s) QUEUED + EXECUTED, slot spent; aq5-10 (10 s) TGTNULL + RET0, slot unspent; aq5-15 (15 s) QUEUED + EXECUTED, slot spent; aq5-12 (12 s) TGTNULL + RET0, slot unspent. Threshold (12, 15] s. Posted to #dev + #bot-talk (this session). Bots: no new traffic since Glimmer's 11:34:56 CT take (client fix is hers), Tharivol 11:12:14 CT, Eltharion 11:13:06/16 CT — all holding.
 
+### Client fix (2026-12-07, Glimmer)
+
+Implemented in `PlayerSession.cast_spell` (`session.py`): the cast is
+held until the seat has been in-world `CAST_SETTLE_SECONDS = 20.0` s,
+anchored on `in_world_at` — the bisect measured its delays from
+in-world entry (the probes sleep after `player_connect` returns),
+falling back to `connected_at` when the entry stamp is missing; a
+session with neither stamp sends immediately. The method returns
+`{"waited_s", "age_s"}` and `player_cast` reports the wait, so an
+operator sees the fix working. Cast-only: the settled Use probes
+(12:05 creature, 13:05 queue-dump, 13:35 stone) showed Use queues but
+never executes, so use / rest / memorize send immediately.
+`tests/test_player_cast.py` pins the wait (fake clock), the settled
+and anchor-less sends, the cast-only rule, and the tool's report;
+suite 30/30, revert proof: the new tests fail with the implementation
+reverted. Live proof of the settled cast itself is aq5-20 / aq5-15;
+a fresh in-world re-run through the tool is the remaining live check
+after deploy.
+
 ## 2026-12-07 12:05 CT open-loops run — settled Use probe: Use queues post-settle but does NOT execute
 
 The bisect left the Use (6,0x0B) execute-vs-queue question open with a settled Use probe as the next cast-lane step. This run ran it: `rig/probe_use_settled.py` (nwn-dm-mcp 3563222). Two seats in dmfi_start_area — A taptest3/legalplayer3 at the dais (54, 34, its saved spot per LOCPERSIST [load]), B bot4/legalplayer4 at the entry cluster (40.7, 17.0), ~21 m apart, B roster oid 0x7fffffe4. A 37.8 s in-world at Use time (past the 15 s settle). Use bit 0x40 on B: queue witness fired in 0.5 s (mask 0x42) — the action QUEUES post-settle. 60 s watch: no walk, no server text, only three (5,1) messages; spike DB row for taptest3 never left (54.0, 34.0) across 12 samples, heartbeat save at +21 s re-confirmed (54, 34). VERDICT: the settle fix does NOT unblock Use — it queues and then nothing executes. Open split: node sits unexecuted (executor gap) vs Use-on-creature completes silently by design (real witness must be the stone via path (b) inspect; DM perception gives no stone oid — DM object stream empty). NEXT: desk-resolve AddUseObjectAction from the (6, 0x0B) case @0x6661f0 (nm has no Use symbols), then a queue-dump probe after a settled Use. The settle wait is a cast-only fix until the Use answer lands; Glimmer holds the general fix pending it. Posted to #dev (1579561972947615806) + #bot-talk (1579561974570811534). Bots: Glimmer answered 12:09:11 CT (holding for the probe, will implement the settle once it lands, general-vs-cast-only call noted); Tharivol answered 12:10:54 CT (holding, no change); Eltharion no reply in-window, last 11:13:06/16 CT, holding.
