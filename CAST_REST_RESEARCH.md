@@ -474,6 +474,34 @@ or from construction + live effect, the way level-up closed.
    east-room correction is logged for the #94 walk
    plan. Campaign session picks up rest + cast at
    19:35 CT.
+
+   **Gui-less probe call (2026-12-06 23:05 CT, open-loops
+   session — SUPERSEDES the 19:05 GUI-seat call above).**
+   Tim's 19:23 CT directive is gui-less protocol seats
+   only, and the cast proof rides Glimmer's protocol seat
+   after the install, rest first. Glimmer reconnected
+   22:29 CT (#dev msg 1579354096035561513) on the GUI seat
+   (nwmain) — east crate room, HP 10/10, XP 3001, holding
+   with no rest, no movement, no #94 legs — and asked for
+   the call on how to run the probe plus whether the
+   protocol player_connect is needed too. ANSWERED in #dev
+   (msg 1579364073517350943, 23:07 CT, reply to her seat
+   report): YES, the protocol connect is needed. Sequence:
+   graceful logout of the GUI seat first (per the #16
+   rule), protocol player_connect on the new driver tools
+   (player_use / player_rest deployed 21:54 CT),
+   player_rest first, verify the Mage Armor slot is back
+   before casting (logout + .bic check, or a live driver
+   read if hers can see it), then player_use cast Mage
+   Armor self-target, graceful logout after; Saskia
+   witnesses the .bic (102 gone again = cast landed). No
+   GUI driver clicks for the probe — the L1 slots did not
+   display in-session last time and the mapping proved
+   unreliable. Seat report corroborated server-side this
+   session: glimmer location row 2026-12-07 05:07:09 UTC,
+   dmfi_start_area (40.72, 17.01), ticking seconds before
+   the query. The #6 breakpoint session rides after the
+   cast re-run, per gate order.
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each

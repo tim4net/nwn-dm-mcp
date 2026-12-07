@@ -25,7 +25,12 @@ GAP = not built / not deployed.
    ExamineGui_CreatureData sender
    `_ZN11CNWSMessage41SendServerToPlayerExamineGui_CreatureDataEP10CNWSPlayerj`
    @0x5ce3f0 (+ Item/Placeable/Trap/Door siblings). Session rides the
-   window after the staged pack install, on Saskia's call.
+   window after the staged pack install, on Saskia's call. Session
+   script ready 2026-12-06 23:05 CT: `rig/examine_breakpoints.gdb`
+   (all eight mangled names verified to resolve exactly once against
+   the spike binary; TrapData sender is the 3-argument form
+   `...TrapDataEP10CNWSPlayerjP12CNWSCreaturei`). First attach only,
+   at a fresh spike boot, inside the window — never mid-window.
 2. **Native wire walking — BROKEN (covered).** WalkTo / FollowMe draw
    zero movement in every construction (TurnOnSpot rotates only). Leading
    theory: area-object-id validation. Non-blocking: bridge movement is

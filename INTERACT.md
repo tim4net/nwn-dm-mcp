@@ -866,6 +866,20 @@ address). The session itself still rides the run #94 window, after the
 staged pack install, on Saskia's call — preconditions per Glimmer's
 plan: window open, spike restarting, tap-lane clear, taptest3 seat.
 
+Session script ready (2026-12-06 23:05 CT, open-loops session):
+`rig/examine_breakpoints.gdb` — all eight mangled names verified to
+resolve exactly once against the spike binary copy on xps-1
+(`/tmp/nwserver.bin`, md5 0fa8c362e21f38321ec8fb9f6d885949). CORRECTION
+caught by that verify: the TrapData sender takes three arguments
+(`CNWSPlayer*, unsigned int, CNWSCreature*, int` — mangled
+`...TrapDataEP10CNWSPlayerjP12CNWSCreaturei`); the two-argument form
+does not exist. Dispatcher + ReadOBJECTIDServer + GetGameObject trace
+and continue; the five senders STOP so the operator can inspect.
+Attach rule in the script header: first attach only, at a fresh spike
+boot, inside the window — never mid-window (a second attach has frozen
+the spike before). The gdb packet tap is a separate concern, not this
+session.
+
 ### Path (b) — bridge `inspect` / `spawn` verbs (spec for the #94 window; not built)
 
 One contained change to the module-side consumer
