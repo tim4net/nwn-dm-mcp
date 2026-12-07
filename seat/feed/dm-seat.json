@@ -1,1 +1,1 @@
-{"bind":"127.0.0.1","events_file":"/home/saskia/.cache/nwn-dm-driver/events/dm-seat.jsonl","port":8795,"seat":"saskia-dm"}
+{"bind":"127.0.0.1","driver_config":"/home/saskia/.config/nwn-dm-driver/driver.json","events_file":"/home/saskia/.cache/nwn-dm-driver/events/dm-seat.jsonl","port":8795,"seat":"saskia-dm"}

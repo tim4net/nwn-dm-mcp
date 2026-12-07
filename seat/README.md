@@ -224,6 +224,17 @@ cp seat/feed/dm-seat.json ~/.config/nwn-seat-feed/
 systemctl --user daemon-reload
 systemctl --user enable --now nwn-seat-feed@dm-seat
 curl -s http://127.0.0.1:8795/health
+
+The template carries `driver_config`, so POST /call drives the
+DM seat through its driver daemon (the dm_perception witness
+route). A feed process runs the seat_feed.py it started with:
+after any change to tools/seat_feed.py, restart the unit
+(`systemctl --user restart nwn-seat-feed@dm-seat`) — a stale
+process answers POST /call with HTTP 501 even though the file
+on disk already has do_POST (caught 2026-12-07 02:05 CT, fixed
+03:07 CT by adding driver_config to the live config and
+restarting; the driver daemon and the DM seat are untouched by
+a feed restart).
 ```
 
 Saskia's side consumes it with the `saskia-dm-seat-watch`
