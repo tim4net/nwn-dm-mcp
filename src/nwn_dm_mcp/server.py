@@ -27,7 +27,7 @@ Tools:
                             player_status, player_say,
                             player_chat, player_invite,
                             player_accept, player_use,
-                            player_rest
+                            player_rest, player_cast
 
 Configuration is by tool argument or environment variable, never
 hardcoded: NWN_DM_HOST, NWN_DM_PORT, NWN_ACCOUNT, NWN_PUBLIC_ID,
@@ -1517,6 +1517,92 @@ def tool_player_rest(args):
     return _text("\n".join(lines))
 
 
+def tool_player_cast(args):
+    try:
+        spell_id = int(args.get("spell_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_cast needs integer "
+                        "'spell_id' - the spell's rules id "
+                        "(Mage Armor is 102)")
+    try:
+        multi_class = int(args.get("multi_class") or 0)
+        domain_level = int(args.get("domain_level") or 0)
+        meta_type = int(args.get("meta_type") or 0)
+        flags = int(args.get("flags") or 0)
+        spell_target_type = int(
+            args.get("spell_target_type") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("player_cast numeric arguments must "
+                        "be integers: multi_class, "
+                        "domain_level, meta_type, flags, "
+                        "spell_target_type")
+    target = args.get("target")
+    if target is not None:
+        try:
+            target = int(target)
+        except (TypeError, ValueError):
+            raise ToolError("player_cast 'target' must be an "
+                            "integer object id")
+    position = args.get("position")
+    if position is not None:
+        try:
+            position = tuple(float(v) for v in position)
+            if len(position) != 3:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ToolError("player_cast 'position' must be "
+                            "[x, y, z] numbers")
+    if flags & 0x01 and target is None:
+        raise ToolError("player_cast flags HAS_TARGET (0x1) "
+                        "needs 'target' - the target's "
+                        "object id")
+    if flags & 0x02 and position is None:
+        raise ToolError("player_cast flags HAS_POSITION "
+                        "(0x2) needs 'position' - [x, y, z]")
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        CTX.player.cast_spell(
+            spell_id, multi_class, domain_level, meta_type,
+            flags, target, position, spell_target_type)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before:
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        f"Cast sent on the player session (wire message "
+        f"6/12, spell {spell_id}, class index "
+        f"{multi_class}, flags 0x{flags:02x}). Spec-pinned "
+        f"(CAST_REST_RESEARCH.md); the cast is NOT yet "
+        f"live-proven - this tool is the probe vehicle."]
+    if seen:
+        lines.append(f"New server text within the watch "
+                     f"window: \"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "the send is queued regardless. Refusals on "
+            "this path are silent or feedback messages; "
+            "there is no deny frame, so no text is not "
+            "proof of failure. The cast is witnessed in "
+            "the saved .bic after logout (the memorized "
+            "entry leaving the list), not on the wire.")
+    return _text("\n".join(lines))
+
+
 def _party_object_id(args):
     try:
         return int(args.get("object_id"))
@@ -2173,6 +2259,58 @@ TOOLS = [
             },
         },
         "handler": tool_player_rest,
+    },
+    {
+        "name": "player_cast",
+        "description": "Cast a memorized spell from the "
+                       "player session's in-world character "
+                       "(wire message 6/12, CastSpell). "
+                       "'spell_id' is the spell's rules id "
+                       "(Mage Armor is 102); "
+                       "'multi_class' is the class-list "
+                       "index (0 for a single-class "
+                       "character); 'domain_level' and "
+                       "'meta_type' default 0; 'flags' "
+                       "selects the target form (0 = "
+                       "self-cast, the start point; 0x1 = "
+                       "target object id in 'target'; 0x2 "
+                       "= ground position in 'position'; "
+                       "0x4 = spontaneous). The builder "
+                       "and the session method are "
+                       "spec-pinned against the Input "
+                       "handler's read sequence "
+                       "(CAST_REST_RESEARCH.md); the tool "
+                       "itself is NOT yet live-proven. "
+                       "Refusals are silent or feedback "
+                       "messages - there is no deny frame, "
+                       "so the tool watches briefly for "
+                       "any new server text and reports "
+                       "it; no text is not proof of "
+                       "failure. The cast is witnessed in "
+                       "the saved .bic after logout (the "
+                       "memorized entry leaving the list), "
+                       "not on the wire. Requires the "
+                       "player session in-world. This is "
+                       "the spell-cast verb: player_use "
+                       "is the UseObject verb and cannot "
+                       "cast.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_id": {"type": "integer"},
+                "multi_class": {"type": "integer"},
+                "domain_level": {"type": "integer"},
+                "meta_type": {"type": "integer"},
+                "flags": {"type": "integer"},
+                "target": {"type": "integer"},
+                "position": {"type": "array",
+                             "items": {"type": "number"}},
+                "spell_target_type": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["spell_id"],
+        },
+        "handler": tool_player_cast,
     },
     {
         "name": "player_invite",

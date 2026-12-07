@@ -502,6 +502,41 @@ or from construction + live effect, the way level-up closed.
    dmfi_start_area (40.72, 17.01), ticking seconds before
    the query. The #6 breakpoint session rides after the
    cast re-run, per gate order.
+
+   **CORRECTION (2026-12-07 00:05 CT, open-loops session):
+   "player_use cast Mage Armor" in the 23:07 call above is
+   a wire-level error — player_use is the UseObject verb
+   (6, 0x0B), walk-to + OnUsed, and cannot cast a spell.
+   The cast needs (6, 0x12) CastSpell, and no tool wrapped
+   it, so `player_cast` was added (server.py, registry,
+   tests/test_player_cast.py; suite 28/28) and Glimmer
+   took the correction in #dev 00:09:54 CT. The probe
+   sequence is rest -> verify slot -> player_cast 102
+   (flags=0 self-cast, multi_class 0) -> logout -> .bic
+   witness. The deploy of player_cast to the glimmer
+   driver rides its own port (drift-aware, like
+   port_player_use_rest.py); the cast builders were
+   deliberately NOT ported in that deploy.
+
+   **Rest observation (2026-12-07 00:09-00:11 CT, same
+   session): protocol-seat rest #1 ran ("You have begun
+   to rest" witnessed via player_rest), logout ~100 s
+   after rest-begin, vault .bic rewritten 00:11:10 CT
+   (md5 b48aac60e3390a71d3ee314cff0b9fb2) — and Mage
+   Armor 102 is STILL absent from MemorizedList1
+   ([(24, 1)] only; MemorizedList0 all Ready=1). Rest
+   did NOT restore the slot on this run. Rest completion
+   itself is unwitnessed: the spike log carries no rest
+   lines, and the driver's server_texts showed only
+   fragments ("{" at rest-begin, "b" ~11 s later — the
+   timing matches the pinned 11.57 s feedback-19, but
+   the id never surfaces). Open fork: rest completed
+   and this engine/module does not re-add a cast
+   memorized entry on rest, or the rest never completed.
+   Decider: controlled rest #2 with perception polling
+   for the +11 s fragment, then logout + .bic; if 102
+   stays absent, the probe needs re-memorize (6, 0x10)
+   via a player_memorize tool before the cast.
 3. **Then, in order:** target-object cast (flags 0x1),
    position cast (flags 0x2), spontaneous cast (flags 0x4),
    memorize/unmemorize round-trip, item cast (6, 0x23). Each

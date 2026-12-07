@@ -116,7 +116,7 @@ def main():
             "player_say", "player_chat", "player_invite",
             "player_accept", "player_shout", "player_tell", "player_perception",
             "player_move", "player_level_up", "player_create",
-            "player_use", "player_rest",
+            "player_use", "player_rest", "player_cast",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
