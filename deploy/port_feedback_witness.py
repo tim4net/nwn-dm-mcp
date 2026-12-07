@@ -13,6 +13,12 @@ the repo files, and leaves everything else in the
 deployed tree untouched.
 
 Scope (2026-12-07 deploy, G1 cast probe #8):
+  protocol.py: FEEDBACK_NAMES + parse_feedback_message
+               (the deployed tree predates the rest-feedback
+               section; session.py's new import needs it.
+               parse_cutscene_fade_from_black is NOT ported
+               - nothing in this deploy calls it; it rides
+               a later sync.)
   session.py:  parse_feedback_message import;
                perception_snapshot server_texts entries
                carry feedback_id (+ feedback_name).
@@ -77,10 +83,16 @@ def main():
         with open(os.path.join(xps1_dir, name)) as f:
             return f.read()
 
+    vm_protocol = repo_src("protocol.py")
     vm_session = repo_src("session.py")
     vm_server = repo_src("server.py")
 
     # ---- extract verbatim spans from the repo ----
+    feedback_block = extract(
+        vm_protocol,
+        "# Feedback ids observed in the ctrl2 census, named from",
+        "    return out",
+        "feedback block")
     texts_loop = extract(
         vm_session,
         "        texts = []\n",
@@ -89,6 +101,27 @@ def main():
     helper = extract_before(
         vm_server, "def _server_text_line(t):",
         "def tool_dm_chat(args):", "server text helper")
+
+    # ---- protocol.py ----
+    p = xps1_src("protocol.py")
+    for name in ("FEEDBACK_NAMES", "parse_feedback_message"):
+        assert name not in p, f"protocol already has {name}"
+    p = replace_once(
+        p,
+        "    out[\"strings\"] = _scan_exo_strings(body)\n"
+        "    return out\n"
+        "\n"
+        "\n"
+        "# ------------------------------------------------------------ level-up\n",
+        "    out[\"strings\"] = _scan_exo_strings(body)\n"
+        "    return out\n"
+        "\n"
+        "\n"
+        + feedback_block + "\n"
+        "\n"
+        "\n"
+        "# ------------------------------------------------------------ level-up\n",
+        "protocol feedback block")
 
     # ---- session.py ----
     s = xps1_src("session.py")
@@ -139,11 +172,13 @@ def main():
         "server player render")
 
     os.makedirs(out_dir, exist_ok=True)
-    for name, text in (("session.py", s),
+    for name, text in (("protocol.py", p),
+                       ("session.py", s),
                        ("server.py", v)):
         with open(os.path.join(out_dir, name), "w") as f:
             f.write(text)
-    print("patched: session.py server.py -> " + out_dir)
+    print("patched: protocol.py session.py server.py -> "
+          + out_dir)
     return 0
 
 
