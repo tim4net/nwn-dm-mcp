@@ -114,3 +114,37 @@ GAP = not built / not deployed.
 Everybody comes off the GUI seats; the gui-less clients get tested
 against this list until it is empty. GUI seats remain only as test
 witnesses where a GUI capture is the evidence (e.g. item 14's anomaly).
+
+## GitHub issues (filed 2026-12-06 at Tim's direction)
+
+One issue per item, tim4net/nwn-dm-mcp: item 1 = #6, 2 = #7, 3 = #8,
+4 = #9, 5 = #10, 6 = #11, 7 = #12, 8 = #13, 9 = #14, 10 = #15,
+11 = #16, 12 = #17, 13 = #18, 14 = #19, 15 = #20, 16 = #21,
+17 = #22, 18 = #23, 19 = #24.
+
+## Phase gates — resolve before the play phase starts
+
+The play phase: Eltharion (elf) and Tharivol (dwarf) play as characters
+on the gui-less seats; new issues get filed as found; Glimmer
+reproduces and fixes; Saskia (DM seat) witnesses server-side and
+correlates where possible — inability to witness is NOT a blocker.
+
+GATE:
+- #24 + #22 — reconcile the deployed tree and deploy player_use /
+  player_rest, via the staged window install (pack MD5 2312c80d).
+  Testers start on the full, current toolset or not at all.
+- #9 — a working DM rescue path for a stuck tester (bridge consumer
+  verb growth, or the window regroup). Eltharion is at the riverbank
+  right now because none exists.
+- #15 — vault poison: no fix known; the park/restore workaround
+  procedure must be in the testers hands before they start.
+- #16 — save-on-transition: fix the wiring, or the phase runs under a
+  documented graceful-logout rule so progress is never lost silently.
+
+NOT gates (play-phase work — the phase exists to close them):
+#6 examine (headline fix), #7 native walking (bridge covers),
+#8 DM avatar visibility (witness-completeness only, per Tim not a
+blocker), #10 casting proof, #11 use-bit discrimination, #12 doors,
+#13 created-character re-entry, #14 rest witness, #17 tell by-name,
+#18 party-list reply, #19 level-up silent verdict, #20 welcome name,
+#21 parser misread, #23 DM seat hardening (proceeds in parallel).
