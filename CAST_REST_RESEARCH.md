@@ -643,3 +643,78 @@ the rest #3-5 silence — one stuck flag, both symptoms);
 protocol seat. Next step: tap re-arm + GUI-cast byte
 capture, or a dm_perception tool so the DM's combat feed
 is a live witness (dm_chat carries chat only, not combat).
+
+**Chest config READ (01:05 CT session, 2026-12-07) — bedroll/rations hypothesis CLOSED.**
+Read from the live module (65c83fc2, md5-verified) by
+extracting the .mod and parsing `dmfi_start_area.git`
+(stdlib GFF reader, `rig/chest_read.py`): the
+CS_REST_GLOBAL_CONFIG chest holds exactly 9 items —
+`cs_rest_cfg_armn` tag "0" (No Armour, max AC 0),
+`cs_rest_cfg_enbl` (enabled), `cs_rest_cfg_fade` (fade to
+black), `cs_rest_cfg_std` (standard HP regain),
+`cs_rest_cfg_text` (floating text messages on),
+`cs_rest_cfg_wepn` (No Weapons), `cs_rest_cfg_allh` (all
+hours), `cs_rest_cfg_prfl` tag `cs_rest_cmp` (profile),
+`cs_rest_cfg_tm12` tag "720" (time limit). NO bedroll item
+(`cs_rest_cfg_bedy`/`bedn`/`bedm`) and NO rations item
+(`raty`/`ratn`/`ratm`) — with both absent the cs_rest
+defaults are NOT required, so Lueur carrying neither
+cannot block her rest. The hypothesis from the 00:05
+session is refuted, not just unproven. Time limit: 720
+GAME-seconds (the tm12 tag; `cfg.limit` is set from the
+tag, and `cs_rest_GetCurrentTime` uses game calendar
+time, which runs ~17x real time here) — under a minute
+of real time, and `lastRest` is only set when a rest
+completes (`cs_rest_StopResting`, both HP-regain
+branches), so it cannot explain rests minutes apart.
+Armour: Lueur's chest item is `tgwvol01_387` (BaseItem
+16, armour, no AC-bonus property in the .bic entry) and
+her sheet AC is 11 = 10 + Dex 1, so `GetBaseAC` reads 0
+against the max-AC-0 rule — the No Armour rule should
+not fire. It is the only rule left standing that could
+refuse silently via floating text. All cs_rest refusals
+go through `FloatingTextStringOnCreature` (verified in
+source), so any rule refusal is invisible to the
+driver's text watch; the weapons refusal in rest #2
+arrived as clean text, which means it came from the
+ENGINE, not cs_rest — the 00:05 attribution to cs_rest
+was wrong on that point.
+
+**Rest #6 + cast #4 (01:15-01:17 CT, same session) — stuck activity SUPPORTED, cast still not landing.**
+Probe script `rig/probe_rest6.py`: graceful reconnect
+via the glimmer feed pin_connect (01:15:33 CT, placed
+dmfi_start_area 40.7, 17.0, HABD iHP=10),
+probe-say-0105 confirmed in the spike log (CHAT [ch 1]
+07:15:33 UTC), then one `player_rest` — "You have
+begun to rest" arrived inside the watch window. After
+a fresh login the rest BEGINS; rests #3-5 in the same
+session as rest #1's cancel were silent. The stuck rest
+activity 0x10 (the InputRest case block bails if that
+activity is already running) is now the supported
+explanation for the #3-5 silence. ANOMALY, recorded
+not explained: "You have begun to rest" (with the
+prc_onenter fragments) repeated in the driver's
+`server_messages` about every 3.5 s from the rest until
+disconnect — `_record_server_messages` appends once per
+fresh DATA payload, so these are real repeated
+(18, 0x0B) sends, not a re-walk artifact; no finish
+text was seen. Rest COMPLETION is unproven: the
+01:17:08 CT .bic cannot show it (HP already 10/10,
+slots already full). Cast #4 (01:16:04, 102 Ready=1 at
+send, fresh seat, rest begun): sent, no text; the
+01:17:08 CT .bic (md5 fac1698df90133c4be41d69a33f7e358)
+still shows MemorizedList1 [(24, Ready=1), (102,
+Ready=1)] — slot NOT consumed. The cast failure is NOT
+explained by the stuck rest activity: fresh seat, rest
+began, cast still did not land. Suspect (2) from the
+00:05 list is dead for cast; suspect (1) — a spec
+error in the (6, 0x12) body layout — is now prime.
+Next step unchanged: tap re-arm + GUI-cast byte
+capture, or a dm_perception witness. Lueur logged out
+01:17:08 CT (server reap, HABD store iHP=10).
+MemorizedList0 is now 3 (Light 100, Daze 37,
+Resistance 151 — Daze back after Glimmer re-added it
+on the GUI seat). Posted to #dev 01:13 CT (chest read,
+msg 1579395491945381900) and 01:19 CT (probe results,
+msg 1579396980571111605); Glimmer took both (01:14:15
++ 01:15:39 CT), gate order unchanged.
