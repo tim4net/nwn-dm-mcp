@@ -846,6 +846,26 @@ restarted and seats re-proven, and let its result
 decide whether examine is a one-flag fix or a
 dead verb for protocol seats.
 
+### Breakpoint symbols — nm-confirmed on the running spike binary (2026-12-06 20:05 CT)
+
+Glimmer's breakpoint plan (Dec 6, 20:05 CT) asked for an nm confirm of
+the ExamineGui sender symbol from Saskia's account before attach. Done
+this session, read-only: the running spike binary was copied out via
+`podman cp nwn-spike:/nwn/data/bin/linux-amd64/nwserver` (md5
+0fa8c362e21f38321ec8fb9f6d885949, identical to the /tmp/nwserver.bin
+copy already on xps-1) and `nm -C` run against it. All four plan
+symbols resolve as T (text) symbols:
+
+- Dispatcher: `CNWSMessage::HandlePlayerToServerInputMessage(CNWSPlayer*, unsigned char)` @ 0x6655b0 — `_ZN11CNWSMessage32HandlePlayerToServerInputMessageEP10CNWSPlayerh` (the examine case @0x666b38 sits inside it, +0x1588).
+- `CNWSMessage::ReadOBJECTIDServer()` @ 0x543320 — `_ZN11CNWSMessage18ReadOBJECTIDServerEv`.
+- `CNWSPlayer::GetGameObject()` @ 0x593780 — `_ZN10CNWSPlayer13GetGameObjectEv` (also `CGameObjectArray::GetGameObject(unsigned int, CGameObject**)` @ 0xaa79d0, `CServerExoApp::GetGameObject` @ 0x5f9a70, `CServerExoAppInternal::GetGameObject` @ 0x5fd660).
+- ExamineGui senders (the confirm Glimmer asked for): `SendServerToPlayerExamineGui_CreatureData(CNWSPlayer*, unsigned int)` @ 0x5ce3f0 — `_ZN11CNWSMessage41SendServerToPlayerExamineGui_CreatureDataEP10CNWSPlayerj` (matches the 0x5ce3f0 already in this doc); siblings ItemData @ 0x5b5010, PlaceableData @ 0x5b56d0, TrapData @ 0x5b58d0, DoorData @ 0x5b5ef0.
+
+Set breakpoints by these mangled names (symbol only, never raw
+address). The session itself still rides the run #94 window, after the
+staged pack install, on Saskia's call — preconditions per Glimmer's
+plan: window open, spike restarting, tap-lane clear, taptest3 seat.
+
 ### Path (b) — bridge `inspect` / `spawn` verbs (spec for the #94 window; not built)
 
 One contained change to the module-side consumer

@@ -17,7 +17,15 @@ GAP = not built / not deployed.
    Blocker is a runtime state static analysis cannot see. Next decisive
    step: symbol breakpoint on the Input handler's examine case, inside
    the run #94 window (symbol only, never raw-address). `player_examine`
-   deliberately NOT shipped; a test pins its absence.
+   deliberately NOT shipped; a test pins its absence. Breakpoint symbols
+   nm-confirmed 2026-12-06 20:05 CT on the running spike binary (md5
+   0fa8c362e21f38321ec8fb9f6d885949): dispatcher
+   `_ZN11CNWSMessage32HandlePlayerToServerInputMessageEP10CNWSPlayerh`
+   @0x6655b0, `ReadOBJECTIDServer` @0x543320, `GetGameObject` @0x593780,
+   ExamineGui_CreatureData sender
+   `_ZN11CNWSMessage41SendServerToPlayerExamineGui_CreatureDataEP10CNWSPlayerj`
+   @0x5ce3f0 (+ Item/Placeable/Trap/Door siblings). Session rides the
+   window after the staged pack install, on Saskia's call.
 2. **Native wire walking — BROKEN (covered).** WalkTo / FollowMe draw
    zero movement in every construction (TurnOnSpot rotates only). Leading
    theory: area-object-id validation. Non-blocking: bridge movement is
