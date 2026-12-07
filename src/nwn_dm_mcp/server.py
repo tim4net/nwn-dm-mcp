@@ -519,6 +519,112 @@ def tool_dm_chat(args):
     return _tool_chat(CTX.session, "DM", args)
 
 
+def tool_dm_perception(args):
+    """The DM session's perception: the same snapshot
+    player_perception serves for the player seat, read
+    from the DM's wire instead - the in-world roster,
+    the live object stream ((5, 1) game-object updates),
+    positions of speakers heard, and the server text
+    messages (18, 0x0b) the DM has heard.
+
+    This is the cast probe's DM-side witness: the DM
+    seat was in range for the cast attempts, and
+    dm_chat carries chat only, not combat - so a cast
+    line, if the server sends one, can only show here,
+    in the server texts (or as a change in the object
+    stream). The tool reports exactly what the DM
+    session heard; it does not claim combat text rides
+    the (18, 0x0b) channel - whether it does is the
+    open question this tool exists to answer
+    (CAST_REST_RESEARCH.md, cast #3/#4)."""
+    st = CTX.session.status()
+    if st["state"] == "disconnected":
+        raise ToolError("the DM session is not connected; "
+                        "perception needs a live session")
+    snap = CTX.session.perception_snapshot()
+    lines = [
+        f"Perception for the DM session "
+        f"({snap['server_name'] or '(unnamed server)'}, "
+        f"module: {snap['module'] or '?'}), "
+        f"state {snap['state']}."]
+    own = snap["own"]
+    lines.append(
+        f"DM character: {own['name'] or '(unknown)'} "
+        f"(resref {own['resref'] or '?'}, object "
+        f"{own['object_id'] and hex(own['object_id']) or '?'}). "
+        "The DM session has no own position on the wire - "
+        "positions below are other creatures', or "
+        "speakers' at the moment they spoke.")
+    lines.append(f"Characters in-world "
+                 f"({len(snap['characters'])}):")
+    for e in snap["characters"]:
+        lines.append(
+            f"- {e['name']} (object "
+            f"0x{e['object_id']:08x}, class {e['class_id']}, "
+            f"reported {e['age_s']} s ago)")
+    if snap.get("objects"):
+        names = {e["object_id"]: e["name"]
+                 for e in snap["characters"]}
+        lines.append(
+            "Object stream (LIVE, from (5, 1) game-object "
+            "updates - event-driven: a position is where "
+            "the object was when it last changed, not a "
+            "continuous feed):")
+        for o in snap["objects"]:
+            label = names.get(o["object_id"])
+            head = (f"- {label} " if label else "- ")
+            head += f"object 0x{o['object_id']:08x} " \
+                    f"({o['kind']})"
+            if o["position"] is not None:
+                x, y = o["position"]
+                head += f" @ ({x}, {y})"
+                if o["target"] is not None:
+                    tx, ty = o["target"]
+                    head += f" -> moving to ({tx}, {ty})"
+            else:
+                head += " (no position reported)"
+            head += f" - updated {o['age_s']} s ago"
+            lines.append(head)
+    if snap["heard_positions"]:
+        lines.append("Heard positions (speakers, at the "
+                     "moment they spoke):")
+        for h in snap["heard_positions"]:
+            x, y, z = h["position"]
+            lines.append(
+                f"- {h['speaker_name'] or h['speaker_id']} "
+                f"@ ({x}, {y}, {z}) via {h['channel']} "
+                f"{h['age_s']} s ago: \"{h['text']}\"")
+    if snap["server_texts"]:
+        lines.append("Server texts heard:")
+        for t in snap["server_texts"]:
+            lines.append(f"- ({t['age_s']} s ago) {t['text']}")
+    else:
+        lines.append("Server texts heard: none yet on this "
+                     "session.")
+    lines.append(
+        f"Stream: area_loaded_sent="
+        f"{snap['stream']['area_loaded_sent']}, "
+        f"(54, 2) ticks={snap['stream']['ticks_54_2']}, "
+        f"(5, 1) object messages="
+        f"{snap['stream'].get('object_messages_5_1', 0)}, "
+        f"module_loaded_sent="
+        f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.append(
+        "Witness note: server texts are the (18, 0x0b) "
+        "module/server text channel - on-enter notices, "
+        "script feedback, engine notices such as 'You have "
+        "begun to rest'. A cast that produced no line here "
+        "is not, on its own, proof the cast never started: "
+        "whether combat text rides this channel for a "
+        "protocol DM seat is the open question (the "
+        "(6, 0x12) body-layout suspect is still prime), "
+        "and the .bic after logout stays the slot witness. "
+        "No static area directory is appended here - the "
+        "DM's current area is not tracked on the wire "
+        "(that section is a player-seat feature).")
+    return _text("\n".join(lines))
+
+
 def tool_player_chat(args):
     return _tool_chat(CTX.player, "player", args)
 
@@ -1962,6 +2068,31 @@ TOOLS = [
             "required": ["target_tag"],
         },
         "handler": tool_inspect,
+    },
+    {
+        "name": "dm_perception",
+        "description": "What the DM session can currently "
+                       "perceive: the in-world roster (names, "
+                       "classes, object ids - no positions), "
+                       "the live object stream ((5, 1) "
+                       "game-object updates, elicited by "
+                       "(3, 2) ModuleLoaded: other creatures' "
+                       "positions as they change, with "
+                       "movement targets, plus the area's "
+                       "object ids), positions of speakers "
+                       "heard (full-form chat carries the "
+                       "speaker's true position), server text "
+                       "messages (18, 0x0b), and the stream "
+                       "state. The cast probe's DM-side "
+                       "witness: dm_chat carries chat only, "
+                       "not combat - a cast line, if the "
+                       "server sends one, can only show in "
+                       "the server texts here. The tool "
+                       "reports exactly what the DM session "
+                       "heard; it does not claim combat text "
+                       "rides the (18, 0x0b) channel.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_dm_perception,
     },
     {
         "name": "player_connect",

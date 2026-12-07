@@ -140,6 +140,15 @@ Wire-side (the held DM session):
 - `dm_chat` - read the chat the DM session has heard
   (incoming chat parser: major-9 receive, ring buffer with
   ages; `player_chat` is the player-seat twin).
+- `dm_perception` - what the DM session can currently
+  perceive: the in-world roster, the live object stream,
+  positions of speakers heard, server text messages
+  (18, 0x0b), and the stream state. The cast probe's
+  DM-side witness: dm_chat carries chat only, not combat,
+  so a cast line, if the server sends one, can only show
+  in the server texts here. Reports exactly what the DM
+  session heard; it does not claim combat text rides the
+  (18, 0x0b) channel.
 
 Bridge-side (rows in the world DB's `bridge_action_queue`,
 executed or refused by a server-side consumer on its heartbeat):

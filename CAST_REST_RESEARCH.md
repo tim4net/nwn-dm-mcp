@@ -718,3 +718,38 @@ on the GUI seat). Posted to #dev 01:13 CT (chest read,
 msg 1579395491945381900) and 01:19 CT (probe results,
 msg 1579396980571111605); Glimmer took both (01:14:15
 + 01:15:39 CT), gate order unchanged.
+
+## 2026-12-07 01:35 CT campaign session — dm_perception BUILT (the witness, not the capture)
+
+The open G1 item after cast #4 is the witness fork: tap
+re-arm + GUI-cast byte capture, OR a dm_perception
+witness. The tap path is gated on a fresh spike boot
+inside the #94 window (arm rule: first attach only,
+at a fresh boot, seats re-proven) and on a GUI seat
+casting — Glimmer's GUI seat is down and the crew is
+offline in quiet hours, so no fresh boot is due this
+session. The witness path is desk work, so it was
+built now.
+
+`dm_perception` (server.py + registry + README +
+tests/test_dm_perception.py): the DM session's
+perception snapshot, mirroring player_perception —
+roster, live object stream, heard positions, and the
+server texts (18, 0x0b) the DM has heard, plus the
+stream state. No session/protocol change was needed:
+DMSession already records (18, 0x0b) via
+_record_server_messages and serves it in
+perception_snapshot(); the tool only exposes it.
+Verified at session level with the same Dec 3 spike
+captures as test_perception (a bare DMSession records
+the server text + tick identically). The tool text is
+honest about the open question: it reports exactly
+what the DM heard and does NOT claim combat text
+rides (18, 0x0b) — whether it does is what the tool
+exists to answer. The .bic after logout stays the
+slot witness. Suite 30/30 (29 + the new test).
+Deploy rides the next DM-driver restart (drift-aware
+port, same pattern as player_cast/player_memorize);
+the live read of the DM's ring — including whether
+anything from the 01:16 CT cast #4 window survives
+in it — rides the deploy.
