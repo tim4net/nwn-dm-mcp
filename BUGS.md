@@ -1,0 +1,116 @@
+# Gui-less client — open bug / gap list
+
+Consolidated 2026-12-06 at Tim's direction ("get everybody off the GUIs;
+test the gui-less clients until they work perfectly"). Before this file,
+the gaps lived scattered across INTERACT.md, CAST_REST_RESEARCH.md,
+TESTING.md, PLAYER.md and INWORLD.md. This is the single working list
+for the parity program. Status key: BROKEN = proven not working,
+UNPROVEN = built, not yet witnessed live, QUIRK = works with a caveat,
+GAP = not built / not deployed.
+
+## Does not work yet
+
+1. **Examine (6,0x05) — BROKEN.** ~470 sends across three probe passes,
+   three wire constructions, zero (0x1B) replies — including against a
+   proven-valid creature oid from a second protocol seat. Target validity
+   exonerated; every static link re-verified against the running binary.
+   Blocker is a runtime state static analysis cannot see. Next decisive
+   step: symbol breakpoint on the Input handler's examine case, inside
+   the run #94 window (symbol only, never raw-address). `player_examine`
+   deliberately NOT shipped; a test pins its absence.
+2. **Native wire walking — BROKEN (covered).** WalkTo / FollowMe draw
+   zero movement in every construction (TurnOnSpot rotates only). Leading
+   theory: area-object-id validation. Non-blocking: bridge movement is
+   the production path and is proven (arrival delta 3.99 m).
+3. **DM avatar does not surface to player seats — BROKEN.** Cycling the
+   DM seat while a protocol seat watched the Hall produced no (5,1)
+   entry for Merrick; the DM's shouts are not heard by the DM session's
+   own roster path either. DM roster is cleartext poll only.
+4. **DM bridge actions refused — BROKEN (module side).** dm_spawn /
+   dm_jump queue rows the current module build's bridge consumer refuses
+   ("unknown action", rows 170/171). The consumer's verb set is exactly
+   move / speak / follow / wait / attack. Growing the consumer is what
+   unlocks DM jump/spawn (and the Eltharion riverbank regroup).
+
+## Built, not yet proven live
+
+5. **Casting (6,0x12) — UNPROVEN on the protocol client.** Builders +
+   session methods shipped, spec-pinned tests green. The only live cast
+   attempt was Glimmer's GUI seat (Dec 6): the Mage Armor slot WAS
+   consumed per the disconnect .bic, but buff application is unwitnessed
+   and it was not a protocol-seat cast. Clean proof still owed: protocol
+   seat casts, then rest, then logout + vault witness. NOTE: Lueur has
+   no Mage Armor memorized now — a re-run needs a rest first.
+6. **Use left_click discrimination — UNPROVEN.** Bit bytes 0x40, 0x00 and
+   0x80 each queue a Use (mask-0x42 action-state record naming the
+   target); 0xC0 takes the close-inventory branch and queues nothing.
+   Which of 0x40 / 0x00 truly carries left_click is unpinned — the
+   distinguishing witness is the CScriptEvent 0x2a on a scripted target.
+   The bridge `inspect` verb (packed in the staged window module) buys
+   the Heroes' Stone oid for that test.
+7. **ChangeDoorState (6,0x03) — UNPROVEN.** Handler mapped (OBJECTID +
+   WORD animation → AddCloseDoorAction); the WORD enum is unknown and
+   never swept. Gated on a door oid (bridge inspect buys it) + Use
+   landing.
+8. **Created-character re-entry — UNPROVEN.** A character built offline
+   and uploaded by the protocol client (tediagine, taptest3) has never
+   been re-entered via (02,0x11) direct load. Earlier attempts were
+   refused at BNCS (ghost login); the vault poison below is a co-cause.
+   Retest is unblocked (poison workaround: move the .bic out, restore
+   after).
+9. **Rest completion witness — UNPROVEN.** Rest (6,0x0D) is proven live
+   ("You have begun to rest", completion = feedback 19 at 11.57 s, fade
+   failsafe pinned to cs_rest's +25.0 s fallback). The .bic witness (HP /
+   spell uses restored) still requires a logout + vault read on a
+   spellcasting seat — not yet done. Witness HP from HABD / in-world
+   sheet, never the .bic HP field (stale).
+
+## Quirks and known defects
+
+10. **Vault-list poison — cause unknown.** A server-saved .bic can
+    suppress its account's entire vault list (the (11,02) list never
+    arrives; logins stall in the lobby). Confirmed on taptest3
+    (tediagine.bic) and on glimmer's account (capturethrowaway.bic and
+    legalplayer1.bic each independently suppress it). Offending files
+    are parked, preserved, restorable in seconds. Why they poison the
+    list is an open question.
+11. **Save-on-area-transition missing.** Location saves fire on
+    heartbeat / logout only; a kill-exit skips the logout save and loses
+    the transition. PR #22 hook shape decided; PR #26 settled the Events
+    shape (NWNX_ON_SERVER_SEND_AREA_AFTER); wiring is still owed.
+12. **Tell by-name is a dead end.** Tell works by-id only (DWORD 0-based
+    server player slot). Documented limitation, not a regression.
+13. **Party list answer unreliable.** The (14,1) party-list reply
+    reports zero members with a party actually formed. Party invite /
+    accept / party chat are proven; the list reply is not a witness.
+14. **Level-up verdict can be silent.** Levels apply (ground truth is
+    the .bic LvlStatList) with NO (1D,01) confirmation frame observed on
+    the protocol wire in either proven run. `level_up()` reports
+    confirmation success / failure / None; no-verdict ≠ failure.
+    Residual anomaly: Glimmer's 72-byte Wizard capture carries one extra
+    0x00 at body offset 9 vs the shipped builder; a fresh capture next
+    time Lueur levels would settle it (soft ask, non-blocking).
+15. **DM welcome name bug.** The in-game DM welcome greets Tim's tablet
+    character as account "zaftab" instead of character name "zaf rendar"
+    (name-resolution timing). Fix before his next join.
+16. **Use parser misread (cosmetic).** For the mask-0x42 action-state
+    record, the object-stream parser's derived "target" field is a known
+    misread of the embedded oid group. TODO recorded in INTERACT.md.
+
+## Deployment / hardening gaps
+
+17. **player_use / player_rest not deployed to xps-1.** Shipped in repo
+    (commit 1f11cbd, suite green); the patch dry-runs clean against the
+    deployed tree, plus two scoped additive ports for rest. Activation
+    requires restarting every long-running seat consumer — rides the
+    run #94 window restart.
+18. **DM seat hardening owed.** DM driver daemon systemd unit +
+    staleness detection (from the Dec 4 crash repair) not yet built.
+19. **Deployment drift.** xps-1's deployed src/ tree diverges from repo
+    HEAD — do not overwrite it without a seat-migration plan.
+
+## Migration note (Tim, 2026-12-06)
+
+Everybody comes off the GUI seats; the gui-less clients get tested
+against this list until it is empty. GUI seats remain only as test
+witnesses where a GUI capture is the evidence (e.g. item 14's anomaly).
