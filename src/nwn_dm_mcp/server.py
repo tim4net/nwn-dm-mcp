@@ -2446,13 +2446,17 @@ TOOLS = [
                        "mask-0x42 record naming the target "
                        "- and reports it when seen; no "
                        "witness is not proof of failure "
-                       "(acceptance is server-side). Ships "
-                       "on queue-level proof (2026-12-06); "
-                       "the walk/effect witness on a "
-                       "non-colocated or scripted target "
-                       "is still owed. There is no "
-                       "player_examine tool: examine stays "
-                       "unproven by design (INTERACT.md).",
+                       "(acceptance is server-side). "
+                       "Execution-proven in-range on "
+                       "creature + placeable targets "
+                       "(INTERACT.md pass 9); far Use is "
+                       "blocked on client locomotion (the "
+                       "native-walk gap). There is no "
+                       "player_examine tool yet: examine "
+                       "replies now record live "
+                       "(INTERACT.md pass 10); the panel "
+                       "body parser is the next leg "
+                       "(Glimmer's lane).",
         "inputSchema": {
             "type": "object",
             "properties": {
