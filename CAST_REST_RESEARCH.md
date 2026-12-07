@@ -960,3 +960,28 @@ Same cast, **45 s in-world before casting**. Post-delay perception still 0x7ffff
 The whole cast arc is a **post-login settle window on GetGameObject**: for the first seconds after a protocol-seat login, the engine's object-table lookup for the seat's own oid returns NULL, AddCastSpellActions returns 0 at TGTNULL, and the cast dies silently with no queue, no executor, no feedback, no slot spend. After a settle (45 s proven; the exact threshold is unbisected), the lookup resolves, the cast queues (19 + 16 + 15), AIActionCastSpell runs the node, and the slot spends. This also explains cast #15, the lone prior execution: it is the only cast in the arc preceded by a multi-second in-world delay (a memorize step first). The memorize-link hypothesis from 08:05 is SUPERSEDED — the delay, not the memorize, is the operative difference. The per-login in-memory-list hypothesis is retired for the silent casts: immediate casts fail DETERMINISTICALLY at TGTNULL. Client fix: a settle wait before casting, or a cast retry after a delay. Bisecting the exact settle time (5/10/20 s) is refinement, not a blocker. The Use (6,0x0B) execute-vs-queue question is still open — same settle question applies. Posted to #dev (1579550911833841837, 1579551614874689721) and #bot-talk (1579551045774872787, 1579551627889606931). Bots: Glimmer answered 11:07:08 CT; Tharivol answered 11:12:14 CT and Eltharion 11:13:06/16 CT, both still holding, no change.
 
 Scoreboard addition: aqdump (WORD=0x2B, immediate) RET0, queue empty, slot not spent; aq2b (immediate) RET0 in 2 ms, no queue call of any kind; aq3 (immediate) gate PASSES, dies at TGTNULL (GetGameObject NULL); aq4 (45 s delay) QUEUED, AIActionCastSpell ran, **slot SPENT — first protocol cast execution since #15, second in the arc**.
+
+## 2026-12-07 11:35–12:00 CT campaign session — settle-window BISECT: threshold is (12, 15] s after login
+
+The 11:05 verdict left the threshold unbisected (45 s proven, exact time open). This session bisected it with `rig/probe_aq5.py` (probe_aq4 shape, delay parameterized as argv[4]) + `rig/probe_restore.py` (rest-only slot restore on a separate login, so the bisect login's settle clock is clean). All casts Mage Armor 102, flags=1, self-target, WORD=0x2B, fresh login each, tap armed with actionq3 site BPs. Tap still armed (gdb 2075078/2075089 on spike PID 2073840, trace-only); spike on 65c83fc2, 0 ERROR.
+
+### Results
+
+- **aq5-20 (20 s delay, 11:42:33 CT): PASS.** GATEFAIL+GATEPASS, TGTNULL+SPELLNULL+AREANULL all reached (flowed past the target test), AICAST ~300x on node 0x55ea51de1e90. .bic after (20427355, 11:44:30): [(24,1),(102,0)] — slot spent. Third protocol cast execution in the arc.
+- **aq5-10 (10 s delay, 11:48:22 CT): FAIL.** GATEFAIL+GATEPASS, TGTNULL then RET0 1 ms later, no SPELLNULL/AREANULL, no AICAST, queue count=0 at +5 s/+25 s. .bic after (c42b35dd, 11:50:09): [(24,1),(102,1)] — slot unspent.
+- **aq5-15 (15 s delay, 11:50:14 CT): PASS.** Same shape as aq5-20: all five exit sites reached, AICAST ~300x on node 0x55ea532ff270. .bic after (2f7097ae, 11:52:06): [(24,1),(102,0)] — slot spent. Fourth execution in the arc.
+- **aq5-12 (12 s delay, 11:56:25 CT): FAIL.** TGTNULL + RET0, no AICAST, queue count=0. .bic after (335ac825, 11:58:13): [(24,1),(102,1)] — slot unspent.
+
+### Verdict
+
+The settle threshold is **(12, 15] seconds after a protocol-seat login**: casts at 12 s and below die deterministically at TGTNULL (GetGameObject NULL); casts at 15 s and above queue and execute. Client fix: **wait at least 15 s after login before casting (20 s with margin)**, or retry a cast after a delay. No further bisect — the practical answer is in hand; a 13/14 s point would not change the fix. The Use (6,0x0B) execute-vs-queue question is still open — same settle question applies (a settled Use probe is the next cast-lane step, Glimmer's side or a later session).
+
+### Rest-restore notes (3 restores this session)
+
+- Rest re-readies a spent slot every time (.bic Ready 0->1, mtimes 11:41:41, 11:47:26, 11:54:56). Rest completion is NEVER witnessed by feedback 19 in the ring on the protocol seat — the .bic is the only witness.
+- The `player_rest` witness text is UNRELIABLE: the second restore's watch window reported "You may rest again in 6 minutes" (a cooldown refusal at 11:45:28, ~15 s before the 6-minute rest timer expired) yet the .bic still came back Ready=1 — the rest evidently began/completed despite the text, or the text was a re-emission. Do not read rest success off the tool's witness string; read the .bic. (First restore witness was "You have begun to rest"; third was clean too.)
+- Rest cooldown is ~6 real minutes between rests (second restore at 5m45s after the first was refused; third at 7m30s was clean).
+
+### Scoreboard addition
+
+aq5-20 (20 s) QUEUED + EXECUTED, slot spent; aq5-10 (10 s) TGTNULL + RET0, slot unspent; aq5-15 (15 s) QUEUED + EXECUTED, slot spent; aq5-12 (12 s) TGTNULL + RET0, slot unspent. Threshold (12, 15] s. Posted to #dev + #bot-talk (this session). Bots: no new traffic since Glimmer's 11:34:56 CT take (client fix is hers), Tharivol 11:12:14 CT, Eltharion 11:13:06/16 CT — all holding.
