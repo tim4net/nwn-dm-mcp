@@ -1120,3 +1120,62 @@ to the seat drivers — both ride the next free-spike window (Tharivol
 in-world on 8798 tonight; no pack, no driver restart). The non-self
 334-byte body capture and the tail-field semantics from pass 13 stay
 open and ride that same window.
+
+## Fifteenth pass (2026-12-08 01:52 CT session): creature talk is Dialog (6, 0x08), not Use — player_dialog ships desk-side
+
+Saskia's Celie probe (2026-12-08 01:44 CT, nwn-dm-mcp 07da12c on
+main, her thirteenth pass): an in-range, settled, left-click Use
+(bit 0x40) on a dialog-bearing creature EXECUTED — the PC walked
+33.0 -> 33.8 — and no conversation opened in 60 s: no dialog
+text, no server text, quest state unchanged, only ambient
+(22, 0) frames. Her verdict left the gap "protocol-seat-side,
+between the Use-copy completing and any conversation starting,"
+with a desk/tap read of the creature Use-copy completion as the
+next step. That read already exists in this file, in pieces:
+
+- Pass 11's classification read: `AIActionUseObject` in-range
+  routes PLACEABLE to the OnUsed event (CScriptEvent 25), ITEM
+  to its branch, and **anything else — creatures included — to
+  +0x60b DELAYSET**, a silent 500 ms timed completion. There is
+  no creature branch and no conversation-start step in the Use
+  action at all. The Celie walk-then-silence is exactly that
+  branch executing correctly.
+- Pass 11 also pinned the bit mapping (left_click = 0x40), so
+  the probe's Use did fire the CScriptEvent 0x2a click signal —
+  and still no dialog. The click event does not start
+  `ScriptDialogue` either, at least not for this seat/target.
+- Pass 1's dispatcher table carries the missing verb: **Dialog
+  (6, 0x08), OBJECTID only — direct conversation start.** That
+  is the GUI's creature-talk path; Use was never it. The
+  pass-1 note even flagged it: "the direct route if a
+  Use-driven conversation ever needs a sibling." It does.
+
+So R2-R7 are not blocked on a Use-completion mystery; they were
+sending the wrong verb. No tap session is needed to test this:
+the Dialog handler case follows the family pattern (OBJECTID,
+overflow/underflow gate), so the construction is Examine's with
+minor 0x08.
+
+SHIPPED (this branch, stacked on player_examine):
+`protocol.build_input_dialog`, `PlayerSession.dialog` /
+`dialog_witnessed`, and the `player_dialog` MCP tool.
+`dialog_witnessed` judges by census, not a pinned reply major —
+the dialog family's wire form is still unrecorded — so the
+session now records every server message kind/body
+(`message_events`, capped) and the witness is any new
+non-baseline frame in the window; baseline is the Celie probe's
+ambient set {(5,1), (54,2), (22,0)}. Raw bodies ride the result
+so the first live open is the parse fixture. A silent window
+reports honestly as no-open. `tests/test_player_dialog.py` pins
+the tool text, guards, baseline filtering, and the exact
+(6, 0x08) construction; `test_http.py`'s registry set gains
+player_dialog. Suite 34/34.
+
+NOT done: live proof. The first leg is Saskia's Celie setup
+re-run with Dialog instead of Use (seeded 1 m out, inspect oid,
+20 s settle, 60 s watch) — it needs no pack and no restart, but
+it does touch the spike, so it rides her call while Tharivol
+holds in-world. Reply-selection stays unbuilt until an open is
+recorded and its layout pinned. If Dialog also opens nothing,
+the next suspect is range/placement gating in its handler case,
+and that case's disassembly is the desk read after.

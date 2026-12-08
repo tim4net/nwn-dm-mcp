@@ -1090,6 +1090,25 @@ def build_input_examine(object_id: int) -> bytes:
                          + b"\x00")
 
 
+def build_input_dialog(object_id: int) -> bytes:
+    """Dialog (6, 0x08): OBJECTID only - the dispatcher's
+    direct conversation start (INTERACT.md pass 1 table;
+    pass 15 desk read). This is the creature-talk verb:
+    AIActionUseObject's in-range classification routes
+    placeables to the OnUsed event and items to their
+    branch, and everything else - creatures included -
+    to a silent 500 ms DELAYSET completion (pass 11), so
+    a Use on a dialog-bearing creature can never open
+    its conversation (proven live on Celie 2026-12-08,
+    Saskia's probe, 07da12c). Length-fielded with the
+    trailing zero byte, exactly like Examine; the byte
+    is structural. NOT yet live-proven - the first live
+    leg is the Celie re-probe with this verb."""
+    return build_message(0x06, 0x08,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
 def build_input_use_object(object_id: int,
                            bit_byte: int = USE_BIT_LEFT_CLICK
                            ) -> bytes:

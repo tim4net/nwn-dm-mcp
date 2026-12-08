@@ -37,6 +37,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_frame_multi,
                        build_input_cast_spell,
                        build_input_change_door_state,
+                       build_input_dialog,
                        build_input_examine,
                        build_input_memorize_spell,
                        build_input_rest,
@@ -1640,6 +1641,13 @@ class PlayerSession(DMSession):
         # EXAMINE_REPLY_KINDS); the body is the fixture
         # source for the reply layouts (INTERACT.md).
         self.examine_replies = []
+        # Census of server->client messages this connection:
+        # dicts {major, minor, body, at}, capped. The dialog
+        # family's wire form was never recorded (INTERACT.md
+        # pass 15), so dialog_witnessed judges by new
+        # non-baseline kinds in this census rather than a
+        # pinned reply major.
+        self.message_events = deque(maxlen=1000)
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -1657,6 +1665,13 @@ class PlayerSession(DMSession):
         self.login_replies = []
         self.levelup_events = []
         self.examine_replies = []
+        # Census of server->client messages this connection:
+        # dicts {major, minor, body, at}, capped. The dialog
+        # family's wire form was never recorded (INTERACT.md
+        # pass 15), so dialog_witnessed judges by new
+        # non-baseline kinds in this census rather than a
+        # pinned reply major.
+        self.message_events = deque(maxlen=1000)
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -1812,12 +1827,68 @@ class PlayerSession(DMSession):
                         "seen": len(fresh)}
             time.sleep(0.05)
 
+    #: Kinds that arrive on their own cadence in-world and
+    #: never mean a conversation opened: the object stream,
+    #: the periodic (54, 2) tick, and the ambient (22, 0)
+    #: creature traffic the Celie probe recorded (07da12c).
+    DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
+
+    def dialog(self, object_id: int):
+        """Start a conversation (wire (6, 0x08); INTERACT.md
+        pass 15). Dialog is the creature-talk verb: Use on
+        a creature completes silently server-side (the
+        AIActionUseObject DELAYSET branch) and never opens
+        its conversation - proven live on Celie 2026-12-08.
+        Object ids come from the (5, 1) stream or a bridge
+        inspect. NOT yet live-proven."""
+        self._check_in_world("start a dialog")
+        self._raw_queue.put(build_input_dialog(object_id))
+
+    def dialog_witnessed(self, object_id: int,
+                         timeout: float = 6.0) -> dict:
+        """Send Dialog and watch the message census for a
+        conversation opening. The dialog family's reply
+        major/minor is unrecorded, so the witness is any
+        new non-baseline server message in the window
+        (baseline: DIALOG_BASELINE_KINDS). Returns
+        {"opened": bool, "frames": [{major, minor,
+        body_hex, at_s}], "kinds": {"maj,min": count} for
+        every new message, "elapsed_s"}. opened=False is
+        an honest no-open in the window, not proof the
+        send failed; frames carry the raw bodies so the
+        first live open becomes the parse fixture."""
+        self._check_in_world("start a dialog")
+        t0 = time.time()
+        self.dialog(object_id)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            fresh = [e for e in self.message_events
+                     if e["at"] >= t0]
+            kinds = {}
+            for e in fresh:
+                k = f"{e['major']},{e['minor']}"
+                kinds[k] = kinds.get(k, 0) + 1
+            frames = [{
+                "major": e["major"], "minor": e["minor"],
+                "body_hex": e["body"].hex(),
+                "at_s": round(e["at"] - t0, 2)}
+                for e in fresh
+                if (e["major"], e["minor"])
+                not in self.DIALOG_BASELINE_KINDS]
+            if frames or time.time() >= deadline:
+                return {"opened": bool(frames),
+                        "frames": frames, "kinds": kinds,
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            time.sleep(0.05)
+
     def use_object(self, object_id: int, bit_byte: int = 0x40):
         """Use a world object (wire (6, 0x0B); INTERACT.md).
         The server queues AddUseObjectAction: the creature
         walks to the object and fires its used/open
-        behaviour (conversations, placeable OnUsed, door
-        open). bit_byte carries the two ReadBOOLs -
+        behaviour (placeable OnUsed, door open - NOT
+        creature conversations; that is dialog(),
+        pass 15). bit_byte carries the two ReadBOOLs -
         close_inventory at mask 0x80, left_click at mask
         0x40; the default 0x40 is the plain GUI left-click.
         There is no direct reply frame; witness the effect
@@ -2099,6 +2170,19 @@ class PlayerSession(DMSession):
                     "body": payload[off + 7:off + total],
                     "at": time.time()})
 
+    def _record_message_census(self, payload: bytes):
+        """Census every server->client message (major, minor,
+        body capped at 8 KiB) for dialog_witnessed; the
+        dialog reply family is unrecorded, so the census is
+        how its first live open gets captured."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            self.message_events.append({
+                "major": maj, "minor": mino,
+                "body": payload[off + 7:off + total][:8192],
+                "at": time.time()})
+
     def _record_login_replies(self, payload: bytes):
         """Record the login family's verdict messages:
         (02, 05) Confirm, (02, 06) Deny, (02, 12)
@@ -2121,6 +2205,7 @@ class PlayerSession(DMSession):
         self._record_object_stream(payload)
         self._record_levelup(payload)
         self._record_examine_replies(payload)
+        self._record_message_census(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
