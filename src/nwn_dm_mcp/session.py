@@ -52,6 +52,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        frame_checksum,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
+                       parse_examine_reply,
                        parse_feedback_message, parse_frame,
                        parse_object_update,
                        parse_play_module_character)
@@ -1762,6 +1763,54 @@ class PlayerSession(DMSession):
         from the (5, 1) stream (object_stream_snapshot)."""
         self._check_in_world("examine an object")
         self._raw_queue.put(build_input_examine(object_id))
+
+    def examine_witnessed(self, object_id: int,
+                          timeout: float = 4.0) -> dict:
+        """Examine an object and wait for its ExamineGui
+        reply (major 0x1B). Returns {"replied": bool,
+        "reply": parsed reply dict or None, "elapsed_s",
+        "seen": new replies observed in the window}.
+
+        A reply matches when its target oid equals the
+        requested id modulo the wire high bit (the stream
+        carries 0x7FFFFFF5-style ids, reply bodies the
+        0xFFFFFFF5 form). Creature replies carry the
+        parsed "panel" (protocol.parse_examine_reply);
+        other kinds carry their extracted strings and raw
+        hex. No reply in the window is reported honestly
+        as replied=False - it is not proof the send
+        failed (the frame queues on the hold loop), but
+        examine replies are immediate when they come:
+        non-self examine proved 3/3 live 2026-12-07
+        (INTERACT.md pass 14)."""
+        self._check_in_world("examine an object")
+        mark = len(self.examine_replies)
+        want = object_id & 0x7FFFFFFF
+        t0 = time.time()
+        self.examine(object_id)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            fresh = list(self.examine_replies[mark:])
+            for rec in fresh:
+                payload = (b"P\x1b" + bytes([rec["minor"]])
+                           + b"\x00\x00\x00\x00"
+                           + rec["body"])
+                parsed = parse_examine_reply(payload)
+                if parsed is None:
+                    continue
+                if parsed.get("target_oid", 0) \
+                        & 0x7FFFFFFF == want:
+                    return {
+                        "replied": True, "reply": parsed,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "seen": len(fresh)}
+            if time.time() >= deadline:
+                return {"replied": False, "reply": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "seen": len(fresh)}
+            time.sleep(0.05)
 
     def use_object(self, object_id: int, bit_byte: int = 0x40):
         """Use a world object (wire (6, 0x0B); INTERACT.md).

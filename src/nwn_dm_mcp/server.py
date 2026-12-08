@@ -27,6 +27,7 @@ Tools:
                             player_status, player_say,
                             player_chat, player_invite,
                             player_accept, player_use,
+                            player_examine,
                             player_rest, player_cast,
                             player_memorize
 
@@ -1602,6 +1603,70 @@ def tool_player_use(args):
     return _text("\n".join(lines))
 
 
+def tool_player_examine(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_examine needs integer "
+                        "'object_id' - the target's game "
+                        "object id (from player_perception's "
+                        "object stream or the roster)")
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        res = CTX.player.examine_witnessed(
+            oid, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Examine sent on the player session (wire "
+        f"message 6/05, target object 0x{oid:08x}). "
+        "No action is queued and the creature does not "
+        "walk; the reply is an ExamineGui frame "
+        "(major 0x1B)."]
+    if not res["replied"]:
+        lines.append(
+            f"No matching examine reply within "
+            f"{timeout:g} s ({res['seen']} new examine "
+            "repl"
+            + ("y" if res["seen"] == 1 else "ies")
+            + " seen in the window). That is not proof "
+            "the send failed - it queues on the hold "
+            "loop - but replies are immediate when they "
+            "come (non-self examine 3/3 live 2026-12-07, "
+            "INTERACT.md pass 14); check the object id "
+            "is live in the stream and retry.")
+        return _text("\n".join(lines))
+    reply = res["reply"]
+    lines.append(
+        f"Reply: {reply['kind']} panel (minor "
+        f"0x{reply['minor']:02x}) for target "
+        f"0x{reply.get('target_oid', 0):08x}, arrived "
+        f"within {res['elapsed_s']} s.")
+    panel = reply.get("panel")
+    if panel:
+        if panel.get("name"):
+            lines.append(f"Name: {panel['name']}")
+        if panel.get("description"):
+            lines.append(
+                f"Description: {panel['description']}")
+        if panel.get("portrait"):
+            lines.append(
+                f"Portrait: {panel['portrait']} "
+                f"(marker 0x{panel['marker']:04x}, tail "
+                f"{panel.get('tail_hex', '')} - tail "
+                "semantics open, INTERACT.md pass 13)")
+    else:
+        strings = [t for _off, t in reply.get("strings", [])
+                   if t.strip()]
+        if strings:
+            lines.append("Panel text: "
+                         + " | ".join(strings))
+        lines.append(
+            f"Raw body ({len(reply['raw']) // 2} bytes): "
+            f"{reply['raw']}")
+    return _text("\n".join(lines))
+
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2451,12 +2516,9 @@ TOOLS = [
                        "creature + placeable targets "
                        "(INTERACT.md pass 9); far Use is "
                        "blocked on client locomotion (the "
-                       "native-walk gap). There is no "
-                       "player_examine tool yet: examine "
-                       "replies now record live "
-                       "(INTERACT.md pass 10); the panel "
-                       "body parser is the next leg "
-                       "(Glimmer's lane).",
+                       "native-walk gap). For reading an "
+                       "object's panel without acting on "
+                       "it, use player_examine.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2468,6 +2530,39 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_use,
+    },
+    {
+        "name": "player_examine",
+        "description": "Examine an in-world object on the "
+                       "player session (wire message "
+                       "6/05): the server answers with an "
+                       "ExamineGui panel (major 0x1B, "
+                       "per-type minor - creature / "
+                       "placeable / door / item / trap). "
+                       "No action is queued and the "
+                       "creature does not walk. "
+                       "'object_id' is the target's game "
+                       "object id (from "
+                       "player_perception's object stream "
+                       "or the roster). Creature replies "
+                       "return the parsed panel - name, "
+                       "description, portrait resref "
+                       "(INTERACT.md pass 13); other kinds "
+                       "return their panel text and raw "
+                       "body. Live-proven: non-self "
+                       "examine 3/3 with frames confirmed "
+                       "at the socket, 2026-12-07 "
+                       "(INTERACT.md pass 14). Requires "
+                       "the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_examine,
     },
     {
         "name": "player_rest",

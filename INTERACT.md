@@ -1091,3 +1091,32 @@ OPEN (tail semantics, explicitly unpinned): the 12-byte tail reads positionally 
 PROCESS NOTE: the first cut of the panel helper reused the name `_read_exo_string`, shadowing the chat parser's ValueError-raising helper of the same name and breaking `test_chat_parse.py` — the suite caught it (31/32), the helper was renamed `_read_panel_exo_string`, suite back to 32/32. Revert proof: the new test errors at import with the implementation stashed, passes with it applied.
 
 NEXT: (1) capture a non-self (0x1B, 0x03) body into the repo and pin the 14-byte difference; (2) settle the tail fields against a known .bic when one is available; (3) the `player_examine` tool itself (server.py) is the leg after the parser.
+
+## Fourteenth pass (2026-12-07 23:52 CT): `player_examine` ships — the verb leg after the parser
+
+The ship gate the tenth pass left evaluable closed tonight: Saskia's
+23:05 raw-frame run examined non-self 3/3 with the (0x1B) frames
+proven at the socket (290-byte datagram over baseline, z_messages +1
+per window, 0 inflate errors), independently confirming Lane 2's
+compressed-frame + ack-starvation root cause. The eighth pass's
+send-wrapper trace is moot as a diagnostic and dropped; PR #26's
++0x26d desk read stands as record only.
+
+SHIPPED (this branch, stacked on the pass-13 parser): the
+`player_examine` MCP tool. `PlayerSession.examine_witnessed` sends
+(6, 0x05), waits for a new ExamineGui reply whose target oid matches
+the request modulo the wire high bit (stream ids 0x7FFFFFF5-style,
+reply bodies 0xFFFFFFF5), and returns it parsed — creature replies
+carry the pass-13 panel (name / description / portrait), other kinds
+their extracted panel text plus raw body. A silent window reports
+honestly as no-reply, not as send failure. `tests/test_player_examine.py`
+pins the tool text, the guards, the high-bit match, and the exact
+(6, 0x05) construction; the registry assertion in
+`tests/test_player_use_rest.py` flips from "deliberately no
+player_examine" to shipped.
+
+NOT done: live verification through the shipped tool and deployment
+to the seat drivers — both ride the next free-spike window (Tharivol
+in-world on 8798 tonight; no pack, no driver restart). The non-self
+334-byte body capture and the tail-field semantics from pass 13 stay
+open and ride that same window.
