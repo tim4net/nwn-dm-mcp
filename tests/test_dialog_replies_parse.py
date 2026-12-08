@@ -20,10 +20,21 @@ What the captures proved, and what this pins:
 - The header is entry DWORD, player OBJECTID, visible
   count DWORD, gated-count DWORD (0 for Célie -- her two
   gated replies have +0x2c == 0, so none is stored).
-- One trailing byte follows the last reply (0x40 root/hub,
-  0xe0 topic entries; semantics unpinned, locstring tail).
+- One trailing byte follows the last reply -- the CNWMessage
+  FRAGMENT section (pass 22): top 3 bits = bitpos, the next
+  bits are the sender's BOOLs in write order (2 header BOOLs
+  + 1 locstring BOOL per reply), low bits of the last fragment
+  byte are stale padding. Topic entries (2 replies) read
+  bitpos 7 (0xe0 = header BOOLs 0, 0, locstring BOOLs 0, 0).
+  Root/hub (5 replies) read 0x40 = frag[0] exactly (bitpos 2,
+  all BOOLs 0); the predicted second fragment byte (0x00)
+  is absent from the 283-byte witness bodies -- open
+  question (pass 22), leading hypothesis is declared-length
+  truncation by the tap.
 - The (20, 1) entry is 3x OBJECTID, DWORD len, text, 1
-  tail byte; the len already excludes the tail byte.
+  tail byte (pass 22 fragment section: bitpos 4, locstring
+  BOOL 0, low 4 bits stale -- 0x80/0x81/0x83/0x84 seen);
+  the len already excludes the tail byte.
 
 Bodies below are verbatim from the capture (message body
 only, without the 7-byte frame header). No connection
@@ -75,6 +86,16 @@ def main():
     assert ei == 0, (ei, replies)
     assert gated == 0, gated
     assert tail == 0x40, tail
+    # Pass 22 fragment decode: the tail byte IS frag[0] --
+    # bitpos 2, header BOOLs 0, 0, locstring BOOLs 0, 0, 0.
+    # (The predicted frag[1] = 0x00 is absent from the
+    # 283-byte witness bodies -- open question, pass 22.)
+    assert (tail >> 5) == 2, tail
+    assert (tail >> 4) & 1 == 0, tail
+    assert (tail >> 3) & 1 == 0, tail
+    assert (tail >> 2) & 1 == 0, tail
+    assert (tail >> 1) & 1 == 0, tail
+    assert tail & 1 == 0, tail
     assert [i for i, _ in replies] == [0, 2, 3, 4, 6], replies
     assert replies[0][1].startswith("Did you tie that new gris-gris"), replies
     assert replies[4][1] == "That's all for now.", replies
@@ -84,6 +105,13 @@ def main():
     assert ei == 1, (ei, replies)
     assert gated == 0, gated
     assert tail == 0xe0, tail
+    # Pass 22 fragment decode: bitpos 7, header BOOLs 0, 0,
+    # locstring BOOLs 0, 0, stale bit 0.
+    assert (tail >> 5) == 7, tail
+    assert (tail >> 4) & 1 == 0, tail
+    assert (tail >> 3) & 1 == 0, tail
+    assert (tail >> 2) & 1 == 0, tail
+    assert (tail >> 1) & 1 == 0, tail
     assert [i for i, _ in replies] == [0, 1], replies
     assert replies[0][1] == "Let me ask about something else.", replies
     assert replies[1][1] == "That's all for now.", replies

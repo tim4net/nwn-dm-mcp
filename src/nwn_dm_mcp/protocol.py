@@ -1148,18 +1148,26 @@ def parse_dialog_replies_frame(body):
     the value the (20, 3) send takes (the array is built
     as array[k] = slot index of the k-th visible reply,
     SendDialogReplies @0x653bb3, and the writer emits
-    string-then-DWORD per reply, @0x5b6360). Then 1
-    trailing byte (locstring tail, unpinned semantics;
-    0x40 on root/hub entries, 0xe0/0xe1 on topic entries
-    for Célie). The two BOOL fields the writer emits
-    (this+0x6c != 0, this+0xa4) are 1-bit writes into the
-    bit accumulator and are clobbered by the following
-    full-width DWORD write (WriteDWORD's 32-bit fast path
-    lands at the byte offset, @0x3fa506), so they occupy
-    no bytes in the frame -- the header is exactly 16
-    bytes. If gated-count > 0, extra (len, text,
-    slot-index) pairs follow the visible ones (gated
-    replies whose +0x2c is set); Célie carries 0.
+    string-then-DWORD per reply, @0x5b6360). Then the
+    CNWMessage FRAGMENT section (pass 22): for Célie the
+    section is 1 byte -- top 3 bits = bitpos, the next
+    bits are the sender's BOOLs in write order (2 header
+    BOOLs, then 1 locstring BOOL per reply), and the low
+    bits of the last fragment byte are stale padding, never
+    a field. Topic entries (2 replies) read bitpos 7
+    (3 header + 2 + 2): tail 0xe0/0xe1 decodes to header
+    BOOLs 0, 0 and locstring BOOLs 0, 0. The two BOOL fields
+    the writer emits (this+0x6c != 0, this+0xa4) are 1-bit
+    writes into the fragment stream, not bytes -- the header
+    is exactly 16 bytes. Root/hub frames (5 replies) read
+    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0);
+    the predicted second fragment byte frag[1] = 0x00 is
+    absent from the 283-byte witness bodies -- open
+    question (pass 22), leading hypothesis is
+    declared-length truncation by the tap. If gated-count
+    > 0, extra (len, text, slot-index) pairs follow the
+    visible ones (gated replies whose +0x2c is set); Célie
+    carries 0.
     Accepts bytes or a hex string. Returns
     (entry_index, [(slot_index, text)], gated,
     tail_byte). Raises ValueError on a short body."""
@@ -1205,11 +1213,20 @@ def parse_dialog_reply_echo_frame(body):
     then a 16-byte CResRef (empty/zero for Célie's replies),
     then OBJECTID (the dialog target's oid, high bit set --
     0x80004dd3 for Célie, identical to the (20, 1) header's
-    first two DWORDs), then 1 trailing byte (0xa4/0xa0 seen;
-    unpinned semantics, same family as the (20, 1)/(20, 2)
-    tails). No separate BOOL byte is visible in the body --
-    the pass-20 WriteBOOL(0) leaves no byte; the trailing
-    byte may carry it as a bit, unpinned. Total length is
+    first two DWORDs), then 1 trailing byte: the CNWMessage
+    FRAGMENT section (pass 22). The fragment section is one
+    byte here: top 3 bits = bitpos = 5 (3 header bits from
+    CreateWriteMessage + 1 locstring BOOL + 1 Helper BOOL);
+    bit 4 = the locstring BOOL (0 -- the found-string path
+    always writes 0); bit 3 = the Helper BOOL (0 in both
+    captures -- consistent with pass 20's literal
+    WriteBOOL(0); no per-reply variation is visible in the
+    tail); bit 2 is stale padding and is the only bit that
+    differs between the two captures (1 for the bag reply,
+    0 for the hub reply); bits 1..0 are stale
+    fragment-buffer padding, never a field. No separate BOOL
+    byte is visible in the body -- the pass-20 WriteBOOL(0)
+    is the fragment bit above, not a byte. Total length is
     33 + len(text). Accepts bytes or a hex string. Returns
     (speaker_oid, text, resref_bytes, target_oid, tail_byte).
     Raises ValueError on a short body, a length mismatch,
@@ -1235,9 +1252,12 @@ def parse_dialog_reply_echo_frame(body):
 
 def parse_dialog_entry_frame(body):
     """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
-    DWORD len, text bytes, 1 tail byte (locstring tail,
-    unpinned semantics; 0x80/0x81/0x83/0x84 seen on Célie
-    entries). Accepts bytes or a hex string. Returns the
+    DWORD len, text bytes, then the CNWMessage FRAGMENT
+    section (pass 22): 1 byte, top 3 bits = bitpos = 4
+    (3 header bits from CreateWriteMessage + 1 locstring
+    BOOL), bit 4 = the locstring BOOL (0), bits 3..0 stale
+    fragment-buffer padding -- 0x80/0x81/0x83/0x84 seen on
+    Célie entries. Accepts bytes or a hex string. Returns the
     entry text. Raises ValueError on a short body."""
     if isinstance(body, str):
         body = bytes.fromhex(body)
