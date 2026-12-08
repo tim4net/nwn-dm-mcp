@@ -55,7 +55,9 @@ import time
 sys.path.insert(0, "/home/saskia/nwn-dm-mcp/src")
 
 from nwn_dm_mcp import hydrogen  # noqa: E402
-from nwn_dm_mcp.protocol import load_cdkey_token, build_message  # noqa: E402
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    load_cdkey_token, build_message, parse_dialog_replies_frame,
+    parse_dialog_entry_frame)
 from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
 from nwn_dm_mcp.session import (  # noqa: E402
     PlayerSession, SessionError, _walk_messages)
@@ -101,28 +103,9 @@ def build_dialog_reply(object_id, reply_index, entry_index, flag=0):
                          + b"\x00")
 
 
-def parse_replies_frame(body_hex):
-    b = bytes.fromhex(body_hex)
-    entry_index = struct.unpack_from("<I", b, 0)[0]
-    count = struct.unpack_from("<I", b, 8)[0]
-    off = 12
-    replies = []
-    for _ in range(count):
-        idx = struct.unpack_from("<I", b, off)[0]
-        ln = struct.unpack_from("<I", b, off + 4)[0]
-        txt = b[off + 8:off + 8 + ln].decode("utf-8", "replace")
-        replies.append((idx, txt))
-        off += 8 + ln
-    return entry_index, replies, b[off:].hex()
-
-
-def parse_entry_frame(body_hex):
-    b = bytes.fromhex(body_hex)
-    ln = struct.unpack_from("<I", b, 12)[0]
-    raw = b[16:16 + ln]
-    if raw and raw[-1] == 0x83:
-        raw = raw[:-1]
-    return raw.decode("utf-8", "replace")
+# (20, 1)/(20, 2) parses live in nwn_dm_mcp.protocol (pass 19:
+# the (20, 2) layout was corrected there -- the per-reply DWORD
+# is the reply's own FULL RepliesList slot index).
 
 
 class CensusSession(PlayerSession):
@@ -244,21 +227,24 @@ def parse_dialog_pair(frames20):
         return None
     out = {}
     if entry_fr:
-        out["entry_text"] = parse_entry_frame(
+        out["entry_text"] = parse_dialog_entry_frame(
             entry_fr.get("body") or entry_fr.get("body_hex"))
     if replies_fr:
-        ei, replies, tail = parse_replies_frame(
+        ei, replies, gated, tail_byte = parse_dialog_replies_frame(
             replies_fr.get("body") or replies_fr.get("body_hex"))
         out["entry_index"] = ei
         out["replies"] = replies
-        out["replies_tail_hex"] = tail
+        out["replies_gated"] = gated
+        out["replies_tail_byte"] = "0x%02x" % tail_byte
     return out
 
 
 def select_reply(a, celie_oid, position, entry_index, watch=10.0):
-    """Send one (20,3) reply (POSITION in the replies list, not the
-    frame x) and watch for the next dialog node. Returns a step
-    dict with the parsed node (or None if nothing arrived)."""
+    """Send one (20,3) reply (FULL RepliesList index -- pass 18:
+    the send takes the reply's index in the entry's FULL list,
+    not its visible position) and watch for the next dialog
+    node. Returns a step dict with the parsed node (or None if
+    nothing arrived)."""
     mark_census = len(a.census)
     mark_kinds = dict(a.kind_counts)
     mark_texts = len(list(a.server_messages))
@@ -288,7 +274,7 @@ def select_reply(a, celie_oid, position, entry_index, watch=10.0):
             % (node.get("entry_index"), node["entry_text"][:120]))
     if node and node.get("replies") is not None:
         for pos, (idx, txt) in enumerate(node["replies"]):
-            log("     reply pos %d (frame x=%d): %r" % (pos, idx, txt))
+            log("     reply pos %d (slot=%d): %r" % (pos, idx, txt))
     log("  kinds delta: %s texts: %s" % (kinds, texts))
     return step
 
@@ -351,7 +337,7 @@ def main():
         log("root entry: %r" % (root.get("entry_text") if root else None))
         if root and root.get("replies") is not None:
             for pos, (idx, txt) in enumerate(root["replies"]):
-                log("  root reply pos %d (frame x=%d): %r" % (pos, idx, txt))
+                log("  root reply pos %d (slot=%d): %r" % (pos, idx, txt))
         root_texts = [t for _, t in (root.get("replies") or [])]
         result["legs"]["open_parsed"] = root
         result["legs"]["root_replies_match"] = (root_texts == ROOT_REPLIES)
