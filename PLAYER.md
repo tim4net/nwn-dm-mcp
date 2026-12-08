@@ -348,7 +348,29 @@ misleading key `dm_status_before`). When the stale
 from the DM driver logs (no record at that level). The
 two-DM-seats corner stays open: it needs a second DM
 identity build plus a clean DM-password route, which
-this lane does not have. The witness layer is
+this lane does not have. **Update (2026-12-07 21:10 CT
+open-loops run): the second DM identity is BUILT — the
+identity half of the corner is now done.** Account
+`saskia2`, public id `TMT96RCQ`, generated key validated
+(`cdkey_gen.py validate` → valid) in
+`botwork/dm2/` on xps-1 (`cdkey.ini` + `key.txt` +
+`public.txt`, all 0600, rig only — full key never leaves
+the rig). Staged alongside it: driver config
+`dm2-driver.json` (state dir `~/.cache/nwn-dm2-driver`),
+feed config `seat/feed/dm-seat2.json` (port 8801, seat
+`saskia-dm2`, no `pin_connect` — DM seats do not pin
+player-connect args), and env stub `env-dm2`
+(`~/.config/nwn-dm-mcp/env-dm2`). NOT started: no driver
+daemon reads the env yet, and the `nwn-seat-feed@dm-seat2`
+unit is placed but not enabled. Still owed: the DM
+password route (#38, campaign session — `NWN_DM_PASS_FILE`
+stays unset in `env-dm2` until it lands), the second
+driver daemon wiring (own herdr workspace + supervisor),
+and the first-join test (DM avatar auto-creates; fill
+`NWN_DM_CHARACTER` and the own/mention names after it).
+Port note: the DM env's `NWN_DM_PORT=5122` is stale — the
+live DM seat demonstrably connects on 51220, so `env-dm2`
+uses 51220. The witness layer is
 hardened against the in-world detection race the retest
 exposed - a (31, 03) racing ahead of the entry request
 stranded sessions the server already had in-world:
