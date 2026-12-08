@@ -18,10 +18,13 @@ What the captures proved, and what this pins:
   (empty/zero for Célie's replies), OBJECTID target
   (0x80004dd3 -- Célie's oid, high bit set, identical to
   the (20, 1) header's first two DWORDs), 1 trailing byte
-  (0xa4/0xa0; semantics unpinned, same family as the
-  (20, 1)/(20, 2) tails). No separate BOOL byte is visible
-  -- the pass-20 WriteBOOL(0) leaves no byte. Total length
-  is 33 + len(text).
+  (0xa4/0xa0; pass 22 fragment decode: top 3 bits = bitpos
+  5, bit 4 = the locstring BOOL (0), bit 3 = the Helper
+  BOOL (0 in both captures), bit 2 = stale padding and
+  the only bit that differs between the two captures).
+  No separate BOOL byte is visible -- the pass-20
+  WriteBOOL(0) is the fragment bit at tail bit 4, not a
+  byte. Total length is 33 + len(text).
 - The two bodies below are the probe's two selections:
   root reply 0 (bag topic, entry 1) and entry-1 reply 0
   (hub return, entry 7). Both texts match rgx_celie.dlg
@@ -66,6 +69,15 @@ def main():
     assert resref == b"\x00" * 16, resref
     assert target == 0x80004dd3, target
     assert tail == 0xa4, tail
+    # Pass 22 fragment decode: top 3 bits = bitpos 5, bit 4 =
+    # the locstring BOOL (0), bit 3 = the Helper BOOL (0 --
+    # no per-reply variation is visible in the tail; the
+    # bag/hub difference is stale padding at bit 2, which
+    # is 1 here).
+    assert (tail >> 5) == 5, tail
+    assert (tail >> 4) & 1 == 0, tail
+    assert (tail >> 3) & 1 == 0, tail
+    assert (tail >> 2) & 1 == 1, tail
 
     oid, text, resref, target, tail = parse_dialog_reply_echo_frame(
         ECHO_HUB)
@@ -74,6 +86,12 @@ def main():
     assert resref == b"\x00" * 16, resref
     assert target == 0x80004dd3, target
     assert tail == 0xa0, tail
+    # Pass 22 fragment decode: bitpos 5, locstring BOOL 0,
+    # Helper BOOL 0, stale bit 2 = 0 (hub reply).
+    assert (tail >> 5) == 5, tail
+    assert (tail >> 4) & 1 == 0, tail
+    assert (tail >> 3) & 1 == 0, tail
+    assert (tail >> 2) & 1 == 0, tail
 
     # Bytes input works the same as hex.
     oid_b, text_b, resref_b, target_b, tail_b = (
