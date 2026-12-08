@@ -116,7 +116,8 @@ def main():
             "player_say", "player_chat", "player_invite",
             "player_accept", "player_shout", "player_tell", "player_perception",
             "player_move", "player_level_up", "player_create",
-            "player_use", "player_rest", "player_cast",
+            "player_use", "player_examine", "player_rest",
+            "player_cast",
             "player_memorize",
         }, names
         code, resp = post(port, {

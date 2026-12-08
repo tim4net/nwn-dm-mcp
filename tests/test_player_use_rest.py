@@ -21,8 +21,9 @@ Pins, in order:
     proof of failure" when it does not);
   - player_rest sends (6, 0x0D) and reports the
     "begun to rest" server text when it arrives;
-  - the registry carries player_use and player_rest
-    and deliberately no player_examine.
+  - the registry carries player_use, player_rest,
+    and player_examine (shipped INTERACT.md pass 14;
+    its own test is tests/test_player_examine.py).
 
 Run: python3 tests/test_player_use_rest.py
 """
@@ -167,10 +168,10 @@ def main():
         assert "No rest server text" in text, text
     with_stub(t_rest)
 
-    # Registry: both tools in, examine deliberately out.
+    # Registry: use/rest in; examine shipped pass 14.
     assert "player_use" in server._TOOL_MAP
     assert "player_rest" in server._TOOL_MAP
-    assert "player_examine" not in server._TOOL_MAP
+    assert "player_examine" in server._TOOL_MAP
 
     # ---- session level (bare PlayerSession)
     # 0xC0 raises before anything is queued.
