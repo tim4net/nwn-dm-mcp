@@ -37,6 +37,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_frame_multi,
                        build_input_cast_spell,
                        build_input_change_door_state,
+                       build_dialog_reply,
+                       build_input_dialog,
                        build_input_examine,
                        build_input_memorize_spell,
                        build_input_rest,
@@ -52,6 +54,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        frame_checksum,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
+                       parse_examine_reply,
                        parse_feedback_message, parse_frame,
                        parse_object_update,
                        parse_play_module_character)
@@ -1639,6 +1642,13 @@ class PlayerSession(DMSession):
         # EXAMINE_REPLY_KINDS); the body is the fixture
         # source for the reply layouts (INTERACT.md).
         self.examine_replies = []
+        # Census of server->client messages this connection:
+        # dicts {major, minor, body, at}, capped. The dialog
+        # family's wire form was never recorded (INTERACT.md
+        # pass 15), so dialog_witnessed judges by new
+        # non-baseline kinds in this census rather than a
+        # pinned reply major.
+        self.message_events = deque(maxlen=1000)
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -1656,6 +1666,13 @@ class PlayerSession(DMSession):
         self.login_replies = []
         self.levelup_events = []
         self.examine_replies = []
+        # Census of server->client messages this connection:
+        # dicts {major, minor, body, at}, capped. The dialog
+        # family's wire form was never recorded (INTERACT.md
+        # pass 15), so dialog_witnessed judges by new
+        # non-baseline kinds in this census rather than a
+        # pinned reply major.
+        self.message_events = deque(maxlen=1000)
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -1763,12 +1780,196 @@ class PlayerSession(DMSession):
         self._check_in_world("examine an object")
         self._raw_queue.put(build_input_examine(object_id))
 
+    def examine_witnessed(self, object_id: int,
+                          timeout: float = 4.0) -> dict:
+        """Examine an object and wait for its ExamineGui
+        reply (major 0x1B). Returns {"replied": bool,
+        "reply": parsed reply dict or None, "elapsed_s",
+        "seen": new replies observed in the window}.
+
+        A reply matches when its target oid equals the
+        requested id modulo the wire high bit (the stream
+        carries 0x7FFFFFF5-style ids, reply bodies the
+        0xFFFFFFF5 form). Creature replies carry the
+        parsed "panel" (protocol.parse_examine_reply);
+        other kinds carry their extracted strings and raw
+        hex. No reply in the window is reported honestly
+        as replied=False - it is not proof the send
+        failed (the frame queues on the hold loop), but
+        examine replies are immediate when they come:
+        non-self examine proved 3/3 live 2026-12-07
+        (INTERACT.md pass 14)."""
+        self._check_in_world("examine an object")
+        mark = len(self.examine_replies)
+        want = object_id & 0x7FFFFFFF
+        t0 = time.time()
+        self.examine(object_id)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            fresh = list(self.examine_replies[mark:])
+            for rec in fresh:
+                payload = (b"P\x1b" + bytes([rec["minor"]])
+                           + b"\x00\x00\x00\x00"
+                           + rec["body"])
+                parsed = parse_examine_reply(payload)
+                if parsed is None:
+                    continue
+                if parsed.get("target_oid", 0) \
+                        & 0x7FFFFFFF == want:
+                    return {
+                        "replied": True, "reply": parsed,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "seen": len(fresh)}
+            if time.time() >= deadline:
+                return {"replied": False, "reply": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "seen": len(fresh)}
+            time.sleep(0.05)
+
+    #: Kinds that arrive on their own cadence in-world and
+    #: never mean a conversation opened: the object stream,
+    #: the periodic (54, 2) tick, and the ambient (22, 0)
+    #: creature traffic the Celie probe recorded (07da12c).
+    DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
+
+    def _dialog_watch(self, t0: float, timeout: float,
+                      accept_reply_echo: bool = False) -> dict:
+        """Watch the census from t0 for dialog-family
+        traffic: major 20 ((20,1) entry, (20,2) replies;
+        pinned live 2026-12-08, passes 16-18). With
+        accept_reply_echo, a (9,12) frame also counts:
+        it is the PC's chosen reply spoken as chat, sent
+        after every accepted reply and never after the
+        open (Saskia, 2026-12-08 05:05/05:35 CT, passes
+        20-21 on main), so it witnesses acceptance even
+        when an exit reply closes the conversation and
+        no (20,x) pair follows. The echo body is returned
+        raw here; Saskia's parse_dialog_reply_echo_frame
+        (02af725, main) rides the fixture pull. Returns
+        {"seen", "dialog_seen", "echo_seen", "frames",
+        "kinds", "elapsed_s"} - frames are every
+        non-baseline message, raw bodies included. After
+        the first witness frame, a short grace window
+        collects paired traffic before returning."""
+        deadline = t0 + max(0.0, timeout)
+        grace_until = None
+        while True:
+            fresh = [e for e in self.message_events
+                     if e["at"] >= t0]
+            kinds = {}
+            for e in fresh:
+                k = f"{e['major']},{e['minor']}"
+                kinds[k] = kinds.get(k, 0) + 1
+            frames = [{
+                "major": e["major"], "minor": e["minor"],
+                "body_hex": e["body"].hex(),
+                "at_s": round(e["at"] - t0, 2)}
+                for e in fresh
+                if (e["major"], e["minor"])
+                not in self.DIALOG_BASELINE_KINDS]
+            dialog_seen = any(f["major"] == 20
+                              for f in frames)
+            echo_seen = any(
+                (f["major"], f["minor"]) == (9, 12)
+                for f in frames)
+            seen = dialog_seen or (
+                accept_reply_echo and echo_seen)
+            now = time.time()
+            if seen and grace_until is None:
+                grace_until = min(deadline, now + 0.75)
+            if (grace_until is not None
+                    and now >= grace_until) \
+                    or now >= deadline:
+                return {"seen": seen,
+                        "dialog_seen": dialog_seen,
+                        "echo_seen": echo_seen,
+                        "frames": frames,
+                        "kinds": kinds,
+                        "elapsed_s": round(now - t0, 1)}
+            time.sleep(0.05)
+
+    def dialog(self, object_id: int):
+        """Start a conversation (wire (6, 0x08); INTERACT.md
+        pass 15). Dialog is the creature-talk verb: Use on
+        a creature completes silently server-side (the
+        AIActionUseObject DELAYSET branch) and never opens
+        its conversation - proven live on Celie 2026-12-08
+        (opened 0.06 s after the send). Object ids come
+        from the (5, 1) stream or a bridge inspect."""
+        self._check_in_world("start a dialog")
+        self._raw_queue.put(build_input_dialog(object_id))
+
+    def dialog_witnessed(self, object_id: int,
+                         timeout: float = 6.0) -> dict:
+        """Send Dialog and watch for the conversation to
+        open: a (20,x) frame ((20,1) entry + (20,2)
+        replies, pinned live 2026-12-08). Returns
+        {"opened": bool, "frames": [{major, minor,
+        body_hex, at_s}], "kinds": {"maj,min": count},
+        "elapsed_s"}. opened=False is an honest no-open
+        in the window, not proof the send failed."""
+        self._check_in_world("start a dialog")
+        t0 = time.time()
+        self.dialog(object_id)
+        res = self._dialog_watch(t0, timeout)
+        return {"opened": res["seen"],
+                "frames": res["frames"],
+                "kinds": res["kinds"],
+                "elapsed_s": res["elapsed_s"]}
+
+    def dialog_reply(self, object_id: int,
+                     reply_index: int, entry_index: int):
+        """Select a dialog reply (wire (20, 3); passes
+        17-18). reply_index is the reply's index in the
+        entry's FULL RepliesList, not its visible
+        position - visible positions land one slot early
+        wherever a gated reply precedes. The (20,2)
+        frame carries the full index itself: its
+        per-reply x IS the reply's own slot index
+        (pinned 2026-12-08), so read it straight from
+        the frame; the .dlg is only a cross-check.
+        entry_index is the
+        entry the reply belongs to."""
+        self._check_in_world("select a dialog reply")
+        self._raw_queue.put(build_dialog_reply(
+            object_id, reply_index, entry_index))
+
+    def dialog_reply_witnessed(self, object_id: int,
+                               reply_index: int,
+                               entry_index: int,
+                               timeout: float = 6.0) -> dict:
+        """Send a reply selection and watch for the
+        conversation to advance: a new (20,1) + (20,2)
+        pair, or the (9,12) reply-accepted echo alone
+        (an exit reply can close the conversation with
+        no (20,x) pair after it). Returns {"advanced":
+        bool, "echo_witnessed": bool, "frames": [...],
+        "kinds": {...}, "elapsed_s"}. advanced=False is
+        an honest no-advance in the window - check the
+        full-RepliesList index and entry first; a wrong
+        visible-position index advances to the WRONG
+        entry rather than failing, so read the frames."""
+        self._check_in_world("select a dialog reply")
+        t0 = time.time()
+        self.dialog_reply(object_id, reply_index,
+                          entry_index)
+        res = self._dialog_watch(
+            t0, timeout, accept_reply_echo=True)
+        return {"advanced": res["seen"],
+                "echo_witnessed": res["echo_seen"],
+                "frames": res["frames"],
+                "kinds": res["kinds"],
+                "elapsed_s": res["elapsed_s"]}
+
     def use_object(self, object_id: int, bit_byte: int = 0x40):
         """Use a world object (wire (6, 0x0B); INTERACT.md).
         The server queues AddUseObjectAction: the creature
         walks to the object and fires its used/open
-        behaviour (conversations, placeable OnUsed, door
-        open). bit_byte carries the two ReadBOOLs -
+        behaviour (placeable OnUsed, door open - NOT
+        creature conversations; that is dialog(),
+        pass 15). bit_byte carries the two ReadBOOLs -
         close_inventory at mask 0x80, left_click at mask
         0x40; the default 0x40 is the plain GUI left-click.
         There is no direct reply frame; witness the effect
@@ -2050,6 +2251,19 @@ class PlayerSession(DMSession):
                     "body": payload[off + 7:off + total],
                     "at": time.time()})
 
+    def _record_message_census(self, payload: bytes):
+        """Census every server->client message (major, minor,
+        body capped at 8 KiB) for dialog_witnessed; the
+        dialog reply family is unrecorded, so the census is
+        how its first live open gets captured."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50:
+                continue
+            self.message_events.append({
+                "major": maj, "minor": mino,
+                "body": payload[off + 7:off + total][:8192],
+                "at": time.time()})
+
     def _record_login_replies(self, payload: bytes):
         """Record the login family's verdict messages:
         (02, 05) Confirm, (02, 06) Deny, (02, 12)
@@ -2072,6 +2286,7 @@ class PlayerSession(DMSession):
         self._record_object_stream(payload)
         self._record_levelup(payload)
         self._record_examine_replies(payload)
+        self._record_message_census(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:

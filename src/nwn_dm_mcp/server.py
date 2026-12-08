@@ -27,6 +27,8 @@ Tools:
                             player_status, player_say,
                             player_chat, player_invite,
                             player_accept, player_use,
+                            player_examine, player_dialog,
+                            player_dialog_reply,
                             player_rest, player_cast,
                             player_memorize
 
@@ -436,48 +438,24 @@ def tool_say(args):
 
 def _tool_chat(session, label, args):
     st = session.status()
+    if st["state"] == "disconnected":
+        raise ToolError(
+            f"the {label} session is not connected; chat is "
+            "heard on a live session (connect first)")
     try:
         limit = int(args.get("limit") or 20)
     except (TypeError, ValueError):
         raise ToolError("limit must be a number of messages")
     limit = min(max(limit, 1), 200)
-    since_seq = args.get("since_seq")
-    if since_seq is not None:
-        try:
-            since_seq = int(since_seq)
-        except (TypeError, ValueError):
-            raise ToolError("since_seq must be a number")
     show_raw = bool(args.get("raw"))
     names = {e["object_id"]: e["name"]
              for e in session.roster_snapshot()}
-    entries = session.chat_snapshot(limit=limit,
-                                    since_seq=since_seq)
-    # The witness must not vanish with the connection: chat
-    # is buffered from session start, independent of
-    # in-world detection, so a session that disconnected
-    # (or whose entry confirmation raced) still answers
-    # for what it heard. Only a session that heard nothing
-    # and is not connected has nothing to report.
-    if st["state"] == "disconnected" and not entries \
-            and not session.chat_snapshot(limit=1):
-        raise ToolError(
-            f"the {label} session is not connected and heard "
-            "no chat; chat is heard on a live session "
-            "(connect first)")
+    entries = session.chat_snapshot(limit=limit)
     lines = [
         f"Chat heard by the {label} session "
         f"({st['server_name'] or '(unnamed server)'}, "
         f"module: {st['module'] or '?'}): "
         f"{len(entries)} message(s), oldest first."]
-    if st["state"] == "disconnected":
-        lines.append(
-            "(session currently disconnected; showing chat "
-            "recorded before the disconnect)")
-    elif st["state"] != "in-world":
-        lines.append(
-            f"(session state: {st['state']}; chat is "
-            "buffered from session start, in-world "
-            "confirmation pending)")
     for e in entries:
         speaker = e.get("speaker_name")
         if not speaker and e.get("speaker_id") is not None:
@@ -493,7 +471,7 @@ def _tool_chat(session, label, args):
         else:
             body = f'"{e["text"]}"'
         line = (f"- [{e['channel']}] {who}: {body} "
-                f"- {e['age_s']} s ago (seq {e.get('seq')})")
+                f"- {e['age_s']} s ago")
         if e.get("position"):
             x, y, z = e["position"]
             line += f" @ ({x}, {y}, {z})"
@@ -534,6 +512,7 @@ def _server_text_line(t):
 
 def tool_dm_chat(args):
     return _tool_chat(CTX.session, "DM", args)
+
 
 
 def tool_dm_perception(args):
@@ -634,8 +613,7 @@ def tool_dm_perception(args):
         "is not, on its own, proof the cast never started: "
         "whether combat text rides this channel for a "
         "protocol DM seat is the open question (the "
-        "(6, 0x12) body-layout suspect is refuted as "
-        "prime - casts #8/#10 reach the uses-left gate), "
+        "(6, 0x12) body-layout suspect is still prime), "
         "and the .bic after logout stays the slot witness. "
         "No static area directory is appended here - the "
         "DM's current area is not tracked on the wire "
@@ -1602,6 +1580,193 @@ def tool_player_use(args):
     return _text("\n".join(lines))
 
 
+def tool_player_examine(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_examine needs integer "
+                        "'object_id' - the target's game "
+                        "object id (from player_perception's "
+                        "object stream or the roster)")
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        res = CTX.player.examine_witnessed(
+            oid, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Examine sent on the player session (wire "
+        f"message 6/05, target object 0x{oid:08x}). "
+        "No action is queued and the creature does not "
+        "walk; the reply is an ExamineGui frame "
+        "(major 0x1B)."]
+    if not res["replied"]:
+        lines.append(
+            f"No matching examine reply within "
+            f"{timeout:g} s ({res['seen']} new examine "
+            "repl"
+            + ("y" if res["seen"] == 1 else "ies")
+            + " seen in the window). That is not proof "
+            "the send failed - it queues on the hold "
+            "loop - but replies are immediate when they "
+            "come (non-self examine 3/3 live 2026-12-07, "
+            "INTERACT.md pass 14); check the object id "
+            "is live in the stream and retry.")
+        return _text("\n".join(lines))
+    reply = res["reply"]
+    lines.append(
+        f"Reply: {reply['kind']} panel (minor "
+        f"0x{reply['minor']:02x}) for target "
+        f"0x{reply.get('target_oid', 0):08x}, arrived "
+        f"within {res['elapsed_s']} s.")
+    panel = reply.get("panel")
+    if panel:
+        if panel.get("name"):
+            lines.append(f"Name: {panel['name']}")
+        if panel.get("description"):
+            lines.append(
+                f"Description: {panel['description']}")
+        if panel.get("portrait"):
+            lines.append(
+                f"Portrait: {panel['portrait']} "
+                f"(marker 0x{panel['marker']:04x}, tail "
+                f"{panel.get('tail_hex', '')} - tail "
+                "semantics open, INTERACT.md pass 13)")
+    else:
+        strings = [t for _off, t in reply.get("strings", [])
+                   if t.strip()]
+        if strings:
+            lines.append("Panel text: "
+                         + " | ".join(strings))
+        lines.append(
+            f"Raw body ({len(reply['raw']) // 2} bytes): "
+            f"{reply['raw']}")
+    return _text("\n".join(lines))
+
+
+def tool_player_dialog(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_dialog needs integer "
+                        "'object_id' - the target creature's "
+                        "game object id (from "
+                        "player_perception's object stream, "
+                        "the roster, or a bridge inspect)")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.dialog_witnessed(
+            oid, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Dialog sent on the player session (wire "
+        f"message 6/08, target object 0x{oid:08x}). "
+        "Dialog is the creature-talk verb: Use on a "
+        "creature completes silently and never opens its "
+        "conversation (INTERACT.md pass 15; Celie probe "
+        "2026-12-08)."]
+    if not res["opened"]:
+        lines.append(
+            f"No conversation opened within {timeout:g} s "
+            f"(new message kinds: {res['kinds'] or 'none'}). "
+            "That is not proof the send failed - it queues "
+            "on the hold loop; check the object id is a "
+            "live, in-range, dialog-bearing creature and "
+            "retry. (The verb itself is live-proven: "
+            "Celie opened 0.06 s after the send, "
+            "2026-12-08.)")
+        return _text("\n".join(lines))
+    lines.append(
+        f"Conversation traffic arrived within "
+        f"{res['elapsed_s']} s: {len(res['frames'])} "
+        "non-baseline frame(s).")
+    for f in res["frames"]:
+        lines.append(
+            f"  ({f['major']}, {f['minor']}) at "
+            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
+            f"bytes: {f['body_hex']}")
+    lines.append(
+        "Choose a reply with player_dialog_reply - "
+        "reply_index is the index in the entry's FULL "
+        "RepliesList, read straight from the (20,2) "
+        "frame's per-reply x (its own slot index, "
+        "pinned 2026-12-08), not the visible "
+        "position (pass 18).")
+    return _text("\n".join(lines))
+
+
+def tool_player_dialog_reply(args):
+    try:
+        oid = int(args.get("object_id"))
+        reply_index = int(args.get("reply_index"))
+        entry_index = int(args.get("entry_index"))
+    except (TypeError, ValueError):
+        raise ToolError(
+            "player_dialog_reply needs integer "
+            "'object_id' (the conversation target), "
+            "'reply_index' (the reply's index in the "
+            "entry's FULL RepliesList - the (20,2) "
+            "frame's per-reply x, NOT its visible "
+            "position; pass 18) and "
+            "'entry_index' (the entry the reply "
+            "belongs to)")
+    if reply_index < 0 or entry_index < 0:
+        raise ToolError(
+            "player_dialog_reply indices must be >= 0")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.dialog_reply_witnessed(
+            oid, reply_index, entry_index,
+            timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Dialog reply sent on the player session "
+        f"(wire message 20/03, target object "
+        f"0x{oid:08x}, reply full-index {reply_index} "
+        f"of entry {entry_index})."]
+    if not res["advanced"]:
+        lines.append(
+            f"No dialog advance within {timeout:g} s "
+            f"(new message kinds: "
+            f"{res['kinds'] or 'none'}). That is not "
+            "proof the send failed; check a conversation "
+            "is open with this target and that the "
+            "indices are the full-RepliesList index and "
+            "current entry, then retry.")
+        return _text("\n".join(lines))
+    has_dialog = any(f["major"] == 20
+                     for f in res["frames"])
+    if res.get("echo_witnessed") and not has_dialog:
+        lines.append(
+            f"Reply accepted within "
+            f"{res['elapsed_s']} s: the (9,12) "
+            "reply-accepted echo arrived with no "
+            "(20,x) pair after it - the conversation "
+            "likely closed (exit reply). "
+            f"{len(res['frames'])} non-baseline "
+            "frame(s) follow.")
+    else:
+        lines.append(
+            f"Conversation advanced within "
+            f"{res['elapsed_s']} s: "
+            f"{len(res['frames'])} non-baseline "
+            "frame(s)"
+            + ("; the (9,12) reply-accepted echo "
+               "is among them"
+               if res.get("echo_witnessed") else "")
+            + ". Read them before the next selection "
+            "- a visible-position index advances to "
+            "the wrong entry instead of failing "
+            "(pass 18).")
+    for f in res["frames"]:
+        lines.append(
+            f"  ({f['major']}, {f['minor']}) at "
+            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
+            f"bytes: {f['body_hex']}")
+    return _text("\n".join(lines))
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2019,17 +2184,12 @@ TOOLS = [
                        "delivery witness for other seats' "
                        "sends. 'limit' caps the messages "
                        "returned (default 20, ring holds "
-                       "200); 'since_seq' returns only "
-                       "messages heard after that seq (each "
-                       "entry shows its seq) for polling; "
-                       "'raw' adds each message's raw hex. "
-                       "Recorded chat stays readable after "
-                       "a disconnect.",
+                       "200); 'raw' adds each message's raw "
+                       "hex.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
-                "since_seq": {"type": "integer"},
                 "raw": {"type": "boolean"},
             },
         },
@@ -2250,17 +2410,12 @@ TOOLS = [
                        "delivery witness for other seats' "
                        "sends. 'limit' caps the messages "
                        "returned (default 20, ring holds "
-                       "200); 'since_seq' returns only "
-                       "messages heard after that seq (each "
-                       "entry shows its seq) for polling; "
-                       "'raw' adds each message's raw hex. "
-                       "Recorded chat stays readable after "
-                       "a disconnect.",
+                       "200); 'raw' adds each message's raw "
+                       "hex.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {"type": "integer"},
-                "since_seq": {"type": "integer"},
                 "raw": {"type": "boolean"},
             },
         },
@@ -2418,6 +2573,34 @@ TOOLS = [
         "handler": tool_player_move,
     },
     {
+        "name": "player_invite",
+        "description": "Invite an in-world character to the "
+                       "player session's party (wire message "
+                       "14/9 carrying the invitee's game object "
+                       "id; object ids come from the roster). "
+                       "The character joins when it accepts. "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_invite,
+    },
+    {
+        "name": "player_accept",
+        "description": "Accept a party invitation on the "
+                       "player session (wire message 14/12 "
+                       "carrying the inviter's game object id). "
+                       "Requires the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_accept,
+    },
+    {
         "name": "player_use",
         "description": "Use an in-world object on the "
                        "player session (wire message 6/0B, "
@@ -2451,12 +2634,9 @@ TOOLS = [
                        "creature + placeable targets "
                        "(INTERACT.md pass 9); far Use is "
                        "blocked on client locomotion (the "
-                       "native-walk gap). There is no "
-                       "player_examine tool yet: examine "
-                       "replies now record live "
-                       "(INTERACT.md pass 10); the panel "
-                       "body parser is the next leg "
-                       "(Glimmer's lane).",
+                       "native-walk gap). For reading an "
+                       "object's panel without acting on "
+                       "it, use player_examine.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2468,6 +2648,114 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_use,
+    },
+    {
+        "name": "player_examine",
+        "description": "Examine an in-world object on the "
+                       "player session (wire message "
+                       "6/05): the server answers with an "
+                       "ExamineGui panel (major 0x1B, "
+                       "per-type minor - creature / "
+                       "placeable / door / item / trap). "
+                       "No action is queued and the "
+                       "creature does not walk. "
+                       "'object_id' is the target's game "
+                       "object id (from "
+                       "player_perception's object stream "
+                       "or the roster). Creature replies "
+                       "return the parsed panel - name, "
+                       "description, portrait resref "
+                       "(INTERACT.md pass 13); other kinds "
+                       "return their panel text and raw "
+                       "body. Live-proven: non-self "
+                       "examine 3/3 with frames confirmed "
+                       "at the socket, 2026-12-07 "
+                       "(INTERACT.md pass 14). Requires "
+                       "the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_examine,
+    },
+    {
+        "name": "player_dialog",
+        "description": "Start a conversation with a "
+                       "creature on the player session "
+                       "(wire message 6/08, OBJECTID "
+                       "only). Dialog is the creature-"
+                       "talk verb: player_use on a "
+                       "creature completes silently "
+                       "server-side and never opens its "
+                       "conversation (INTERACT.md pass "
+                       "15; Celie probe 2026-12-08). "
+                       "'object_id' is the target's game "
+                       "object id. Live-proven "
+                       "2026-12-08 (Celie opened 0.06 s "
+                       "after the send). The tool "
+                       "watches for the (20,1) entry + "
+                       "(20,2) replies and returns the "
+                       "raw frames. Choose a reply "
+                       "with player_dialog_reply. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_dialog,
+    },
+    {
+        "name": "player_dialog_reply",
+        "description": "Select a reply in an open "
+                       "conversation on the player "
+                       "session (wire message 20/03: "
+                       "object id + reply-index DWORD "
+                       "+ flag byte + entry-index "
+                       "DWORD + trailing zero; the "
+                       "trailing byte is load-bearing). "
+                       "'reply_index' is the reply's "
+                       "index in the entry's FULL "
+                       "RepliesList - the (20,2) "
+                       "frame's per-reply x, its own "
+                       "slot index (pinned "
+                       "2026-12-08) - NOT its visible "
+                       "position: visible positions "
+                       "land one slot early wherever "
+                       "a gated reply precedes "
+                       "(INTERACT.md passes 17-18; "
+                       "Celie legs R2-R7 driven live "
+                       "2026-12-08). 'entry_index' is "
+                       "the entry the reply belongs "
+                       "to. The tool watches for the "
+                       "next (20,1) + (20,2) pair, or "
+                       "the (9,12) reply-accepted echo "
+                       "alone when an exit reply "
+                       "closes the conversation, and "
+                       "returns the raw "
+                       "frames. Requires the player "
+                       "session in-world with a "
+                       "conversation open.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "reply_index": {"type": "integer"},
+                "entry_index": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id", "reply_index",
+                         "entry_index"],
+        },
+        "handler": tool_player_dialog_reply,
     },
     {
         "name": "player_rest",
@@ -2594,34 +2882,6 @@ TOOLS = [
             "required": ["spell_id", "spell_slot"],
         },
         "handler": tool_player_memorize,
-    },
-    {
-        "name": "player_invite",
-        "description": "Invite an in-world character to the "
-                       "player session's party (wire message "
-                       "14/9 carrying the invitee's game object "
-                       "id; object ids come from the roster). "
-                       "The character joins when it accepts. "
-                       "Requires the player session in-world.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"object_id": {"type": "integer"}},
-            "required": ["object_id"],
-        },
-        "handler": tool_player_invite,
-    },
-    {
-        "name": "player_accept",
-        "description": "Accept a party invitation on the "
-                       "player session (wire message 14/12 "
-                       "carrying the inviter's game object id). "
-                       "Requires the player session in-world.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"object_id": {"type": "integer"}},
-            "required": ["object_id"],
-        },
-        "handler": tool_player_accept,
     },
 ]
 

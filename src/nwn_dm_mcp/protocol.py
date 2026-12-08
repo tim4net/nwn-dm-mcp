@@ -1134,6 +1134,65 @@ def build_input_change_door_state(object_id: int,
 # (pass 18 proved it live: a visible-position send lands one
 # slot early wherever a gated reply precedes it).
 
+def build_input_dialog(object_id: int) -> bytes:
+    """Dialog (6, 0x08): OBJECTID only (handler case @0x666e20
+    reads ReadOBJECTIDServer and nothing else, then queues
+    action 24 / AIActionDialogObject, which posts CScriptEvent
+    7 to the target; BeginConversation is the only StartDialog
+    caller -- INTERACT.md pass 16). Length-fielded with the
+    trailing zero byte, like the other input builders; the
+    byte is structural (dialog reads no bits from it).
+    Wire shape live-proven 2026-12-08 (pass 16 probe: the
+    dialog opened 0.06 s after the send); this builder is a
+    reconstruction of that shape, restored to the probe tree
+    2026-12-08 05:35 CT after the 04:05 main-sync overwrote
+    the deployed protocol.py with main (no dialog builder),
+    breaking session.py's import. Local main is untouched --
+    the dialog verb is Glimmer's PR #31 to land.
+    """
+    return build_message(0x06, 0x08,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
+def build_dialog_reply(object_id: int, reply_index: int,
+                       entry_index: int,
+                       flag: int = 0) -> bytes:
+    """Dialog reply selection (20, 3): OBJECTID +
+    reply-index DWORD + flag byte + entry-index DWORD +
+    trailing zero byte - a 14-byte body. The trailing
+    byte is load-bearing: the 13-byte form is silently
+    dropped by the handler's overflow/underflow gate
+    (HandlePlayerToServerDialogMessage @0x659690; live
+    proof 2026-12-08, Saskia's pass 17).
+
+    reply_index is the reply's index in the entry's
+    FULL RepliesList, NOT its visible position among
+    the replies that passed their conditions. Sending
+    visible positions lands one slot early wherever a
+    gated reply precedes (pass 18, Celie legs R2-R7).
+    The (20,2) frame DOES carry it: the per-reply x is
+    the reply's own full RepliesList slot index
+    (pinned 2026-12-08, Saskia's 04:05 run -
+    SendDialogReplies @0x653970 builds indices[k] =
+    slot index; 22/22 captured frames vs rgx_celie.dlg,
+    zero mismatches), so the driver reads this DWORD
+    straight from the (20,2) frame; a .dlg derivation
+    is only a cross-check.
+    entry_index is the entry the reply belongs to;
+    flag 0 is the normal reply (the handler checks the
+    entry)."""
+    if reply_index < 0 or entry_index < 0:
+        raise ValueError(
+            "dialog reply/entry indices must be >= 0")
+    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<I", reply_index & 0xFFFFFFFF)
+            + bytes([flag & 0xFF])
+            + struct.pack("<I", entry_index & 0xFFFFFFFF)
+            + b"\x00")
+    return build_message(0x14, 0x03, body)
+
+
 def parse_dialog_replies_frame(body):
     """Parse a (20, 2) dialog-replies frame body (pass 19,
     corrected -- pass 17's parse was shifted one DWORD by a
@@ -1148,30 +1207,18 @@ def parse_dialog_replies_frame(body):
     the value the (20, 3) send takes (the array is built
     as array[k] = slot index of the k-th visible reply,
     SendDialogReplies @0x653bb3, and the writer emits
-    string-then-DWORD per reply, @0x5b6360). Then the
-    CNWMessage FRAGMENT section (pass 22): for Célie the
-    section is 1 byte -- top 3 bits = bitpos, the next
-    bits are the sender's BOOLs in write order (2 header
-    BOOLs, then 1 locstring BOOL per reply), and the low
-    bits of the last fragment byte are stale padding, never
-    a field. Topic entries (2 replies) read bitpos 7
-    (3 header + 2 + 2): tail 0xe0/0xe1 decodes to header
-    BOOLs 0, 0 and locstring BOOLs 0, 0. The two BOOL fields
-    the writer emits (this+0x6c != 0, this+0xa4) are 1-bit
-    writes into the fragment stream, not bytes -- the header
-    is exactly 16 bytes. Root/hub frames (5 replies) read
-    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0).
-    The second fragment byte frag[1] lives ONE BYTE PAST
-    the declared body end (pass 23): the declared length
-    counts main-body bytes + 1 fragment byte, the physical
-    message carries all fragment bytes, so a 5-reply frame
-    is 284 bytes on the wire but 283 by declaration. This
-    parser accepts either length; the per-reply locstring
-    BOOLs past frag[0] are decoded by
-    parse_dialog_replies_fragment. If gated-count
-    > 0, extra (len, text, slot-index) pairs follow the
-    visible ones (gated replies whose +0x2c is set); Célie
-    carries 0.
+    string-then-DWORD per reply, @0x5b6360). Then 1
+    trailing byte (locstring tail, unpinned semantics;
+    0x40 on root/hub entries, 0xe0/0xe1 on topic entries
+    for Célie). The two BOOL fields the writer emits
+    (this+0x6c != 0, this+0xa4) are 1-bit writes into the
+    bit accumulator and are clobbered by the following
+    full-width DWORD write (WriteDWORD's 32-bit fast path
+    lands at the byte offset, @0x3fa506), so they occupy
+    no bytes in the frame -- the header is exactly 16
+    bytes. If gated-count > 0, extra (len, text,
+    slot-index) pairs follow the visible ones (gated
+    replies whose +0x2c is set); Célie carries 0.
     Accepts bytes or a hex string. Returns
     (entry_index, [(slot_index, text)], gated,
     tail_byte). Raises ValueError on a short body."""
@@ -1200,68 +1247,6 @@ def parse_dialog_replies_frame(body):
     return entry_index, replies, gated, body[off]
 
 
-def parse_dialog_replies_fragment(body):
-    """Decode the CNWMessage FRAGMENT section of a (20, 2)
-    dialog-replies frame body (pass 23). Fragment stream,
-    in write order: 3 leading zero bits (CreateWriteMessage),
-    2 header BOOLs (H0, H1), then 1 locstring BOOL per
-    visible reply, in reply order. Stream bit s (s >= 3)
-    lives in frag[s // 8] at bit (7 - (s % 8)); frag[0]'s
-    top 3 bits are overwritten with bitpos (B mod 8), so
-    frag[0] bit 4 = H0, bit 3 = H1, bit 2 = L[0], bit 1 =
-    L[1], bit 0 = L[2]; frag[1] bit 7 = L[3], bit 6 = L[4],
-    bit 5 = L[5], and so on. (Pass 22's notes number
-    replies 1-based, so its L1..L5 are L[0]..L[4] here.)
-    The declared body ends at frag[0]: a 5-reply root/hub
-    frame declares 283 bytes, and its frag[1] -- L[3],
-    L[4] -- is one byte past the declared end, present
-    only on the wire (pass 23 binary proof: the declared
-    length counts main-body bytes + 1 fragment byte, the
-    physical message carries all fragment bytes). Pass the
-    284-byte extended body (declared + frag[1]) to read
-    them; with a declared-only body they come back None.
-    Stale low bits of the last fragment byte are never
-    returned -- only the data bits named above.
-    Accepts bytes or a hex string. Returns
-    (bitpos, header_bools, locstring_bools) with
-    locstring_bools[i] the locstring BOOL of replies[i],
-    or None where the bit is past the body's end. Raises
-    ValueError on a short, malformed, or over-long body."""
-    if isinstance(body, str):
-        body = bytes.fromhex(body)
-    _, replies, gated, _ = parse_dialog_replies_frame(body)
-    count = len(replies)
-    # Walk to frag[0]: header 16 + per-reply (len + text + slot).
-    off = 16
-    for _idx, _txt in replies:
-        ln = struct.unpack_from("<I", body, off)[0]
-        off += 8 + ln
-    frag = body[off:]
-    if len(frag) < 1:
-        raise ValueError("dialog replies frame truncated at tail byte")
-    # Fragment bytes the sender wrote: ceil((3 + 2 + count) / 8).
-    # More than that means trailing bytes this frame never had.
-    need = (3 + 2 + count + 7) // 8
-    if len(frag) > need:
-        raise ValueError("dialog replies fragment section too long: "
-                         "%d bytes for %d replies" % (len(frag), count))
-    bitpos = frag[0] >> 5
-    if gated == 0 and bitpos != (3 + 2 + count) % 8:
-        raise ValueError("dialog replies fragment bitpos mismatch: "
-                         "%d for %d replies" % (bitpos, count))
-
-    def _bit(s):
-        # Stream bit s, or None when it lives in a fragment
-        # byte past the body's end.
-        if s // 8 >= len(frag):
-            return None
-        return (frag[s // 8] >> (7 - (s % 8))) & 1
-
-    header = (_bit(3), _bit(4))
-    locstring = [_bit(5 + i) for i in range(count)]
-    return bitpos, header, locstring
-
-
 def parse_dialog_reply_echo_frame(body):
     """Parse a (9, 12) dialog-reply-echo frame body (pass 21,
     live-verified 2026-12-08: two captured bodies from Célie
@@ -1279,20 +1264,11 @@ def parse_dialog_reply_echo_frame(body):
     then a 16-byte CResRef (empty/zero for Célie's replies),
     then OBJECTID (the dialog target's oid, high bit set --
     0x80004dd3 for Célie, identical to the (20, 1) header's
-    first two DWORDs), then 1 trailing byte: the CNWMessage
-    FRAGMENT section (pass 22). The fragment section is one
-    byte here: top 3 bits = bitpos = 5 (3 header bits from
-    CreateWriteMessage + 1 locstring BOOL + 1 Helper BOOL);
-    bit 4 = the locstring BOOL (0 -- the found-string path
-    always writes 0); bit 3 = the Helper BOOL (0 in both
-    captures -- consistent with pass 20's literal
-    WriteBOOL(0); no per-reply variation is visible in the
-    tail); bit 2 is stale padding and is the only bit that
-    differs between the two captures (1 for the bag reply,
-    0 for the hub reply); bits 1..0 are stale
-    fragment-buffer padding, never a field. No separate BOOL
-    byte is visible in the body -- the pass-20 WriteBOOL(0)
-    is the fragment bit above, not a byte. Total length is
+    first two DWORDs), then 1 trailing byte (0xa4/0xa0 seen;
+    unpinned semantics, same family as the (20, 1)/(20, 2)
+    tails). No separate BOOL byte is visible in the body --
+    the pass-20 WriteBOOL(0) leaves no byte; the trailing
+    byte may carry it as a bit, unpinned. Total length is
     33 + len(text). Accepts bytes or a hex string. Returns
     (speaker_oid, text, resref_bytes, target_oid, tail_byte).
     Raises ValueError on a short body, a length mismatch,
@@ -1318,12 +1294,9 @@ def parse_dialog_reply_echo_frame(body):
 
 def parse_dialog_entry_frame(body):
     """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
-    DWORD len, text bytes, then the CNWMessage FRAGMENT
-    section (pass 22): 1 byte, top 3 bits = bitpos = 4
-    (3 header bits from CreateWriteMessage + 1 locstring
-    BOOL), bit 4 = the locstring BOOL (0), bits 3..0 stale
-    fragment-buffer padding -- 0x80/0x81/0x83/0x84 seen on
-    Célie entries. Accepts bytes or a hex string. Returns the
+    DWORD len, text bytes, 1 tail byte (locstring tail,
+    unpinned semantics; 0x80/0x81/0x83/0x84 seen on Célie
+    entries). Accepts bytes or a hex string. Returns the
     entry text. Raises ValueError on a short body."""
     if isinstance(body, str):
         body = bytes.fromhex(body)
@@ -1492,15 +1465,131 @@ def _scan_exo_strings(body: bytes, base: int = 0):
     return found
 
 
+def _read_panel_exo_string(body: bytes, pos: int):
+    """Read one CExoString (u32 LE length + bytes) at pos
+    for the examine panel parser. Returns (text, new_pos),
+    or (None, pos) when the body is short, the length is
+    implausible, or the bytes are not UTF-8 text. Named
+    apart from the chat parser's _read_exo_string (which
+    raises ValueError) so the two contracts cannot shadow
+    each other."""
+    if pos + 4 > len(body):
+        return None, pos
+    (n,) = struct.unpack("<I", body[pos:pos + 4])
+    if n > 4096 or pos + 4 + n > len(body):
+        return None, pos
+    try:
+        text = body[pos + 4:pos + 4 + n].decode("utf-8")
+    except UnicodeDecodeError:
+        return None, pos
+    return text, pos + 4 + n
+
+
+def parse_examine_creature_panel(body: bytes):
+    """Parse an ExamineGui creature-panel body (major
+    0x1B, minor 0x03) into its named fields.
+
+    Layout, pinned by the Lane 2 golden fixture (three
+    byte-identical self-examine bodies of Eltharion
+    Moonwatcher, INTERACT.md pass 10):
+
+        u32 LE      target object id
+        CExoString  description (the examine text)
+        CExoString  first name
+        CExoString  last name
+        u16         marker, 0xFFFE in the fixture - the
+                    (31, 03) roster message carries
+                    0xFFFF at the same slot (opaque)
+        CResRef     portrait, fixed 16-byte field
+        tail        12 bytes in the fixture, read as
+                    positional primitives only
+                    (u8, u8, f32, u16, u16, u16) -
+                    semantics OPEN (INTERACT.md pass 13);
+                    the non-self 334-byte form is not in
+                    the repo, so the tail may differ there
+
+    The body as recorded carries one trailing bit-region
+    byte past the panel fields (the CNWMessage trailing
+    byte, 0x86 in the fixture); it is returned as
+    "trailing" when exactly one byte is left, and any
+    further leftover is "extra" hex. Returns None when
+    the body is too short for the fixed prefix or a
+    string field fails."""
+    if len(body) < 4:
+        return None
+    pos = 0
+    (target_oid,) = struct.unpack("<I", body[pos:pos + 4])
+    pos += 4
+    description, pos = _read_panel_exo_string(body, pos)
+    if description is None:
+        return None
+    first, pos = _read_panel_exo_string(body, pos)
+    if first is None:
+        return None
+    last, pos = _read_panel_exo_string(body, pos)
+    if last is None:
+        return None
+    if pos + 2 + 16 > len(body):
+        return None
+    (marker,) = struct.unpack("<H", body[pos:pos + 2])
+    pos += 2
+    portrait = body[pos:pos + 16].split(b"\x00")[0].decode(
+        "ascii", errors="replace")
+    pos += 16
+    out = {
+        "target_oid": target_oid,
+        "description": description,
+        "first_name": first,
+        "last_name": last,
+        "name": (first + " " + last).strip(),
+        "marker": marker,
+        "portrait": portrait,
+    }
+    rest = body[pos:]
+    if len(rest) < 12:
+        # Short body: the panel tail is incomplete; keep
+        # what is there, unparsed.
+        out["tail_hex"] = rest.hex()
+        return out
+    raw = rest[:12]
+    out["tail_hex"] = raw.hex()
+    # Positional split of the 12-byte tail (fixture:
+    # 01 01 | float 1.0 | u16 2 | u16 44 | u16 43). The
+    # f32/word boundary is the natural reading - a 1.0
+    # float - but the tail semantics are unconfirmed; the
+    # alternative 4-byte-tail split (01 01 00 00, as the
+    # (31, 03) roster tail reads) is recorded in
+    # INTERACT.md pass 13.
+    (f32,) = struct.unpack("<f", raw[2:6])
+    out["tail_fields"] = {
+        "u8_0": raw[0],
+        "u8_1": raw[1],
+        "f32": f32,
+        "u16_0": struct.unpack("<H", raw[6:8])[0],
+        "u16_1": struct.unpack("<H", raw[8:10])[0],
+        "u16_2": struct.unpack("<H", raw[10:12])[0],
+    }
+    leftover = rest[12:]
+    if len(leftover) == 1:
+        out["trailing"] = leftover[0]
+    elif leftover:
+        out["extra_hex"] = leftover.hex()
+    return out
+
+
 def parse_examine_reply(payload: bytes):
     """Parse one ExamineGui reply message (major 0x1B,
     full payload including the dir byte). Every sender's
-    body opens with WriteOBJECTIDServer(target) and a
-    WriteBOOL, then per-type fields (INTERACT.md); the
-    per-type layouts are decoded as far as the fixtures
-    pin them - the target oid and every CExoString-shaped
-    field are extracted, the remainder stays available as
-    raw hex. Returns None for a non-examine payload."""
+    body opens with WriteOBJECTIDServer(target); the
+    placeable form follows with a WriteBOOL, the creature
+    form goes straight to the description CExoString -
+    then per-type fields (INTERACT.md); the per-type
+    layouts are decoded as far as the fixtures pin them -
+    the target oid and every CExoString-shaped field are
+    extracted, the remainder stays available as raw hex,
+    and the creature (0x03) form additionally carries a
+    "panel" dict from parse_examine_creature_panel.
+    Returns None for a non-examine payload."""
     if len(payload) < 7 or payload[1] != 0x1B:
         return None
     minor = payload[2]
@@ -1512,6 +1601,10 @@ def parse_examine_reply(payload: bytes):
     if len(body) >= 4:
         out["target_oid"] = int.from_bytes(body[0:4], "little")
     out["strings"] = _scan_exo_strings(body)
+    if minor == 0x03:
+        panel = parse_examine_creature_panel(body)
+        if panel is not None:
+            out["panel"] = panel
     return out
 
 
