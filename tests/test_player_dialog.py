@@ -40,9 +40,9 @@ class StubPlayer:
         self.error = None
         self.result = {
             "opened": True,
-            "frames": [{"major": 0x0E, "minor": 0x01,
+            "frames": [{"major": 20, "minor": 1,
                         "body_hex": "deadbeef", "at_s": 0.2}],
-            "kinds": {"5,1": 3, "14,1": 1},
+            "kinds": {"5,1": 3, "20,1": 1},
             "elapsed_s": 0.2}
 
     def dialog_witnessed(self, oid, timeout=6.0):
@@ -117,7 +117,7 @@ def main():
                 "body": b"\x00" * 7, "at": time.time()})
         time.sleep(0.1)
         s.message_events.append({
-            "major": 0x0E, "minor": 0x01,
+            "major": 20, "minor": 1,
             "body": b"\xde\xad\xbe\xef", "at": time.time()})
 
     timer = threading.Thread(target=deliver)

@@ -28,6 +28,7 @@ Tools:
                             player_chat, player_invite,
                             player_accept, player_use,
                             player_examine, player_dialog,
+                            player_dialog_reply,
                             player_rest, player_cast,
                             player_memorize
 
@@ -1694,9 +1695,11 @@ def tool_player_dialog(args):
             f"No conversation opened within {timeout:g} s "
             f"(new message kinds: {res['kinds'] or 'none'}). "
             "That is not proof the send failed - it queues "
-            "on the hold loop - and this verb is not yet "
-            "live-proven; check the object id is a live, "
-            "in-range, dialog-bearing creature and retry.")
+            "on the hold loop; check the object id is a "
+            "live, in-range, dialog-bearing creature and "
+            "retry. (The verb itself is live-proven: "
+            "Celie opened 0.06 s after the send, "
+            "2026-12-08.)")
         return _text("\n".join(lines))
     lines.append(
         f"Conversation traffic arrived within "
@@ -1708,9 +1711,64 @@ def tool_player_dialog(args):
             f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
             f"bytes: {f['body_hex']}")
     lines.append(
-        "Reply-selection (choosing a dialog reply) is "
-        "not built yet - it rides after this open is "
-        "live-proven and the reply layout is pinned.")
+        "Choose a reply with player_dialog_reply - "
+        "reply_index is the index in the entry's FULL "
+        "RepliesList (from the .dlg), not the visible "
+        "position (pass 18).")
+    return _text("\n".join(lines))
+
+
+def tool_player_dialog_reply(args):
+    try:
+        oid = int(args.get("object_id"))
+        reply_index = int(args.get("reply_index"))
+        entry_index = int(args.get("entry_index"))
+    except (TypeError, ValueError):
+        raise ToolError(
+            "player_dialog_reply needs integer "
+            "'object_id' (the conversation target), "
+            "'reply_index' (the reply's index in the "
+            "entry's FULL RepliesList - from the .dlg, "
+            "NOT its visible position; pass 18) and "
+            "'entry_index' (the entry the reply "
+            "belongs to)")
+    if reply_index < 0 or entry_index < 0:
+        raise ToolError(
+            "player_dialog_reply indices must be >= 0")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.dialog_reply_witnessed(
+            oid, reply_index, entry_index,
+            timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Dialog reply sent on the player session "
+        f"(wire message 20/03, target object "
+        f"0x{oid:08x}, reply full-index {reply_index} "
+        f"of entry {entry_index})."]
+    if not res["advanced"]:
+        lines.append(
+            f"No dialog advance within {timeout:g} s "
+            f"(new message kinds: "
+            f"{res['kinds'] or 'none'}). That is not "
+            "proof the send failed; check a conversation "
+            "is open with this target and that the "
+            "indices are the full-RepliesList index and "
+            "current entry, then retry.")
+        return _text("\n".join(lines))
+    lines.append(
+        f"Conversation advanced within "
+        f"{res['elapsed_s']} s: {len(res['frames'])} "
+        "non-baseline frame(s). Read them before the "
+        "next selection - a visible-position index "
+        "advances to the wrong entry instead of "
+        "failing (pass 18).")
+    for f in res["frames"]:
+        lines.append(
+            f"  ({f['major']}, {f['minor']}) at "
+            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
+            f"bytes: {f['body_hex']}")
     return _text("\n".join(lines))
 
 def tool_player_rest(args):
@@ -2622,15 +2680,15 @@ TOOLS = [
                        "conversation (INTERACT.md pass "
                        "15; Celie probe 2026-12-08). "
                        "'object_id' is the target's game "
-                       "object id. The tool watches the "
-                       "message census and returns any "
-                       "non-baseline frames that arrive "
-                       "(the dialog reply family is "
-                       "unrecorded, so the first live "
-                       "open is the parse fixture). NOT "
-                       "yet live-proven. Reply-selection "
-                       "is not built yet. Requires the "
-                       "player session in-world.",
+                       "object id. Live-proven "
+                       "2026-12-08 (Celie opened 0.06 s "
+                       "after the send). The tool "
+                       "watches for the (20,1) entry + "
+                       "(20,2) replies and returns the "
+                       "raw frames. Choose a reply "
+                       "with player_dialog_reply. "
+                       "Requires the player session "
+                       "in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2640,6 +2698,46 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_dialog,
+    },
+    {
+        "name": "player_dialog_reply",
+        "description": "Select a reply in an open "
+                       "conversation on the player "
+                       "session (wire message 20/03: "
+                       "object id + reply-index DWORD "
+                       "+ flag byte + entry-index "
+                       "DWORD + trailing zero; the "
+                       "trailing byte is load-bearing). "
+                       "'reply_index' is the reply's "
+                       "index in the entry's FULL "
+                       "RepliesList, resolved from the "
+                       ".dlg - NOT its visible "
+                       "position: visible positions "
+                       "land one slot early wherever "
+                       "a gated reply precedes "
+                       "(INTERACT.md passes 17-18; "
+                       "Celie legs R2-R7 driven live "
+                       "2026-12-08). 'entry_index' is "
+                       "the entry the reply belongs "
+                       "to. The tool watches for the "
+                       "next (20,1) + (20,2) pair (or "
+                       "close traffic on an exit "
+                       "reply) and returns the raw "
+                       "frames. Requires the player "
+                       "session in-world with a "
+                       "conversation open.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "reply_index": {"type": "integer"},
+                "entry_index": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id", "reply_index",
+                         "entry_index"],
+        },
+        "handler": tool_player_dialog_reply,
     },
     {
         "name": "player_rest",

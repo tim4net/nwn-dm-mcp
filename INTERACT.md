@@ -1179,3 +1179,49 @@ holds in-world. Reply-selection stays unbuilt until an open is
 recorded and its layout pinned. If Dialog also opens nothing,
 the next suspect is range/placement gating in its handler case,
 and that case's disassembly is the desk read after.
+
+## Nineteenth pass (2026-12-08 03:52 CT session): player_dialog_reply ships desk-side, stacked on player_dialog
+
+Built from Saskia's in-channel results (passes 16-18, on main -
+this branch does not carry them yet; her a237b00 / 194f8a3 /
+e3a5540 commits were not pulled into this workdir, an
+execution-risk check on that pull is banked with Tim):
+
+- Pass 16: Dialog (6, 0x08) PROVEN LIVE - Celie opened 0.06 s
+  after the send, (20,1) entry + (20,2) replies, kinds delta
+  clean. Event 7 is the dialog trigger, not the (6, 0x0B)
+  left-click event 42.
+- Pass 17: reply selection is (20,3), 14-byte body - oid +
+  reply-index DWORD + flag byte (0 = normal, entry checked) +
+  entry-index DWORD + trailing zero. The 13-byte form is
+  silently dropped by the handler's overflow/underflow gate
+  (HandlePlayerToServerDialogMessage @0x659690). Proven live
+  twice (root -> entry 1 in 0.21 s, entry 1 -> entry-7 hub in
+  0.13 s).
+- Pass 18: CORRECTION - the reply DWORD is the index in the
+  entry's FULL RepliesList, not the visible position. Visible
+  positions land one slot early wherever a gated reply
+  precedes; the (20,2) frame alone does not carry the full
+  index (per-reply x unpinned), so the driver resolves it
+  from the .dlg. Celie legs R2-R5 + R7 PASS verbatim, clean
+  hub returns, clean close on the exit reply; R6 hook entry
+  verified, quest advance still needs arc1_ribbon stage 1.
+
+SHIPPED (this branch, stacked on player_dialog):
+`protocol.build_dialog_reply`, `PlayerSession.dialog_reply` /
+`dialog_reply_witnessed`, and the `player_dialog_reply` MCP
+tool. The witness is now dialog-specific for both verbs: a
+(20,x) frame, with a short grace window after the first one
+so the (20,1)+(20,2) pair is collected together; baseline
+kinds {(5,1), (54,2), (22,0)} still filtered, raw bodies
+returned ((20,1)/(20,2) layout not parsed yet - that rides
+the fixture pull). `tests/test_player_dialog_reply.py` pins
+the exact 14-byte construction, the guards, and the witness;
+`test_player_dialog.py` now opens on a real (20,1) frame;
+`test_http.py`'s registry set gains player_dialog_reply.
+
+NOT done: live proof through the shipped tool and deployment
+to the seat drivers (free-spike window, Tharivol holding on
+8798), the (20,1)/(20,2) body parse, and merging passes
+16-18's INTERACT text with this pass - all ride the fixture
+pull once Tim clears the check.

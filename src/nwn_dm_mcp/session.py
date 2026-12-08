@@ -37,6 +37,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_frame_multi,
                        build_input_cast_spell,
                        build_input_change_door_state,
+                       build_dialog_reply,
                        build_input_dialog,
                        build_input_examine,
                        build_input_memorize_spell,
@@ -1833,34 +1834,19 @@ class PlayerSession(DMSession):
     #: creature traffic the Celie probe recorded (07da12c).
     DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
 
-    def dialog(self, object_id: int):
-        """Start a conversation (wire (6, 0x08); INTERACT.md
-        pass 15). Dialog is the creature-talk verb: Use on
-        a creature completes silently server-side (the
-        AIActionUseObject DELAYSET branch) and never opens
-        its conversation - proven live on Celie 2026-12-08.
-        Object ids come from the (5, 1) stream or a bridge
-        inspect. NOT yet live-proven."""
-        self._check_in_world("start a dialog")
-        self._raw_queue.put(build_input_dialog(object_id))
-
-    def dialog_witnessed(self, object_id: int,
-                         timeout: float = 6.0) -> dict:
-        """Send Dialog and watch the message census for a
-        conversation opening. The dialog family's reply
-        major/minor is unrecorded, so the witness is any
-        new non-baseline server message in the window
-        (baseline: DIALOG_BASELINE_KINDS). Returns
-        {"opened": bool, "frames": [{major, minor,
-        body_hex, at_s}], "kinds": {"maj,min": count} for
-        every new message, "elapsed_s"}. opened=False is
-        an honest no-open in the window, not proof the
-        send failed; frames carry the raw bodies so the
-        first live open becomes the parse fixture."""
-        self._check_in_world("start a dialog")
-        t0 = time.time()
-        self.dialog(object_id)
+    def _dialog_watch(self, t0: float, timeout: float) -> dict:
+        """Watch the census from t0 for dialog-family
+        traffic: major 20 ((20,1) entry, (20,2) replies;
+        pinned live 2026-12-08, passes 16-18). Returns
+        {"seen": bool, "frames": [...], "kinds": {...},
+        "elapsed_s"} - frames are every non-baseline
+        message, raw bodies included (the (20,1)/(20,2)
+        body layout is not parsed yet). After the first
+        (20,x) frame, a short grace window collects the
+        paired frame (entry + replies arrive together)
+        before returning."""
         deadline = t0 + max(0.0, timeout)
+        grace_until = None
         while True:
             fresh = [e for e in self.message_events
                      if e["at"] >= t0]
@@ -1875,12 +1861,83 @@ class PlayerSession(DMSession):
                 for e in fresh
                 if (e["major"], e["minor"])
                 not in self.DIALOG_BASELINE_KINDS]
-            if frames or time.time() >= deadline:
-                return {"opened": bool(frames),
-                        "frames": frames, "kinds": kinds,
-                        "elapsed_s": round(
-                            time.time() - t0, 1)}
+            seen = any(f["major"] == 20 for f in frames)
+            now = time.time()
+            if seen and grace_until is None:
+                grace_until = min(deadline, now + 0.75)
+            if (grace_until is not None
+                    and now >= grace_until) \
+                    or now >= deadline:
+                return {"seen": seen, "frames": frames,
+                        "kinds": kinds,
+                        "elapsed_s": round(now - t0, 1)}
             time.sleep(0.05)
+
+    def dialog(self, object_id: int):
+        """Start a conversation (wire (6, 0x08); INTERACT.md
+        pass 15). Dialog is the creature-talk verb: Use on
+        a creature completes silently server-side (the
+        AIActionUseObject DELAYSET branch) and never opens
+        its conversation - proven live on Celie 2026-12-08
+        (opened 0.06 s after the send). Object ids come
+        from the (5, 1) stream or a bridge inspect."""
+        self._check_in_world("start a dialog")
+        self._raw_queue.put(build_input_dialog(object_id))
+
+    def dialog_witnessed(self, object_id: int,
+                         timeout: float = 6.0) -> dict:
+        """Send Dialog and watch for the conversation to
+        open: a (20,x) frame ((20,1) entry + (20,2)
+        replies, pinned live 2026-12-08). Returns
+        {"opened": bool, "frames": [{major, minor,
+        body_hex, at_s}], "kinds": {"maj,min": count},
+        "elapsed_s"}. opened=False is an honest no-open
+        in the window, not proof the send failed."""
+        self._check_in_world("start a dialog")
+        t0 = time.time()
+        self.dialog(object_id)
+        res = self._dialog_watch(t0, timeout)
+        return {"opened": res["seen"],
+                "frames": res["frames"],
+                "kinds": res["kinds"],
+                "elapsed_s": res["elapsed_s"]}
+
+    def dialog_reply(self, object_id: int,
+                     reply_index: int, entry_index: int):
+        """Select a dialog reply (wire (20, 3); passes
+        17-18). reply_index is the reply's index in the
+        entry's FULL RepliesList, not its visible
+        position - visible positions land one slot early
+        wherever a gated reply precedes, and the (20,2)
+        frame does not carry the full index, so resolve
+        it from the .dlg driver-side. entry_index is the
+        entry the reply belongs to."""
+        self._check_in_world("select a dialog reply")
+        self._raw_queue.put(build_dialog_reply(
+            object_id, reply_index, entry_index))
+
+    def dialog_reply_witnessed(self, object_id: int,
+                               reply_index: int,
+                               entry_index: int,
+                               timeout: float = 6.0) -> dict:
+        """Send a reply selection and watch for the
+        conversation to advance: a new (20,1) + (20,2)
+        pair (or the close traffic on an exit reply).
+        Returns {"advanced": bool, "frames": [...],
+        "kinds": {...}, "elapsed_s"}. advanced=False is
+        an honest no-advance in the window - check the
+        full-RepliesList index and entry first; a wrong
+        visible-position index advances to the WRONG
+        entry rather than failing, so read the frames."""
+        self._check_in_world("select a dialog reply")
+        t0 = time.time()
+        self.dialog_reply(object_id, reply_index,
+                          entry_index)
+        res = self._dialog_watch(t0, timeout)
+        return {"advanced": res["seen"],
+                "frames": res["frames"],
+                "kinds": res["kinds"],
+                "elapsed_s": res["elapsed_s"]}
 
     def use_object(self, object_id: int, bit_byte: int = 0x40):
         """Use a world object (wire (6, 0x0B); INTERACT.md).

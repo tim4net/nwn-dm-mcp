@@ -1102,11 +1102,44 @@ def build_input_dialog(object_id: int) -> bytes:
     its conversation (proven live on Celie 2026-12-08,
     Saskia's probe, 07da12c). Length-fielded with the
     trailing zero byte, exactly like Examine; the byte
-    is structural. NOT yet live-proven - the first live
-    leg is the Celie re-probe with this verb."""
+    is structural. Live-proven 2026-12-08: Saskia's
+    Celie re-probe opened the conversation 0.06 s after
+    the send ((20,1) entry + (20,2) replies)."""
     return build_message(0x06, 0x08,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + b"\x00")
+
+
+def build_dialog_reply(object_id: int, reply_index: int,
+                       entry_index: int,
+                       flag: int = 0) -> bytes:
+    """Dialog reply selection (20, 3): OBJECTID +
+    reply-index DWORD + flag byte + entry-index DWORD +
+    trailing zero byte - a 14-byte body. The trailing
+    byte is load-bearing: the 13-byte form is silently
+    dropped by the handler's overflow/underflow gate
+    (HandlePlayerToServerDialogMessage @0x659690; live
+    proof 2026-12-08, Saskia's pass 17).
+
+    reply_index is the reply's index in the entry's
+    FULL RepliesList, NOT its visible position among
+    the replies that passed their conditions. Sending
+    visible positions lands one slot early wherever a
+    gated reply precedes (pass 18, Celie legs R2-R7);
+    the (20,2) frame alone does not carry the full
+    index, so the driver resolves it from the .dlg.
+    entry_index is the entry the reply belongs to;
+    flag 0 is the normal reply (the handler checks the
+    entry)."""
+    if reply_index < 0 or entry_index < 0:
+        raise ValueError(
+            "dialog reply/entry indices must be >= 0")
+    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<I", reply_index & 0xFFFFFFFF)
+            + bytes([flag & 0xFF])
+            + struct.pack("<I", entry_index & 0xFFFFFFFF)
+            + b"\x00")
+    return build_message(0x14, 0x03, body)
 
 
 def build_input_use_object(object_id: int,
