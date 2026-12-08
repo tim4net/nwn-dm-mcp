@@ -446,6 +446,10 @@ class DMSession:
         # 5-byte body carries no object or position data.
         self.stream_ticks = 0
         self._area_loaded_sent = False
+        # (4, 3) AreaLoaded answers sent this connection:
+        # the scheduled entry answer plus one re-answer
+        # per post-entry (4, 1) ClientArea (PlayerSession).
+        self.area_loaded_answers = 0
         # Seat event emission (events.py): when configured,
         # the recorders below hand qualifying items to the
         # sink the moment they are parsed - the frame-time
@@ -514,6 +518,10 @@ class DMSession:
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
         self._area_loaded_sent = False
+        # (4, 3) AreaLoaded answers sent this connection:
+        # the scheduled entry answer plus one re-answer
+        # per post-entry (4, 1) ClientArea (PlayerSession).
+        self.area_loaded_answers = 0
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -1247,10 +1255,12 @@ class DMSession:
           event-driven, so a position is where the
           creature was when it last changed).
 
-        NOT delivered on this build: (3, 1) ModuleInfo or
-        (4, 1) ClientArea (the real client's module-load
-        phase owns those), a continuous position feed, and
-        any own-position stream."""
+        (3, 1) ModuleInfo and (4, 1) ClientArea DO arrive
+        on this build (census 2026-12-08: one (3, 1) and
+        three (4, 1) in a single session - entry, then one
+        per cross-area jump); an earlier census that never
+        saw them was wrong. NOT delivered: a continuous
+        position feed and any own-position stream."""
         now = time.time()
         own_name = None
         for name, resref in self.characters:
@@ -1581,7 +1591,19 @@ class PlayerSession(DMSession):
     entry-restore jump (~8 s post-load): it is the answer
     that commits the jump's area transition, and a session
     that answers early or never stays un-placed even though
-    the restore fired.
+    the restore fired. The same commit rule applies to
+    every later area transition: a cross-area jump (bridge
+    move, script jump, post-restore) leaves the creature
+    area-less - saves skip, the location row does not
+    follow - until the client re-answers (4, 3). The
+    server announces each transition with a (4, 1)
+    ClientArea, so once the entry answer has gone out,
+    every subsequent (4, 1) gets a fresh (4, 3) re-answer
+    (proven live 2026-12-08, run #94 T3 probe: row and
+    saves followed each jump only after the re-answer).
+    A (4, 1) arriving before the entry answer does not
+    trigger an early answer; the scheduled +14 s answer
+    covers it.
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -2076,6 +2098,19 @@ class PlayerSession(DMSession):
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
+            if (maj, mino) == (0x04, 0x01) \
+                    and self._area_loaded_sent:
+                # Post-entry area transition (cross-area jump
+                # or post-restore): the transition commits
+                # only when the client re-answers (4, 3)
+                # AreaLoaded, exactly as the entry restore
+                # jump commits on the scheduled answer. Answer
+                # EVERY post-entry (4, 1), not just post-jump
+                # ones. Before the entry answer this is the
+                # entry (4, 1) itself - answering it early
+                # leaves the creature un-placed, so the
+                # scheduled +14 s answer covers it instead.
+                self._answer_area_loaded()
             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
                 chars = parse_character_list(
                     payload[off:off + total])
@@ -2274,6 +2309,15 @@ class PlayerSession(DMSession):
                 "events": self.levelup_events[mark:],
                 "elapsed_s": round(time.time() - t0, 1)}
 
+    def _answer_area_loaded(self):
+        """Send one (4, 3) AreaLoaded answer on the raw
+        queue and count it. The entry answer (from _tick at
+        load + AREA_LOADED_DELAY_S) and every post-entry
+        (4, 1) re-answer go through here."""
+        self._area_loaded_sent = True
+        self.area_loaded_answers += 1
+        self._raw_queue.put(AREA_LOADED)
+
     def _tick(self, now):
         super()._tick(now)
         if self._load_sent_at is not None \
@@ -2289,8 +2333,7 @@ class PlayerSession(DMSession):
                 and not self._area_loaded_sent \
                 and now >= self._area_loaded_due_at:
             self._area_loaded_due_at = None
-            self._area_loaded_sent = True
-            self._raw_queue.put(AREA_LOADED)
+            self._answer_area_loaded()
 
     def status(self) -> dict:
         st = super().status()
@@ -2298,6 +2341,7 @@ class PlayerSession(DMSession):
             {"name": n, "resref": r} for n, r in self.characters]
         st["selected_character"] = self.selected_character
         st["upload_sent"] = self._upload_sent
+        st["area_loaded_answers"] = self.area_loaded_answers
         st["login_replies"] = [
             {"minor": m, "body": b.hex()}
             for m, b, _t in self.login_replies]
@@ -2328,7 +2372,10 @@ DM_LOGIN_IFO = b"p\x02\x0f"
 # server's (54, 2) housekeeping stream to a seat starts only
 # after this answer. The length-fielded form was also sent
 # in the same probe window; the bare form alone was later
-# shown sufficient (the stream began the same second).
+# shown sufficient (the stream began the same second). It is
+# also the commit for every later area transition: after the
+# entry answer, each (4, 1) ClientArea gets a fresh one
+# (2026-12-08; see PlayerSession).
 AREA_LOADED = b"p\x04\x03"
 
 # The ModuleLoaded message (3, 2), bare form: the client
@@ -2339,7 +2386,7 @@ AREA_LOADED = b"p\x04\x03"
 # server's major-5 object-update stream to the seat (the
 # entry (5, 1) burst plus event-driven updates for other
 # creatures); sent in the character-list lobby it changed
-# nothing. It does NOT unlock (3, 1) ModuleInfo or
-# (4, 1) ClientArea - those remain ungated only for the
-# real client's module-load phase (PLAYER.md, Perception).
+# nothing. (3, 1) ModuleInfo and (4, 1) ClientArea are not
+# gated on it either way: both arrive on a protocol seat
+# regardless (census 2026-12-08; PLAYER.md, Perception).
 MODULE_LOADED = b"p\x03\x02"

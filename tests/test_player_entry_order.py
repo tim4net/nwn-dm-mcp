@@ -6,7 +6,10 @@ the hold-loop tick. The order is the placement fix
 (2026-12-03, PLAYER.md "Placement"): IFO before the load
 leaves the creature un-placed; IFO after it lets the
 module entry chain place the creature (restore jump,
-location saves).
+location saves). Also: the entry (4, 1) ClientArea must
+not trigger an early (4, 3) AreaLoaded answer, and every
+post-entry (4, 1) must get a fresh (4, 3) re-answer (the
+transition commit, 2026-12-08).
 
 Run: python3 tests/test_player_entry_order.py
 """
@@ -83,8 +86,17 @@ def main():
 
     # The (4, 3) AreaLoaded answer is scheduled for after
     # the module restore jump (load + AREA_LOADED_DELAY_S):
-    # not before, and exactly once, on the raw queue.
+    # not before, and exactly once, on the raw queue. The
+    # entry (4, 1) ClientArea (live census 2026-12-08: it
+    # arrives ~2 s after load) must NOT trigger an early
+    # answer - answering before the restore jump leaves
+    # the creature un-placed.
+    from nwn_dm_mcp.session import AREA_LOADED
     assert not s._area_loaded_sent
+    s._handle_data_payload(server_msg(0x04, 0x01, b"\x00" * 8))
+    assert not s._area_loaded_sent, \
+        "entry (4,1) answered early"
+    assert s._raw_queue.empty(), "early AreaLoaded queued"
     s._tick(load_at + s.AREA_LOADED_DELAY_S - 1.0)
     assert not s._area_loaded_sent, "AreaLoaded answered early"
     s._tick(load_at + s.AREA_LOADED_DELAY_S + 0.1)
@@ -92,10 +104,25 @@ def main():
     queued = []
     while not s._raw_queue.empty():
         queued.append(s._raw_queue.get_nowait())
-    from nwn_dm_mcp.session import AREA_LOADED
     assert queued == [AREA_LOADED], queued
+    assert s.area_loaded_answers == 1
     s._tick(load_at + s.AREA_LOADED_DELAY_S + 10.0)
-    assert s._raw_queue.empty(), "AreaLoaded answered twice"
+    assert s._raw_queue.empty(), "entry AreaLoaded answered twice"
+
+    # Post-entry, EVERY (4, 1) ClientArea (cross-area jump,
+    # post-restore) gets a fresh (4, 3) re-answer - that is
+    # what commits the transition (run #94 T3 probe,
+    # 2026-12-08: row and saves followed each jump only
+    # after the re-answer).
+    s._handle_data_payload(server_msg(0x04, 0x01, b"\x00" * 8))
+    s._handle_data_payload(server_msg(0x04, 0x01, b"\x00" * 8)
+                           + server_msg(0x04, 0x01, b"\x00" * 8))
+    queued = []
+    while not s._raw_queue.empty():
+        queued.append(s._raw_queue.get_nowait())
+    assert queued == [AREA_LOADED] * 3, queued
+    assert s.area_loaded_answers == 4
+    assert s.status()["area_loaded_answers"] == 4
 
     # A fresh session that never loaded sends no IFO.
     s2 = FakePlayer()
