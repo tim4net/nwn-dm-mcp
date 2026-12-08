@@ -296,11 +296,7 @@ owed (the DM phases never ran).
 **Update (2026-12-07 18:05 CT open-loops run): DM talk (9, 14)
 live confirmation — SENDS, server logs it, NOBODY hears it.**
 `rig/probe_dmtalk.py`: DM seat Merrick (connected via the DM
-feed 8795; the feed's `player_status` still reads
-"disconnected / 0 frames" while `dm_perception` reports the
-session in-world with a fresh Merrick roster entry — the two
-tools read different session objects on the DM driver, an
-open wrinkle, not the verdict) sent one (9, 14) DM chat at
+feed 8795) sent one (9, 14) DM chat at
 18:12:22 CT ("DM-talk probe 18:12 CT ..."). The spike server
 log shows `CHAT [ch 30] Merrick du Pelades: DM-talk probe
 18:12 CT ...` at 00:12:23Z — the send reached the server and
@@ -322,11 +318,37 @@ of gui-less parity is therefore NOT a wire-form problem:
 the form is right, the server takes it, delivery is
 scoped away from players. Whether a second DM session
 would hear it (DM-to-DM) is still untested — that needs
-two DM seats in-world, not a player listener. DM-side
-witness note: the DM feed's `player_status` target reads
-`127.0.0.1:5122` while player seats target 51220 — the
-server log proves the DM seat is on the spike, so the
-5122 is a display/config wrinkle, not a wrong server. The witness layer is
+two DM seats in-world, not a player listener.
+
+**Update (2026-12-07 19:05 CT open-loops run): the DM feed
+`player_status` wrinkle from the 18:05 probe is CLOSED — it
+was never a drift in the DM session.** `tool_player_status`
+(`server.py:1121`) reads `CTX.player`, the player-session
+object in the driver process; `tool_dm_perception`
+(`server.py:539`) and `dm_status` (`tool_status`,
+`server.py:270`) read `CTX.session`, the DM session. The
+driver process holds both (`server.py:71-72`); on the DM
+driver `CTX.player` is never connected — its
+"disconnected / 0 frames / Target saskia @ 127.0.0.1:5122 /
+Last error TimeoutError" is the residue of a failed
+`player_connect` attempt against the wrong port (player
+seats target 51220, the podman-mapped port; 5122 is the
+spike's in-container port, unreachable from xps-1
+localhost, hence the timeout). The DM seat itself is
+healthy: live `dm_status` via the feed at 19:20 CT reads
+in-world, Target saskia @ 127.0.0.1:51220, connected
+14136.8 s, frames 86098/48430, chats sent 3. Rule for
+future probes: on the DM feed, `dm_status` is the DM
+seat's status tool; `player_status` answers about a
+player seat that does not exist on that driver.
+`rig/probe_dmtalk.py` now calls `dm_status` (it had
+called `player_status` and stored the result under the
+misleading key `dm_status_before`). When the stale
+`player_connect` attempt happened is not recoverable
+from the DM driver logs (no record at that level). The
+two-DM-seats corner stays open: it needs a second DM
+identity build plus a clean DM-password route, which
+this lane does not have. The witness layer is
 hardened against the in-world detection race the retest
 exposed - a (31, 03) racing ahead of the entry request
 stranded sessions the server already had in-world:

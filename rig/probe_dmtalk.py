@@ -137,10 +137,15 @@ def main():
     log("listener own oid: 0x%08x"
         % a.perception_snapshot()["own"]["object_id"])
 
-    # DM seat state before the send (feed).
+    # DM seat state before the send (feed). NOTE: use dm_status,
+    # not player_status -- the DM driver's player_status reads
+    # CTX.player, the never-connected player session object on
+    # that driver (stale residue: disconnected, target 5122,
+    # TimeoutError), while the DM seat is CTX.session. See
+    # PLAYER.md Chat, 2026-12-07 19:05 CT diagnosis.
     try:
-        st = feed_call("player_status", {})
-        log("DM feed player_status: %s" % (st.get("text") or "")[:200])
+        st = feed_call("dm_status", {})
+        log("DM feed dm_status: %s" % (st.get("text") or "")[:200])
         result["steps"].append({"dm_status_before": st})
     except Exception as e:
         log("DM status read failed: %s" % e)
