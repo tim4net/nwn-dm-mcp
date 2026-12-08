@@ -291,7 +291,42 @@ form (`build_player_chat`, `build_dm_chat`,
 `build_party_chat`), and the recorded frames are pinned
 in tests/test_chat_captured.py. DM talk (9, 14) carries
 the same patched form; its live confirmation is still
-owed (the DM phases never ran). The witness layer is
+owed (the DM phases never ran).
+
+**Update (2026-12-07 18:05 CT open-loops run): DM talk (9, 14)
+live confirmation — SENDS, server logs it, NOBODY hears it.**
+`rig/probe_dmtalk.py`: DM seat Merrick (connected via the DM
+feed 8795; the feed's `player_status` still reads
+"disconnected / 0 frames" while `dm_perception` reports the
+session in-world with a fresh Merrick roster entry — the two
+tools read different session objects on the DM driver, an
+open wrinkle, not the verdict) sent one (9, 14) DM chat at
+18:12:22 CT ("DM-talk probe 18:12 CT ..."). The spike server
+log shows `CHAT [ch 30] Merrick du Pelades: DM-talk probe
+18:12 CT ...` at 00:12:23Z — the send reached the server and
+was logged as channel 30. Delivery: the listening protocol
+seat (taptest3/legalplayer3, seeded entry cluster, settled
+20 s) recorded 0 new chat entries and 0 non-baseline frames
+in a 30 s watch (kinds delta `{'54,2': 5}`, baseline ticks
+only); Tharivol's own seat (in-world 9624 s, same area)
+heard nothing either — its `player_chat` holds only the
+"No PVP area" entry tell; and the DM session itself heard
+nothing (`dm_chat` 0 messages after the send — no echo).
+Verdict: (9, 14) is a send-to-nowhere from a player seat's
+point of view — the server accepts and logs it (ch 30) but
+relays it to no player session and not even back to the
+sender. This matches the `dm_say` tool's own note (Dec 3
+spike tests: "not received by player seats — consistent
+with DM-channel scoping to DM sessions"). The DM chat leg
+of gui-less parity is therefore NOT a wire-form problem:
+the form is right, the server takes it, delivery is
+scoped away from players. Whether a second DM session
+would hear it (DM-to-DM) is still untested — that needs
+two DM seats in-world, not a player listener. DM-side
+witness note: the DM feed's `player_status` target reads
+`127.0.0.1:5122` while player seats target 51220 — the
+server log proves the DM seat is on the spike, so the
+5122 is a display/config wrinkle, not a wrong server. The witness layer is
 hardened against the in-world detection race the retest
 exposed - a (31, 03) racing ahead of the entry request
 stranded sessions the server already had in-world:
