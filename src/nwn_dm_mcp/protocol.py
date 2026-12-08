@@ -1181,6 +1181,86 @@ def build_input_change_door_state(object_id: int,
                          + b"\x00")
 
 
+# ---------------------------------------------------------------- dialog
+#
+# The dialog lane (INTERACT.md passes 16-19): the conversation
+# opens server-side (Dialog (6, 0x08) queues action 24, event 7
+# fires the target's OnConversation -> BeginConversation ->
+# StartDialog); the server then sends the entry on (20, 1) and
+# the reply list on (20, 2); the client answers on (20, 3)
+# with the reply's index in the entry's FULL RepliesList
+# (pass 18 proved it live: a visible-position send lands one
+# slot early wherever a gated reply precedes it).
+
+def parse_dialog_replies_frame(body):
+    """Parse a (20, 2) dialog-replies frame body (pass 19,
+    corrected -- pass 17's parse was shifted one DWORD by a
+    missing header field, which made the per-reply DWORD
+    look like the PREVIOUS visible reply's slot index).
+    Layout (CNWSMessage::SendServerToPlayerDialogReplies
+    @0x5b6280, built by CNWSDialog::SendDialogReplies
+    @0x653970): DWORD entry_index, OBJECTID player, DWORD
+    visible-count, DWORD gated-count, then per visible
+    reply: DWORD len, text bytes, DWORD slot-index -- the
+    reply's index in the entry's FULL RepliesList, i.e.
+    the value the (20, 3) send takes (the array is built
+    as array[k] = slot index of the k-th visible reply,
+    SendDialogReplies @0x653bb3, and the writer emits
+    string-then-DWORD per reply, @0x5b6360). Then 1
+    trailing byte (locstring tail, unpinned semantics;
+    0x40 on root/hub entries, 0xe0/0xe1 on topic entries
+    for Célie). The two BOOL fields the writer emits
+    (this+0x6c != 0, this+0xa4) are 1-bit writes into the
+    bit accumulator and are clobbered by the following
+    full-width DWORD write (WriteDWORD's 32-bit fast path
+    lands at the byte offset, @0x3fa506), so they occupy
+    no bytes in the frame -- the header is exactly 16
+    bytes. If gated-count > 0, extra (len, text,
+    slot-index) pairs follow the visible ones (gated
+    replies whose +0x2c is set); Célie carries 0.
+    Accepts bytes or a hex string. Returns
+    (entry_index, [(slot_index, text)], gated,
+    tail_byte). Raises ValueError on a short body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 17:
+        raise ValueError("dialog replies frame too short: %d bytes"
+                         % len(body))
+    entry_index = struct.unpack_from("<I", body, 0)[0]
+    count = struct.unpack_from("<I", body, 8)[0]
+    gated = struct.unpack_from("<I", body, 12)[0]
+    off = 16
+    replies = []
+    for _ in range(count):
+        if off + 4 > len(body):
+            raise ValueError("dialog replies frame truncated at reply")
+        ln = struct.unpack_from("<I", body, off)[0]
+        if off + 8 + ln > len(body):
+            raise ValueError("dialog replies frame truncated in reply text")
+        txt = body[off + 4:off + 4 + ln].decode("utf-8", "replace")
+        idx = struct.unpack_from("<I", body, off + 4 + ln)[0]
+        replies.append((idx, txt))
+        off += 8 + ln
+    if off + 1 > len(body):
+        raise ValueError("dialog replies frame truncated at tail byte")
+    return entry_index, replies, gated, body[off]
+
+
+def parse_dialog_entry_frame(body):
+    """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
+    DWORD len, text bytes, 1 tail byte (locstring tail,
+    unpinned semantics; 0x80/0x81/0x83/0x84 seen on Célie
+    entries). Accepts bytes or a hex string. Returns the
+    entry text. Raises ValueError on a short body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 17:
+        raise ValueError("dialog entry frame too short: %d bytes"
+                         % len(body))
+    ln = struct.unpack_from("<I", body, 12)[0]
+    return body[16:16 + ln].decode("utf-8", "replace")
+
+
 # ------------------------------------------------------- input / cast + rest
 #
 # The casting/resting lane (CAST_REST_RESEARCH.md): the

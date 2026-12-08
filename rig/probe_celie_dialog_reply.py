@@ -48,7 +48,9 @@ import time
 sys.path.insert(0, "/home/saskia/nwn-dm-mcp/src")
 
 from nwn_dm_mcp import hydrogen  # noqa: E402
-from nwn_dm_mcp.protocol import load_cdkey_token, build_message  # noqa: E402
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    load_cdkey_token, build_message, parse_dialog_replies_frame,
+    parse_dialog_entry_frame)
 from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
 from nwn_dm_mcp.session import (  # noqa: E402
     PlayerSession, SessionError, _walk_messages)
@@ -85,34 +87,9 @@ def build_dialog_reply(object_id, reply_index, entry_index, flag=0):
                          + b"\x00")
 
 
-def parse_replies_frame(body_hex):
-    """(20,2) body: DWORD entry_index, OBJECTID player, DWORD
-    count, then per reply: DWORD index, DWORD len, text bytes.
-    Returns (entry_index, [(index, text)]) plus the raw tail
-    bytes after the last reply (fixture, unparsed)."""
-    b = bytes.fromhex(body_hex)
-    entry_index = struct.unpack_from("<I", b, 0)[0]
-    count = struct.unpack_from("<I", b, 8)[0]
-    off = 12
-    replies = []
-    for _ in range(count):
-        idx = struct.unpack_from("<I", b, off)[0]
-        ln = struct.unpack_from("<I", b, off + 4)[0]
-        txt = b[off + 8:off + 8 + ln].decode("utf-8", "replace")
-        replies.append((idx, txt))
-        off += 8 + ln
-    return entry_index, replies, b[off:].hex()
-
-
-def parse_entry_frame(body_hex):
-    """(20,1) body: 3x OBJECTID, DWORD len, text bytes, 1 tail
-    byte (locstring tail, fixture). Returns the entry text."""
-    b = bytes.fromhex(body_hex)
-    ln = struct.unpack_from("<I", b, 12)[0]
-    raw = b[16:16 + ln]
-    if raw and raw[-1] == 0x83:
-        raw = raw[:-1]
-    return raw.decode("utf-8", "replace")
+# (20, 1)/(20, 2) parses live in nwn_dm_mcp.protocol (pass 19:
+# the (20, 2) layout was corrected there -- the per-reply DWORD
+# is the reply's own FULL RepliesList slot index).
 
 
 class CensusSession(PlayerSession):
@@ -266,16 +243,20 @@ def main():
         frames20 = [fr for fr in w["frames"] if fr["major"] == 20]
         entry_fr = next((fr for fr in frames20 if fr["minor"] == 1), None)
         replies_fr = next((fr for fr in frames20 if fr["minor"] == 2), None)
-        entry_text = parse_entry_frame(entry_fr["body_hex"]) if entry_fr else None
-        entry_index, replies, tail = parse_replies_frame(
-            replies_fr["body_hex"]) if replies_fr else (None, [], "")
+        entry_text = parse_dialog_entry_frame(entry_fr["body_hex"]) if entry_fr else None
+        entry_index, replies, gated, tail_byte = parse_dialog_replies_frame(
+            replies_fr["body_hex"]) if replies_fr else (None, [], 0, None)
         log("entry text: %r" % entry_text)
-        log("replies frame: entry_index=%s tail=%s" % (entry_index, tail))
+        log("replies frame: entry_index=%s gated=%s tail_byte=%s"
+            % (entry_index, gated,
+               ("0x%02x" % tail_byte) if tail_byte is not None else None))
         for pos, (idx, txt) in enumerate(replies):
-            log("  reply pos %d (frame x=%d): %r" % (pos, idx, txt))
+            log("  reply pos %d (slot=%d): %r" % (pos, idx, txt))
         result["steps"].append({"open_parsed": {
             "entry_text": entry_text, "entry_index": entry_index,
-            "replies": replies, "replies_tail_hex": tail}})
+            "replies": replies, "replies_gated": gated,
+            "replies_tail_byte": ("0x%02x" % tail_byte)
+            if tail_byte is not None else None}})
 
         # --- leg 2: select reply 0, watch for the next node
         reply_index = 0
@@ -312,15 +293,15 @@ def main():
         entry2 = next((ev for ev in new20 if ev["minor"] == 1), None)
         replies2 = next((ev for ev in new20 if ev["minor"] == 2), None)
         if entry2:
-            next_entry_text = parse_entry_frame(entry2["body"])
+            next_entry_text = parse_dialog_entry_frame(entry2["body"])
             log("NEXT entry text: %r" % next_entry_text)
         if replies2:
-            next_entry_index, next_replies, next_tail = parse_replies_frame(
-                replies2["body"])
-            log("NEXT replies: entry_index=%s tail=%s"
-                % (next_entry_index, next_tail))
+            next_entry_index, next_replies, next_gated, next_tail_byte = (
+                parse_dialog_replies_frame(replies2["body"]))
+            log("NEXT replies: entry_index=%s gated=%s tail_byte=0x%02x"
+                % (next_entry_index, next_gated, next_tail_byte))
             for pos, (idx, txt) in enumerate(next_replies):
-                log("  reply pos %d (frame x=%d): %r" % (pos, idx, txt))
+                log("  reply pos %d (slot=%d): %r" % (pos, idx, txt))
         advanced = bool(entry2 or replies2)
         log("VERDICT: reply %s the dialog (%s)"
             % ("ADVANCED" if advanced else "did NOT advance",
@@ -332,7 +313,8 @@ def main():
                       "next_entry_text": next_entry_text,
                       "next_entry_index": next_entry_index,
                       "next_replies": next_replies,
-                      "next_replies_tail_hex": next_tail}
+                      "next_replies_gated": next_gated,
+                      "next_replies_tail_byte": "0x%02x" % next_tail_byte}
         result["steps"].append({"reply": reply_step})
 
         # --- leg 3: close cleanly if the next node offers an exit
