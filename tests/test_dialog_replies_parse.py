@@ -27,10 +27,14 @@ What the captures proved, and what this pins:
   byte are stale padding. Topic entries (2 replies) read
   bitpos 7 (0xe0 = header BOOLs 0, 0, locstring BOOLs 0, 0).
   Root/hub (5 replies) read 0x40 = frag[0] exactly (bitpos 2,
-  all BOOLs 0); the predicted second fragment byte (0x00)
-  is absent from the 283-byte witness bodies -- open
-  question (pass 22), leading hypothesis is declared-length
-  truncation by the tap.
+  all BOOLs 0). The second fragment byte frag[1] lives ONE
+  BYTE PAST the declared body end (pass 23, RESOLVED): the
+  declared length counts main-body bytes + 1 fragment byte,
+  the physical message carries all fragment bytes, so the
+  root frame is 284 bytes on the wire but 283 by declaration.
+  parse_dialog_replies_fragment decodes the full section
+  from an extended (284-byte) body and reports None for
+  BOOLs past a declared-only body's end.
 - The (20, 1) entry is 3x OBJECTID, DWORD len, text, 1
   tail byte (pass 22 fragment section: bitpos 4, locstring
   BOOL 0, low 4 bits stale -- 0x80/0x81/0x83/0x84 seen);
@@ -50,7 +54,8 @@ sys.path.insert(0, os.path.join(
     "src"))
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
-    parse_dialog_entry_frame, parse_dialog_replies_frame)
+    parse_dialog_entry_frame, parse_dialog_replies_frame,
+    parse_dialog_replies_fragment)
 
 # (20, 2) root entry 0, Célie, 5 visible replies.
 ROOT_20_2 = (
@@ -88,8 +93,8 @@ def main():
     assert tail == 0x40, tail
     # Pass 22 fragment decode: the tail byte IS frag[0] --
     # bitpos 2, header BOOLs 0, 0, locstring BOOLs 0, 0, 0.
-    # (The predicted frag[1] = 0x00 is absent from the
-    # 283-byte witness bodies -- open question, pass 22.)
+    # (Pass 23: the predicted frag[1] lives one byte past
+    # the 283-byte declared body -- see below.)
     assert (tail >> 5) == 2, tail
     assert (tail >> 4) & 1 == 0, tail
     assert (tail >> 3) & 1 == 0, tail
@@ -99,6 +104,41 @@ def main():
     assert [i for i, _ in replies] == [0, 2, 3, 4, 6], replies
     assert replies[0][1].startswith("Did you tie that new gris-gris"), replies
     assert replies[4][1] == "That's all for now.", replies
+
+    # Pass 23 fragment decode, declared-only body (283):
+    # L[0..2] read from frag[0]; L[3], L[4] live in frag[1],
+    # one byte past the declared end, so they come back None.
+    bitpos, header, locs = parse_dialog_replies_fragment(ROOT_20_2)
+    assert bitpos == 2, bitpos
+    assert header == (0, 0), header
+    assert locs == [0, 0, 0, None, None], locs
+
+    # Pass 23 fragment decode, extended body (283 + frag[1]):
+    # the wire body is 284 bytes; frag[1] = 0x00 reads L[3]
+    # and L[4] as 0, matching the all-custom Célie strings.
+    bitpos, header, locs = parse_dialog_replies_fragment(
+        ROOT_20_2 + "00")
+    assert bitpos == 2, bitpos
+    assert header == (0, 0), header
+    assert locs == [0, 0, 0, 0, 0], locs
+    # The frame parser accepts the extended body too, with
+    # the same slots and the same frag[0] tail byte.
+    ei, replies, gated, tail = parse_dialog_replies_frame(
+        ROOT_20_2 + "00")
+    assert ei == 0 and gated == 0 and tail == 0x40, (ei, gated, tail)
+    assert [i for i, _ in replies] == [0, 2, 3, 4, 6], replies
+    # frag[1] is READ, not assumed: 0xC0 sets L[3], L[4].
+    bitpos, header, locs = parse_dialog_replies_fragment(
+        ROOT_20_2 + "c0")
+    assert locs == [0, 0, 0, 1, 1], locs
+    # A third fragment byte is more than a 5-reply frame
+    # ever writes -- rejected, not misparsed.
+    try:
+        parse_dialog_replies_fragment(ROOT_20_2 + "0000")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("over-long (20, 2) fragment accepted")
 
     # Topic entry (20, 2): slots [0, 1], tail 0xe0.
     ei, replies, gated, tail = parse_dialog_replies_frame(ENTRY1_20_2)
@@ -115,6 +155,13 @@ def main():
     assert [i for i, _ in replies] == [0, 1], replies
     assert replies[0][1] == "Let me ask about something else.", replies
     assert replies[1][1] == "That's all for now.", replies
+    # Pass 23: a 2-reply frame has B = 7, one fragment byte,
+    # so the whole section is inside the declared body --
+    # no None, no extension needed.
+    bitpos, header, locs = parse_dialog_replies_fragment(ENTRY1_20_2)
+    assert bitpos == 7, bitpos
+    assert header == (0, 0), header
+    assert locs == [0, 0], locs
 
     # Bytes input works the same as hex.
     ei_b, replies_b, gated_b, tail_b = parse_dialog_replies_frame(

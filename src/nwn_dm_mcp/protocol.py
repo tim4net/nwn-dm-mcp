@@ -1218,11 +1218,15 @@ def parse_dialog_replies_frame(body):
     the writer emits (this+0x6c != 0, this+0xa4) are 1-bit
     writes into the fragment stream, not bytes -- the header
     is exactly 16 bytes. Root/hub frames (5 replies) read
-    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0);
-    the predicted second fragment byte frag[1] = 0x00 is
-    absent from the 283-byte witness bodies -- open
-    question (pass 22), leading hypothesis is
-    declared-length truncation by the tap. If gated-count
+    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0).
+    The second fragment byte frag[1] lives ONE BYTE PAST
+    the declared body end (pass 23): the declared length
+    counts main-body bytes + 1 fragment byte, the physical
+    message carries all fragment bytes, so a 5-reply frame
+    is 284 bytes on the wire but 283 by declaration. This
+    parser accepts either length; the per-reply locstring
+    BOOLs past frag[0] are decoded by
+    parse_dialog_replies_fragment. If gated-count
     > 0, extra (len, text, slot-index) pairs follow the
     visible ones (gated replies whose +0x2c is set); Célie
     carries 0.
@@ -1252,6 +1256,68 @@ def parse_dialog_replies_frame(body):
     if off + 1 > len(body):
         raise ValueError("dialog replies frame truncated at tail byte")
     return entry_index, replies, gated, body[off]
+
+
+def parse_dialog_replies_fragment(body):
+    """Decode the CNWMessage FRAGMENT section of a (20, 2)
+    dialog-replies frame body (pass 23). Fragment stream,
+    in write order: 3 leading zero bits (CreateWriteMessage),
+    2 header BOOLs (H0, H1), then 1 locstring BOOL per
+    visible reply, in reply order. Stream bit s (s >= 3)
+    lives in frag[s // 8] at bit (7 - (s % 8)); frag[0]'s
+    top 3 bits are overwritten with bitpos (B mod 8), so
+    frag[0] bit 4 = H0, bit 3 = H1, bit 2 = L[0], bit 1 =
+    L[1], bit 0 = L[2]; frag[1] bit 7 = L[3], bit 6 = L[4],
+    bit 5 = L[5], and so on. (Pass 22's notes number
+    replies 1-based, so its L1..L5 are L[0]..L[4] here.)
+    The declared body ends at frag[0]: a 5-reply root/hub
+    frame declares 283 bytes, and its frag[1] -- L[3],
+    L[4] -- is one byte past the declared end, present
+    only on the wire (pass 23 binary proof: the declared
+    length counts main-body bytes + 1 fragment byte, the
+    physical message carries all fragment bytes). Pass the
+    284-byte extended body (declared + frag[1]) to read
+    them; with a declared-only body they come back None.
+    Stale low bits of the last fragment byte are never
+    returned -- only the data bits named above.
+    Accepts bytes or a hex string. Returns
+    (bitpos, header_bools, locstring_bools) with
+    locstring_bools[i] the locstring BOOL of replies[i],
+    or None where the bit is past the body's end. Raises
+    ValueError on a short, malformed, or over-long body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    _, replies, gated, _ = parse_dialog_replies_frame(body)
+    count = len(replies)
+    # Walk to frag[0]: header 16 + per-reply (len + text + slot).
+    off = 16
+    for _idx, _txt in replies:
+        ln = struct.unpack_from("<I", body, off)[0]
+        off += 8 + ln
+    frag = body[off:]
+    if len(frag) < 1:
+        raise ValueError("dialog replies frame truncated at tail byte")
+    # Fragment bytes the sender wrote: ceil((3 + 2 + count) / 8).
+    # More than that means trailing bytes this frame never had.
+    need = (3 + 2 + count + 7) // 8
+    if len(frag) > need:
+        raise ValueError("dialog replies fragment section too long: "
+                         "%d bytes for %d replies" % (len(frag), count))
+    bitpos = frag[0] >> 5
+    if gated == 0 and bitpos != (3 + 2 + count) % 8:
+        raise ValueError("dialog replies fragment bitpos mismatch: "
+                         "%d for %d replies" % (bitpos, count))
+
+    def _bit(s):
+        # Stream bit s, or None when it lives in a fragment
+        # byte past the body's end.
+        if s // 8 >= len(frag):
+            return None
+        return (frag[s // 8] >> (7 - (s % 8))) & 1
+
+    header = (_bit(3), _bit(4))
+    locstring = [_bit(5 + i) for i in range(count)]
+    return bitpos, header, locstring
 
 
 def parse_dialog_reply_echo_frame(body):
