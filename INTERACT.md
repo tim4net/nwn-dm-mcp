@@ -1225,3 +1225,17 @@ to the seat drivers (free-spike window, Tharivol holding on
 8798), the (20,1)/(20,2) body parse, and merging passes
 16-18's INTERACT text with this pass - all ride the fixture
 pull once Tim clears the check.
+
+CORRECTION (2026-12-08 04:05 CT, Saskia): the per-reply x in
+(20,2) is PINNED - it IS the reply's own FULL RepliesList slot
+index, not the previous visible reply's. Pass 18's hypothesis
+was an artifact of a parse shifted one DWORD by a missed
+gated-count field; binary read (SendDialogReplies @0x653970
+builds indices[k] = slot index) + 22/22 captured frames vs
+rgx_celie.dlg, zero mismatches. So the driver reads the (20,3)
+DWORD straight from the (20,2) frame and the .dlg derivation
+is unnecessary (cross-check only); the (20,3) 14-byte shape
+above stands. Canonical parsers landed as 32c6ab1 (suite
+32/32); this branch's text corrected to match, the parser /
+fixture pull itself still rides Tim's banked execution-risk
+check.

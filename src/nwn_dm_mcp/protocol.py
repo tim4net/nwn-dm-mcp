@@ -1125,9 +1125,15 @@ def build_dialog_reply(object_id: int, reply_index: int,
     FULL RepliesList, NOT its visible position among
     the replies that passed their conditions. Sending
     visible positions lands one slot early wherever a
-    gated reply precedes (pass 18, Celie legs R2-R7);
-    the (20,2) frame alone does not carry the full
-    index, so the driver resolves it from the .dlg.
+    gated reply precedes (pass 18, Celie legs R2-R7).
+    The (20,2) frame DOES carry it: the per-reply x is
+    the reply's own full RepliesList slot index
+    (pinned 2026-12-08, Saskia's 04:05 run -
+    SendDialogReplies @0x653970 builds indices[k] =
+    slot index; 22/22 captured frames vs rgx_celie.dlg,
+    zero mismatches), so the driver reads this DWORD
+    straight from the (20,2) frame; a .dlg derivation
+    is only a cross-check.
     entry_index is the entry the reply belongs to;
     flag 0 is the normal reply (the handler checks the
     entry)."""

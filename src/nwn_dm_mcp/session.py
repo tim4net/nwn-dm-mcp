@@ -1908,9 +1908,12 @@ class PlayerSession(DMSession):
         17-18). reply_index is the reply's index in the
         entry's FULL RepliesList, not its visible
         position - visible positions land one slot early
-        wherever a gated reply precedes, and the (20,2)
-        frame does not carry the full index, so resolve
-        it from the .dlg driver-side. entry_index is the
+        wherever a gated reply precedes. The (20,2)
+        frame carries the full index itself: its
+        per-reply x IS the reply's own slot index
+        (pinned 2026-12-08), so read it straight from
+        the frame; the .dlg is only a cross-check.
+        entry_index is the
         entry the reply belongs to."""
         self._check_in_world("select a dialog reply")
         self._raw_queue.put(build_dialog_reply(

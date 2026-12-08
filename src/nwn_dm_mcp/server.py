@@ -1713,7 +1713,9 @@ def tool_player_dialog(args):
     lines.append(
         "Choose a reply with player_dialog_reply - "
         "reply_index is the index in the entry's FULL "
-        "RepliesList (from the .dlg), not the visible "
+        "RepliesList, read straight from the (20,2) "
+        "frame's per-reply x (its own slot index, "
+        "pinned 2026-12-08), not the visible "
         "position (pass 18).")
     return _text("\n".join(lines))
 
@@ -1728,8 +1730,9 @@ def tool_player_dialog_reply(args):
             "player_dialog_reply needs integer "
             "'object_id' (the conversation target), "
             "'reply_index' (the reply's index in the "
-            "entry's FULL RepliesList - from the .dlg, "
-            "NOT its visible position; pass 18) and "
+            "entry's FULL RepliesList - the (20,2) "
+            "frame's per-reply x, NOT its visible "
+            "position; pass 18) and "
             "'entry_index' (the entry the reply "
             "belongs to)")
     if reply_index < 0 or entry_index < 0:
@@ -2710,8 +2713,10 @@ TOOLS = [
                        "trailing byte is load-bearing). "
                        "'reply_index' is the reply's "
                        "index in the entry's FULL "
-                       "RepliesList, resolved from the "
-                       ".dlg - NOT its visible "
+                       "RepliesList - the (20,2) "
+                       "frame's per-reply x, its own "
+                       "slot index (pinned "
+                       "2026-12-08) - NOT its visible "
                        "position: visible positions "
                        "land one slot early wherever "
                        "a gated reply precedes "
