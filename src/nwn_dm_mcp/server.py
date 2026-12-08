@@ -27,7 +27,7 @@ Tools:
                             player_status, player_say,
                             player_chat, player_invite,
                             player_accept, player_use,
-                            player_examine,
+                            player_examine, player_dialog,
                             player_rest, player_cast,
                             player_memorize
 
@@ -1667,6 +1667,52 @@ def tool_player_examine(args):
     return _text("\n".join(lines))
 
 
+def tool_player_dialog(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_dialog needs integer "
+                        "'object_id' - the target creature's "
+                        "game object id (from "
+                        "player_perception's object stream, "
+                        "the roster, or a bridge inspect)")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.dialog_witnessed(
+            oid, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Dialog sent on the player session (wire "
+        f"message 6/08, target object 0x{oid:08x}). "
+        "Dialog is the creature-talk verb: Use on a "
+        "creature completes silently and never opens its "
+        "conversation (INTERACT.md pass 15; Celie probe "
+        "2026-12-08)."]
+    if not res["opened"]:
+        lines.append(
+            f"No conversation opened within {timeout:g} s "
+            f"(new message kinds: {res['kinds'] or 'none'}). "
+            "That is not proof the send failed - it queues "
+            "on the hold loop - and this verb is not yet "
+            "live-proven; check the object id is a live, "
+            "in-range, dialog-bearing creature and retry.")
+        return _text("\n".join(lines))
+    lines.append(
+        f"Conversation traffic arrived within "
+        f"{res['elapsed_s']} s: {len(res['frames'])} "
+        "non-baseline frame(s).")
+    for f in res["frames"]:
+        lines.append(
+            f"  ({f['major']}, {f['minor']}) at "
+            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
+            f"bytes: {f['body_hex']}")
+    lines.append(
+        "Reply-selection (choosing a dialog reply) is "
+        "not built yet - it rides after this open is "
+        "live-proven and the reply layout is pinned.")
+    return _text("\n".join(lines))
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2563,6 +2609,37 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_examine,
+    },
+    {
+        "name": "player_dialog",
+        "description": "Start a conversation with a "
+                       "creature on the player session "
+                       "(wire message 6/08, OBJECTID "
+                       "only). Dialog is the creature-"
+                       "talk verb: player_use on a "
+                       "creature completes silently "
+                       "server-side and never opens its "
+                       "conversation (INTERACT.md pass "
+                       "15; Celie probe 2026-12-08). "
+                       "'object_id' is the target's game "
+                       "object id. The tool watches the "
+                       "message census and returns any "
+                       "non-baseline frames that arrive "
+                       "(the dialog reply family is "
+                       "unrecorded, so the first live "
+                       "open is the parse fixture). NOT "
+                       "yet live-proven. Reply-selection "
+                       "is not built yet. Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_dialog,
     },
     {
         "name": "player_rest",
