@@ -52,6 +52,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        frame_checksum,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
+                       parse_client_area,
                        parse_feedback_message, parse_frame,
                        parse_object_update,
                        parse_play_module_character)
@@ -450,6 +451,15 @@ class DMSession:
         # the scheduled entry answer plus one re-answer
         # per post-entry (4, 1) ClientArea (PlayerSession).
         self.area_loaded_answers = 0
+        # Current area from the latest (4, 1) ClientArea
+        # (parse_client_area + received_at), or None before
+        # the first one. Latest wins unconditionally: entry
+        # can carry two (pre-restore, then restore area),
+        # and each cross-area transition announces the new
+        # area - latching the first would strand the seat
+        # reporting a stale area (run #94 T3, 2026-12-08).
+        self.current_area = None
+        self.client_area_messages = 0
         # Seat event emission (events.py): when configured,
         # the recorders below hand qualifying items to the
         # sink the moment they are parsed - the frame-time
@@ -522,6 +532,15 @@ class DMSession:
         # the scheduled entry answer plus one re-answer
         # per post-entry (4, 1) ClientArea (PlayerSession).
         self.area_loaded_answers = 0
+        # Current area from the latest (4, 1) ClientArea
+        # (parse_client_area + received_at), or None before
+        # the first one. Latest wins unconditionally: entry
+        # can carry two (pre-restore, then restore area),
+        # and each cross-area transition announces the new
+        # area - latching the first would strand the seat
+        # reporting a stale area (run #94 T3, 2026-12-08).
+        self.current_area = None
+        self.client_area_messages = 0
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -1116,6 +1135,24 @@ class DMSession:
                 with self._state_lock:
                     self.stream_ticks += 1
 
+    def _record_client_area(self, payload: bytes):
+        """Record (4, 1) ClientArea announces into
+        self.current_area (latest wins - see the field's
+        note in __init__). Bodies the parser rejects are
+        counted but never replace a known area: a truncated
+        announce must not blank perception back to
+        'unknown'."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or (maj, mino) != (0x04, 0x01):
+                continue
+            parsed = parse_client_area(
+                payload[off + 7:off + total])
+            with self._state_lock:
+                self.client_area_messages += 1
+                if parsed is not None:
+                    parsed["received_at"] = time.time()
+                    self.current_area = parsed
+
     def _record_object_stream(self, payload: bytes):
         """Record every game-object update (5, 1) in a DATA
         payload into self.object_stream, decoded by
@@ -1259,8 +1296,12 @@ class DMSession:
         on this build (census 2026-12-08: one (3, 1) and
         three (4, 1) in a single session - entry, then one
         per cross-area jump); an earlier census that never
-        saw them was wrong. NOT delivered: a continuous
-        position feed and any own-position stream."""
+        saw them was wrong. The (4, 1) is parsed
+        (parse_client_area, pass 30) and surfaces as
+        `area`: the seat's current area resref + display
+        name + landing position, latest announce wins.
+        NOT delivered: a continuous position feed and any
+        own-position stream."""
         now = time.time()
         own_name = None
         for name, resref in self.characters:
@@ -1280,6 +1321,9 @@ class DMSession:
             server_texts = [dict(e) for e in self.server_messages]
             ticks = self.stream_ticks
             area_loaded = self._area_loaded_sent
+            area = (dict(self.current_area)
+                    if self.current_area else None)
+            area_messages = self.client_area_messages
         for e in chat_entries:
             if e.get("position"):
                 heard.append({
@@ -1326,6 +1370,15 @@ class DMSession:
             "own": {"name": own_name,
                     "resref": self.selected_character,
                     "object_id": own_oid},
+            "area": (
+                {"resref": area["resref"],
+                 "name": area["name"],
+                 "position": [round(v, 2)
+                              for v in area["position"]],
+                 "facing": round(area["facing"], 3),
+                 "area_oid": area["area_oid"],
+                 "age_s": round(now - area["received_at"], 1)}
+                if area else None),
             "characters": self.roster_snapshot(),
             "objects": self.object_stream_snapshot(),
             "heard_positions": heard,
@@ -1333,6 +1386,8 @@ class DMSession:
             "stream": {"area_loaded_sent": area_loaded,
                        "ticks_54_2": ticks,
                        "object_messages_5_1": stream_messages,
+                       "client_area_messages_4_1":
+                           area_messages,
                        "module_loaded_sent":
                            self._module_loaded_sent},
         }
@@ -1363,6 +1418,7 @@ class DMSession:
         self._record_party(payload)
         self._record_chat(payload)
         self._record_server_messages(payload)
+        self._record_client_area(payload)
         self._record_object_stream(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
@@ -1499,6 +1555,12 @@ class DMSession:
         st["character_list_received"] = self._list_received
         st["direct_load_sent"] = self._direct_load_sent
         st["module_loaded_sent"] = self._module_loaded_sent
+        with self._state_lock:
+            area = self.current_area
+        st["area"] = (
+            {"resref": area["resref"], "name": area["name"]}
+            if area else None)
+        st["client_area_messages"] = self.client_area_messages
         st["seat_events"] = (self.event_sink.stats()
                              if self.event_sink is not None
                              else None)
@@ -2091,6 +2153,7 @@ class PlayerSession(DMSession):
         self._record_party(payload)
         self._record_chat(payload)
         self._record_server_messages(payload)
+        self._record_client_area(payload)
         self._record_object_stream(payload)
         self._record_levelup(payload)
         self._record_examine_replies(payload)

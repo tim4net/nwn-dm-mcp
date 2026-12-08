@@ -659,6 +659,24 @@ full frame censuses on the current spike build
   the (4, 3) re-answer keys on (see Placement). Still
   no continuous position stream - updates arrive on
   change only.
+- **The (4, 1) names the current area (parsed
+  2026-12-08).** Pass 30 decoded the body: landing
+  floats at +4, facing +16, an oid-ish DWORD +20, the
+  area resref in a 16-byte field at +24 and the display
+  name as a CExoString at +40 (`parse_client_area`).
+  Sessions record the latest announce as
+  `current_area` - latest wins, because entry can
+  announce the pre-restore area and then the restore
+  area (T3 re-run census: Square at 1.92 s, South at
+  14.85 s) - and `perception_snapshot()` surfaces it as
+  `area`, `status()` as `area` {resref, name}, and both
+  perception tools render a Current area line. Before
+  the first announce the area reads unknown, honestly;
+  a truncated announce is counted but never blanks a
+  known area. This closes the `relog_area=unknown`
+  residue in the run #94 T3 verdicts - that was
+  perception never parsing the announce, not the seat
+  being area-less.
 - **The (5, 1) stream is decoded (2026-12-04, later) -
   the live object directory.** A (5, 1) body is a
   sequence of typed records plus a trailing bit-region

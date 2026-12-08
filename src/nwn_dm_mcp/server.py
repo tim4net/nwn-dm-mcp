@@ -515,6 +515,24 @@ def _tool_chat(session, label, args):
     return _text("\n".join(lines))
 
 
+def _area_line(snap):
+    """One current-area line for the perception tools,
+    from the latest (4, 1) ClientArea announce. No
+    announce yet reads as unknown - honestly, not as a
+    guessed area."""
+    area = snap.get("area")
+    if not area:
+        return ("Current area: unknown (no (4, 1) "
+                "ClientArea announce heard yet).")
+    name = area.get("name")
+    label = f"{name} ({area['resref']})" if name \
+        else area["resref"]
+    x, y, z = area["position"]
+    return (f"Current area: {label}, landing "
+            f"({x}, {y}, {z}), announced "
+            f"{area['age_s']} s ago.")
+
+
 def _server_text_line(t):
     """One server-text line for the perception tools. A
     (18, 0x0B) entry that carries only a feedback id (no
@@ -572,6 +590,7 @@ def tool_dm_perception(args):
         "The DM session has no own position on the wire - "
         "positions below are other creatures', or "
         "speakers' at the moment they spoke.")
+    lines.append(_area_line(snap))
     lines.append(f"Characters in-world "
                  f"({len(snap['characters'])}):")
     for e in snap["characters"]:
@@ -1346,6 +1365,7 @@ def tool_player_perception(args):
         "for a protocol seat (PLAYER.md, Placement); it "
         "is read from the module location record when a "
         "world DB is configured.")
+    lines.append(_area_line(snap))
     lines.append(f"Characters in-world "
                  f"({len(snap['characters'])}):")
     for e in snap["characters"]:
