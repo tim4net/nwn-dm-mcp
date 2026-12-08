@@ -251,6 +251,46 @@ double-fires, and the feed worker checks the seat's heard
 chat for an identical recent answer before speaking, so a
 line is answered once.
 
+### Second DM seat (dm-seat2)
+
+A second DM seat (account `saskia2`, public id `TMT96RCQ`) answers
+the (9,14) DM-talk question: whether a second DM in-world hears
+the DM channel. It is a second DM identity, not a second player
+seat, so it clones the DM wiring with its own account, key, driver
+config, env file, state dir, feed port, herdr workspace, and
+supervisor — nothing shared with the first DM seat except the
+spike. Staged 2026-12-07, NOT enabled: the env file
+(`~/.config/nwn-dm-mcp/env-dm2`) has no `NWN_DM_PASS_FILE` yet
+(the #38 clean-password route is still owed) and the driver
+refuses a passwordless DM login, so the first join waits on it.
+
+- Identity: generated key validated on xps-1 (botwork/dm2/,
+  0600, key never printed); driver config
+  `~/.config/nwn-dm-driver/dm2-driver.json` (state dir
+  `~/.cache/nwn-dm2-driver`); feed config
+  `seat/feed/dm-seat2.json` on port 8801, with `driver_config`
+  set (the 03:05 lesson — POST /call needs it).
+- Supervisor: `seat/seat_supervisor_dm2.sh` in its own herdr
+  pane (label `dm-seat2`, bootstrap
+  `seat/herdr_bootstrap_dm2.sh`, unit
+  `seat/herdr-dm-seat2.service`). The one wiring fact that
+  must not be missed: the supervisor exports
+  `NWN_DM_ENV_FILE=$HOME/.config/nwn-dm-mcp/env-dm2`, because
+  the driver daemon inherits its env from the dm_remote
+  process that spawns it and run-stdio.sh otherwise loads the
+  FIRST DM seat's env. The DM2 daemon must be started by this
+  supervisor; the dm-seat2 feed's POST /call also calls
+  ensure_daemon, so do not enable the feed unit before the
+  supervisor is running.
+- Enable order once the password route lands: set
+  `NWN_DM_PASS_FILE` in env-dm2, then
+  `systemctl --user enable --now herdr-dm-seat2.service`
+  (starts the supervisor, which connects the seat), then
+  `systemctl --user enable --now nwn-seat-feed@dm-seat2`.
+  First join auto-creates the DM avatar — fill
+  `NWN_DM_CHARACTER` and the OWN/MENTION names in env-dm2
+  after that.
+
 ### Cloning this for a bot's player seat
 
 The same emission + feed serves a bot's player seat with

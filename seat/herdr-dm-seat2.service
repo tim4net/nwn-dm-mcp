@@ -1,0 +1,12 @@
+[Unit]
+Description=Second DM seat supervisor pane in herdr (bootstrap)
+After=herdr.service
+Requires=herdr.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/saskia/nwn-dm-mcp/seat/herdr_bootstrap_dm2.sh
+
+[Install]
+WantedBy=default.target
