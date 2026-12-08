@@ -1246,6 +1246,51 @@ def parse_dialog_replies_frame(body):
     return entry_index, replies, gated, body[off]
 
 
+def parse_dialog_reply_echo_frame(body):
+    """Parse a (9, 12) dialog-reply-echo frame body (pass 21,
+    live-verified 2026-12-08: two captured bodies from Célie
+    reply selections, witness
+    ~/tapwork/celie_nine_twelve_body_0535.json on xps-1).
+    Layout (SendServerToPlayerChatMultiLang_Helper @0x5b0ae0,
+    channel 8, heard=1 -- pass 20 desk read, CORRECTED here
+    against the wire): OBJECTID speaker (the dialog player's
+    wire oid -- 0xfffffff5 for the taptest3 seat, identical
+    to the (20, 1) header's third DWORD) written TWICE, then
+    a plain length-prefixed CExoString (u32 len + text bytes;
+    NOT the total-prefixed locstring form -- the desk read
+    named WriteCExoLocStringServer, but the bytes carry no
+    strref/count/lang, just len + the reply text verbatim),
+    then a 16-byte CResRef (empty/zero for Célie's replies),
+    then OBJECTID (the dialog target's oid, high bit set --
+    0x80004dd3 for Célie, identical to the (20, 1) header's
+    first two DWORDs), then 1 trailing byte (0xa4/0xa0 seen;
+    unpinned semantics, same family as the (20, 1)/(20, 2)
+    tails). No separate BOOL byte is visible in the body --
+    the pass-20 WriteBOOL(0) leaves no byte; the trailing
+    byte may carry it as a bit, unpinned. Total length is
+    33 + len(text). Accepts bytes or a hex string. Returns
+    (speaker_oid, text, resref_bytes, target_oid, tail_byte).
+    Raises ValueError on a short body, a length mismatch,
+    or speaker oids that differ."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 33:
+        raise ValueError("dialog reply echo frame too short: %d bytes"
+                         % len(body))
+    oid1, oid2 = struct.unpack_from("<II", body, 0)
+    if oid1 != oid2:
+        raise ValueError("dialog reply echo speaker oids differ")
+    (ln,) = struct.unpack_from("<I", body, 8)
+    if 8 + 4 + ln + 16 + 4 + 1 != len(body):
+        raise ValueError("dialog reply echo length mismatch: "
+                         "len field %d, body %d" % (ln, len(body)))
+    text = body[12:12 + ln].decode("utf-8", "replace")
+    resref = body[12 + ln:12 + ln + 16]
+    (target_oid,) = struct.unpack_from("<I", body, 12 + ln + 16)
+    tail = body[12 + ln + 16 + 4]
+    return oid1, text, resref, target_oid, tail
+
+
 def parse_dialog_entry_frame(body):
     """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
     DWORD len, text bytes, 1 tail byte (locstring tail,
