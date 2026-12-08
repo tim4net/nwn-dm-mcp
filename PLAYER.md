@@ -362,12 +362,14 @@ feed config `seat/feed/dm-seat2.json` (port 8801, seat
 player-connect args), and env stub `env-dm2`
 (`~/.config/nwn-dm-mcp/env-dm2`). NOT started: no driver
 daemon reads the env yet, and the `nwn-seat-feed@dm-seat2`
-unit is placed but not enabled. Still owed: the DM
-password route (#38, campaign session — `NWN_DM_PASS_FILE`
-stays unset in `env-dm2` until it lands), the second
-driver daemon wiring (own herdr workspace + supervisor),
-and the first-join test (DM avatar auto-creates; fill
-`NWN_DM_CHARACTER` and the own/mention names after it).
+unit is placed but not enabled. The DM password route (#38)
+LANDED 2026-12-07 23:40 CT (campaign session — `NWN_DM_PASS_FILE`
+now set in `env-dm2` to the DM1 spike password file,
+`~/.rougaroux-dm-pass`, 0600; one file per server, not per seat),
+and the second driver daemon wiring is staged (own herdr workspace
++ supervisor, nwn-dm-mcp b56497e). Still owed: the first-join test
+(DM avatar auto-creates; fill `NWN_DM_CHARACTER` and the
+own/mention names after it) — it waits on a free spike.
 Port note: the DM env's `NWN_DM_PORT=5122` is stale — the
 live DM seat demonstrably connects on 51220, so `env-dm2`
 uses 51220. The witness layer is

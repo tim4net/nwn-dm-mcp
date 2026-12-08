@@ -259,10 +259,14 @@ the DM channel. It is a second DM identity, not a second player
 seat, so it clones the DM wiring with its own account, key, driver
 config, env file, state dir, feed port, herdr workspace, and
 supervisor — nothing shared with the first DM seat except the
-spike. Staged 2026-12-07, NOT enabled: the env file
-(`~/.config/nwn-dm-mcp/env-dm2`) has no `NWN_DM_PASS_FILE` yet
-(the #38 clean-password route is still owed) and the driver
-refuses a passwordless DM login, so the first join waits on it.
+spike. Staged 2026-12-07, NOT enabled. The #38 DM password route
+LANDED 2026-12-07 23:40 CT (campaign session): env-dm2 now sets
+`NWN_DM_PASS_FILE` to the DM1 spike password file
+(`~/.rougaroux-dm-pass`, 0600 — one file per server, not per
+seat; live has its own `.nwn-dm-pass-live`), and the driver reads
+it on connect. What still gates the first join is a free spike:
+enabling the supervisor connects a second DM in-world, so it
+waits until no player is holding.
 
 - Identity: generated key validated on xps-1 (botwork/dm2/,
   0600, key never printed); driver config
@@ -282,14 +286,22 @@ refuses a passwordless DM login, so the first join waits on it.
   supervisor; the dm-seat2 feed's POST /call also calls
   ensure_daemon, so do not enable the feed unit before the
   supervisor is running.
-- Enable order once the password route lands: set
-  `NWN_DM_PASS_FILE` in env-dm2, then
+- Enable order (once the spike is free):
   `systemctl --user enable --now herdr-dm-seat2.service`
   (starts the supervisor, which connects the seat), then
   `systemctl --user enable --now nwn-seat-feed@dm-seat2`.
   First join auto-creates the DM avatar — fill
   `NWN_DM_CHARACTER` and the OWN/MENTION names in env-dm2
   after that.
+- Spike-side residual (not the DM2 gate): the spike DM password is
+  still inline in the quadlet (`Environment=NWN_DMPASSWORD=...`,
+  0644 file) and in the container env / nwserver argv (verified
+  2026-12-07: 2 `dmpassword` argv tokens, entrypoint
+  `/nwn/run-server.sh`). Migration: `EnvironmentFile=` on a 0600
+  file + drop the inline line, applied at a free-spike restart;
+  `podman inspect` / `ps` still show it at runtime until the
+  entrypoint supports a file. Same shape on live
+  (`nwn-server.container`).
 
 ### Cloning this for a bot's player seat
 

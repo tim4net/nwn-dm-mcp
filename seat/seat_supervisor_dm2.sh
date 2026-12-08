@@ -19,11 +19,12 @@
 # DM2 daemon first it would load the DM1 env, so do not enable
 # the feed unit before the supervisor is running.
 #
-# GATE — staged 2026-12-07, NOT enabled: the env-dm2 file has
-# no NWN_DM_PASS_FILE yet (the #38 clean-password route is
-# still owed, campaign session owns it) and the driver refuses
-# a passwordless DM login. Do not enable herdr-dm-seat2.service
-# or nwn-seat-feed@dm-seat2 until the password route lands.
+# GATE — staged 2026-12-07, NOT enabled: the #38 DM password
+# route LANDED 2026-12-07 23:40 CT (env-dm2 sets NWN_DM_PASS_FILE
+# to the DM1 spike password file; the driver reads it on connect).
+# Do not enable herdr-dm-seat2.service or nwn-seat-feed@dm-seat2
+# until the spike is free — the first join connects a second DM
+# in-world.
 #
 # The loop is the same dumb loop as the DM1 supervisor: every
 # CHECK_EVERY seconds ask the local driver for the session

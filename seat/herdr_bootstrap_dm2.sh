@@ -15,9 +15,10 @@
 #
 # At boot this is run by herdr-dm-seat2.service; by hand it is
 # the repair command when the pane or workspace was closed.
-# GATE: do NOT run this (and do not enable the unit) until the
-# #38 DM password route lands — env-dm2 has no NWN_DM_PASS_FILE
-# yet and the driver refuses a passwordless DM login.
+# GATE: the #38 DM password route LANDED 2026-12-07 23:40 CT
+# (env-dm2 sets NWN_DM_PASS_FILE to the DM1 spike password file).
+# Do NOT run this (and do not enable the unit) until the spike is
+# free — the first join connects a second DM in-world.
 set -u
 
 HERDR="$HOME/.local/bin/herdr"
