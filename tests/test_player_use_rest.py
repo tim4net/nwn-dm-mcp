@@ -167,10 +167,11 @@ def main():
         assert "No rest server text" in text, text
     with_stub(t_rest)
 
-    # Registry: both tools in, examine deliberately out.
+    # Registry: all three tools in -- examine shipped with PR #30
+    # and is deployed alongside use/rest, so it belongs here now.
     assert "player_use" in server._TOOL_MAP
     assert "player_rest" in server._TOOL_MAP
-    assert "player_examine" not in server._TOOL_MAP
+    assert "player_examine" in server._TOOL_MAP
 
     # ---- session level (bare PlayerSession)
     # 0xC0 raises before anything is queued.
