@@ -1281,15 +1281,131 @@ def _scan_exo_strings(body: bytes, base: int = 0):
     return found
 
 
+def _read_panel_exo_string(body: bytes, pos: int):
+    """Read one CExoString (u32 LE length + bytes) at pos
+    for the examine panel parser. Returns (text, new_pos),
+    or (None, pos) when the body is short, the length is
+    implausible, or the bytes are not UTF-8 text. Named
+    apart from the chat parser's _read_exo_string (which
+    raises ValueError) so the two contracts cannot shadow
+    each other."""
+    if pos + 4 > len(body):
+        return None, pos
+    (n,) = struct.unpack("<I", body[pos:pos + 4])
+    if n > 4096 or pos + 4 + n > len(body):
+        return None, pos
+    try:
+        text = body[pos + 4:pos + 4 + n].decode("utf-8")
+    except UnicodeDecodeError:
+        return None, pos
+    return text, pos + 4 + n
+
+
+def parse_examine_creature_panel(body: bytes):
+    """Parse an ExamineGui creature-panel body (major
+    0x1B, minor 0x03) into its named fields.
+
+    Layout, pinned by the Lane 2 golden fixture (three
+    byte-identical self-examine bodies of Eltharion
+    Moonwatcher, INTERACT.md pass 10):
+
+        u32 LE      target object id
+        CExoString  description (the examine text)
+        CExoString  first name
+        CExoString  last name
+        u16         marker, 0xFFFE in the fixture - the
+                    (31, 03) roster message carries
+                    0xFFFF at the same slot (opaque)
+        CResRef     portrait, fixed 16-byte field
+        tail        12 bytes in the fixture, read as
+                    positional primitives only
+                    (u8, u8, f32, u16, u16, u16) -
+                    semantics OPEN (INTERACT.md pass 13);
+                    the non-self 334-byte form is not in
+                    the repo, so the tail may differ there
+
+    The body as recorded carries one trailing bit-region
+    byte past the panel fields (the CNWMessage trailing
+    byte, 0x86 in the fixture); it is returned as
+    "trailing" when exactly one byte is left, and any
+    further leftover is "extra" hex. Returns None when
+    the body is too short for the fixed prefix or a
+    string field fails."""
+    if len(body) < 4:
+        return None
+    pos = 0
+    (target_oid,) = struct.unpack("<I", body[pos:pos + 4])
+    pos += 4
+    description, pos = _read_panel_exo_string(body, pos)
+    if description is None:
+        return None
+    first, pos = _read_panel_exo_string(body, pos)
+    if first is None:
+        return None
+    last, pos = _read_panel_exo_string(body, pos)
+    if last is None:
+        return None
+    if pos + 2 + 16 > len(body):
+        return None
+    (marker,) = struct.unpack("<H", body[pos:pos + 2])
+    pos += 2
+    portrait = body[pos:pos + 16].split(b"\x00")[0].decode(
+        "ascii", errors="replace")
+    pos += 16
+    out = {
+        "target_oid": target_oid,
+        "description": description,
+        "first_name": first,
+        "last_name": last,
+        "name": (first + " " + last).strip(),
+        "marker": marker,
+        "portrait": portrait,
+    }
+    rest = body[pos:]
+    if len(rest) < 12:
+        # Short body: the panel tail is incomplete; keep
+        # what is there, unparsed.
+        out["tail_hex"] = rest.hex()
+        return out
+    raw = rest[:12]
+    out["tail_hex"] = raw.hex()
+    # Positional split of the 12-byte tail (fixture:
+    # 01 01 | float 1.0 | u16 2 | u16 44 | u16 43). The
+    # f32/word boundary is the natural reading - a 1.0
+    # float - but the tail semantics are unconfirmed; the
+    # alternative 4-byte-tail split (01 01 00 00, as the
+    # (31, 03) roster tail reads) is recorded in
+    # INTERACT.md pass 13.
+    (f32,) = struct.unpack("<f", raw[2:6])
+    out["tail_fields"] = {
+        "u8_0": raw[0],
+        "u8_1": raw[1],
+        "f32": f32,
+        "u16_0": struct.unpack("<H", raw[6:8])[0],
+        "u16_1": struct.unpack("<H", raw[8:10])[0],
+        "u16_2": struct.unpack("<H", raw[10:12])[0],
+    }
+    leftover = rest[12:]
+    if len(leftover) == 1:
+        out["trailing"] = leftover[0]
+    elif leftover:
+        out["extra_hex"] = leftover.hex()
+    return out
+
+
 def parse_examine_reply(payload: bytes):
     """Parse one ExamineGui reply message (major 0x1B,
     full payload including the dir byte). Every sender's
-    body opens with WriteOBJECTIDServer(target) and a
-    WriteBOOL, then per-type fields (INTERACT.md); the
-    per-type layouts are decoded as far as the fixtures
-    pin them - the target oid and every CExoString-shaped
-    field are extracted, the remainder stays available as
-    raw hex. Returns None for a non-examine payload."""
+    body opens with WriteOBJECTIDServer(target); the
+    placeable form follows with a WriteBOOL, the creature
+    form goes straight to the description CExoString -
+    then per-type fields (INTERACT.md); the per-type
+    layouts are decoded as far as the fixtures pin them -
+    the target oid and every CExoString-shaped field are
+    extracted, the remainder stays available as raw hex,
+    and the creature (0x03) form additionally carries a
+    "panel" dict from parse_examine_creature_panel.
+    Returns None for a non-examine payload."""
     if len(payload) < 7 or payload[1] != 0x1B:
         return None
     minor = payload[2]
@@ -1301,6 +1417,10 @@ def parse_examine_reply(payload: bytes):
     if len(body) >= 4:
         out["target_oid"] = int.from_bytes(body[0:4], "little")
     out["strings"] = _scan_exo_strings(body)
+    if minor == 0x03:
+        panel = parse_examine_creature_panel(body)
+        if panel is not None:
+            out["panel"] = panel
     return out
 
 
