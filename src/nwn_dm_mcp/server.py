@@ -1760,13 +1760,30 @@ def tool_player_dialog_reply(args):
             "indices are the full-RepliesList index and "
             "current entry, then retry.")
         return _text("\n".join(lines))
-    lines.append(
-        f"Conversation advanced within "
-        f"{res['elapsed_s']} s: {len(res['frames'])} "
-        "non-baseline frame(s). Read them before the "
-        "next selection - a visible-position index "
-        "advances to the wrong entry instead of "
-        "failing (pass 18).")
+    has_dialog = any(f["major"] == 20
+                     for f in res["frames"])
+    if res.get("echo_witnessed") and not has_dialog:
+        lines.append(
+            f"Reply accepted within "
+            f"{res['elapsed_s']} s: the (9,12) "
+            "reply-accepted echo arrived with no "
+            "(20,x) pair after it - the conversation "
+            "likely closed (exit reply). "
+            f"{len(res['frames'])} non-baseline "
+            "frame(s) follow.")
+    else:
+        lines.append(
+            f"Conversation advanced within "
+            f"{res['elapsed_s']} s: "
+            f"{len(res['frames'])} non-baseline "
+            "frame(s)"
+            + ("; the (9,12) reply-accepted echo "
+               "is among them"
+               if res.get("echo_witnessed") else "")
+            + ". Read them before the next selection "
+            "- a visible-position index advances to "
+            "the wrong entry instead of failing "
+            "(pass 18).")
     for f in res["frames"]:
         lines.append(
             f"  ({f['major']}, {f['minor']}) at "
@@ -2725,9 +2742,11 @@ TOOLS = [
                        "2026-12-08). 'entry_index' is "
                        "the entry the reply belongs "
                        "to. The tool watches for the "
-                       "next (20,1) + (20,2) pair (or "
-                       "close traffic on an exit "
-                       "reply) and returns the raw "
+                       "next (20,1) + (20,2) pair, or "
+                       "the (9,12) reply-accepted echo "
+                       "alone when an exit reply "
+                       "closes the conversation, and "
+                       "returns the raw "
                        "frames. Requires the player "
                        "session in-world with a "
                        "conversation open.",

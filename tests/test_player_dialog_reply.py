@@ -12,9 +12,11 @@ Pins:
     arguments / session refusals surface as ToolError;
   - the real PlayerSession.dialog_reply_witnessed
     queues that exact construction, ignores baseline
-    kinds, advances on a (20,1)+(20,2) pair, and a
+    kinds, advances on a (20,1)+(20,2) pair or on the
+    (9,12) reply-accepted echo alone (exit reply), a
     non-dialog non-baseline frame does NOT count as
-    an advance.
+    an advance, and the echo alone does NOT count as
+    a dialog open.
 
 Run: python3 tests/test_player_dialog_reply.py
 """
@@ -42,7 +44,7 @@ class StubPlayer:
         self.calls = []
         self.error = None
         self.result = {
-            "advanced": True,
+            "advanced": True, "echo_witnessed": True,
             "frames": [
                 {"major": 20, "minor": 1,
                  "body_hex": "deadbeef", "at_s": 0.2},
@@ -103,8 +105,25 @@ def main():
         assert "FULL" in text or "full-index" in text, text
     with_stub(t_advanced)
 
+    def t_echo_only(stub):
+        stub.result = {
+            "advanced": True, "echo_witnessed": True,
+            "frames": [{"major": 9, "minor": 12,
+                        "body_hex": "aabb", "at_s": 0.1}],
+            "kinds": {"9,12": 1}, "elapsed_s": 0.1}
+        out = server.tool_player_dialog_reply(
+            {"object_id": TARGET, "reply_index": 0,
+             "entry_index": 0})
+        text = out["content"][0]["text"]
+        assert "Reply accepted" in text, text
+        assert "likely closed" in text, text
+        assert "aabb" in text, text
+    with_stub(t_echo_only)
+
     def t_no_advance(stub):
-        stub.result = {"advanced": False, "frames": [],
+        stub.result = {"advanced": False,
+                       "echo_witnessed": False,
+                       "frames": [],
                        "kinds": {"22,0": 2},
                        "elapsed_s": 0.5}
         out = server.tool_player_dialog_reply(
@@ -204,6 +223,43 @@ def main():
         pass
     else:
         raise AssertionError("extra message queued")
+
+    # Echo-only: an exit reply closes the conversation,
+    # no (20,x) pair follows - the (9,12) reply-accepted
+    # echo alone witnesses acceptance.
+    s = PlayerSession()
+    s.state = "in-world"
+
+    def deliver_echo():
+        time.sleep(0.05)
+        s.message_events.append({
+            "major": 9, "minor": 12,
+            "body": b"\x00" * 9, "at": time.time()})
+
+    timer = threading.Thread(target=deliver_echo)
+    timer.start()
+    res = s.dialog_reply_witnessed(TARGET, 0, 0,
+                                   timeout=3.0)
+    timer.join()
+    assert res["advanced"], res
+    assert res["echo_witnessed"], res
+    sent = s._raw_queue.get_nowait()
+    assert sent == build_dialog_reply(TARGET, 0, 0), \
+        sent.hex()
+
+    # But the echo never counts as a dialog OPEN: it is
+    # sent after an accepted reply, never after the open.
+    s = PlayerSession()
+    s.state = "in-world"
+    timer = threading.Thread(target=lambda: (
+        time.sleep(0.05),
+        s.message_events.append({
+            "major": 9, "minor": 12,
+            "body": b"\x00" * 9, "at": time.time()})))
+    timer.start()
+    res = s.dialog_witnessed(TARGET, timeout=0.3)
+    timer.join()
+    assert res["opened"] is False, res
 
     print("test_player_dialog_reply: PASS")
 

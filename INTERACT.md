@@ -1239,3 +1239,26 @@ above stands. Canonical parsers landed as 32c6ab1 (suite
 32/32); this branch's text corrected to match, the parser /
 fixture pull itself still rides Tim's banked execution-risk
 check.
+
+REPLY-ACCEPTANCE ECHO WIRED (2026-12-08 05:52 CT session,
+from Saskia's in-channel passes 20-21; her 7b3e332 /
+02af725 commits on main were not pulled - the fixture
+pull still rides Tim's banked execution-risk check):
+(9,12) is the PC's chosen reply spoken as chat, sent
+after every accepted reply and never after the open
+(minor 12 to the dialog player, 11 overheard); the
+captured body is speaker oid x2, a plain
+length-prefixed reply string (not the locstring form),
+an empty 16-byte resref, the target oid in high-bit
+form, and one unpinned trailing byte, with no separate
+BOOL byte visible. `dialog_reply_witnessed` now counts
+a (9,12) frame as acceptance on its own - an exit
+reply can close the conversation with no (20,x) pair
+after it, and the echo is then the only witness -
+and reports `echo_witnessed`; the tool says "Reply
+accepted ... likely closed" for the echo-only case.
+`dialog_witnessed` (the open) deliberately does NOT
+count the echo. The echo body rides raw; Saskia's
+`parse_dialog_reply_echo_frame` (02af725) is the
+canonical parser and lands with the fixture pull, so
+no second parser was written against the spec here.

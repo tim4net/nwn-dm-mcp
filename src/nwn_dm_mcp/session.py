@@ -1834,17 +1834,25 @@ class PlayerSession(DMSession):
     #: creature traffic the Celie probe recorded (07da12c).
     DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
 
-    def _dialog_watch(self, t0: float, timeout: float) -> dict:
+    def _dialog_watch(self, t0: float, timeout: float,
+                      accept_reply_echo: bool = False) -> dict:
         """Watch the census from t0 for dialog-family
         traffic: major 20 ((20,1) entry, (20,2) replies;
-        pinned live 2026-12-08, passes 16-18). Returns
-        {"seen": bool, "frames": [...], "kinds": {...},
-        "elapsed_s"} - frames are every non-baseline
-        message, raw bodies included (the (20,1)/(20,2)
-        body layout is not parsed yet). After the first
-        (20,x) frame, a short grace window collects the
-        paired frame (entry + replies arrive together)
-        before returning."""
+        pinned live 2026-12-08, passes 16-18). With
+        accept_reply_echo, a (9,12) frame also counts:
+        it is the PC's chosen reply spoken as chat, sent
+        after every accepted reply and never after the
+        open (Saskia, 2026-12-08 05:05/05:35 CT, passes
+        20-21 on main), so it witnesses acceptance even
+        when an exit reply closes the conversation and
+        no (20,x) pair follows. The echo body is returned
+        raw here; Saskia's parse_dialog_reply_echo_frame
+        (02af725, main) rides the fixture pull. Returns
+        {"seen", "dialog_seen", "echo_seen", "frames",
+        "kinds", "elapsed_s"} - frames are every
+        non-baseline message, raw bodies included. After
+        the first witness frame, a short grace window
+        collects paired traffic before returning."""
         deadline = t0 + max(0.0, timeout)
         grace_until = None
         while True:
@@ -1861,14 +1869,23 @@ class PlayerSession(DMSession):
                 for e in fresh
                 if (e["major"], e["minor"])
                 not in self.DIALOG_BASELINE_KINDS]
-            seen = any(f["major"] == 20 for f in frames)
+            dialog_seen = any(f["major"] == 20
+                              for f in frames)
+            echo_seen = any(
+                (f["major"], f["minor"]) == (9, 12)
+                for f in frames)
+            seen = dialog_seen or (
+                accept_reply_echo and echo_seen)
             now = time.time()
             if seen and grace_until is None:
                 grace_until = min(deadline, now + 0.75)
             if (grace_until is not None
                     and now >= grace_until) \
                     or now >= deadline:
-                return {"seen": seen, "frames": frames,
+                return {"seen": seen,
+                        "dialog_seen": dialog_seen,
+                        "echo_seen": echo_seen,
+                        "frames": frames,
                         "kinds": kinds,
                         "elapsed_s": round(now - t0, 1)}
             time.sleep(0.05)
@@ -1925,8 +1942,10 @@ class PlayerSession(DMSession):
                                timeout: float = 6.0) -> dict:
         """Send a reply selection and watch for the
         conversation to advance: a new (20,1) + (20,2)
-        pair (or the close traffic on an exit reply).
-        Returns {"advanced": bool, "frames": [...],
+        pair, or the (9,12) reply-accepted echo alone
+        (an exit reply can close the conversation with
+        no (20,x) pair after it). Returns {"advanced":
+        bool, "echo_witnessed": bool, "frames": [...],
         "kinds": {...}, "elapsed_s"}. advanced=False is
         an honest no-advance in the window - check the
         full-RepliesList index and entry first; a wrong
@@ -1936,8 +1955,10 @@ class PlayerSession(DMSession):
         t0 = time.time()
         self.dialog_reply(object_id, reply_index,
                           entry_index)
-        res = self._dialog_watch(t0, timeout)
+        res = self._dialog_watch(
+            t0, timeout, accept_reply_echo=True)
         return {"advanced": res["seen"],
+                "echo_witnessed": res["echo_seen"],
                 "frames": res["frames"],
                 "kinds": res["kinds"],
                 "elapsed_s": res["elapsed_s"]}
