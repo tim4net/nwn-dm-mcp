@@ -1841,6 +1841,25 @@ def tool_player_accept(args):
         "the next hold-loop tick).")
 
 
+def _bridge_enqueue_id(action, fields):
+    """Enqueue one bridge row; returns its row id.
+
+    Raises BridgeError when no bridge DB is configured or the
+    insert fails. _bridge_enqueue is the text-returning wrapper
+    the other DM bridge tools use.
+    """
+    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    if not db:
+        raise BridgeError(
+            "No bridge DB configured: set NWN_BRIDGE_DB or pass "
+            "bridge_db to dm_connect. Nothing was queued.")
+    q = BridgeQueue(db)
+    try:
+        return q.enqueue(action, **fields)
+    finally:
+        q.close()
+
+
 def _bridge_enqueue(action, fields):
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     if not db:
@@ -1849,11 +1868,7 @@ def _bridge_enqueue(action, fields):
             "bridge_db to dm_connect. Nothing was queued.",
             is_error=True)
     try:
-        q = BridgeQueue(db)
-        try:
-            row_id = q.enqueue(action, **fields)
-        finally:
-            q.close()
+        row_id = _bridge_enqueue_id(action, fields)
     except BridgeError as e:
         return _text(str(e), is_error=True)
     return _text(
@@ -1867,11 +1882,46 @@ def tool_jump(args):
     if not args.get("target_tag") and not args.get("location"):
         raise ToolError("dm_jump needs 'target_tag' (jump to an "
                         "object) or 'location' (area_tag:x:y:z)")
-    return _bridge_enqueue("jump", {
-        "actor_tag": args.get("actor_tag", ""),
-        "target_tag": args.get("target_tag"),
-        "location": args.get("location"),
-    })
+    actor = args.get("actor_tag", "")
+    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    try:
+        jump_id = _bridge_enqueue_id("jump", {
+            "actor_tag": actor,
+            "target_tag": args.get("target_tag"),
+            "location": args.get("location"),
+        })
+    except BridgeError as e:
+        return _text(str(e), is_error=True)
+    text = (f"Queued bridge action 'jump' as row #{jump_id} "
+            f"(status 'pending') in {db}. A server-side consumer "
+            "executes or refuses it on its heartbeat; the row's "
+            "status/result fields record the outcome.")
+    if actor:
+        # #27: a jump row's 'done' means the consumer issued the
+        # jump, not that the actor landed — bridge move/jump rows
+        # reported done without relocating player PCs. Queue a
+        # follow-up inspect for the actor tag (it runs on the
+        # next heartbeat after the jump); its RESULT: payload
+        # carries the actor's post-jump oid + location, which is
+        # the landing verdict. inspect needs no actor.
+        try:
+            inspect_id = _bridge_enqueue_id("inspect", {
+                "actor_tag": "",
+                "target_tag": actor,
+            })
+        except BridgeError as e:
+            return _text(text + " Landing check NOT queued: "
+                         + str(e), is_error=True)
+        text += (f" Landing check queued as inspect row "
+                 f"#{inspect_id} for '{actor}' (next heartbeat "
+                 "after the jump): read that row's result for "
+                 "the landing verdict, not the jump row's "
+                 "'done'.")
+    else:
+        text += (" No landing check queued: no actor_tag given, "
+                 "so there is no tag to inspect — pass actor_tag "
+                 "to get one.")
+    return _text(text)
 
 
 def tool_spawn(args):
@@ -2040,7 +2090,12 @@ TOOLS = [
         "description": "Queue a server-side bridge action: jump "
                        "the DM/actor to a target_tag or a "
                        "location 'area_tag:x:y:z'. Writes one "
-                       "'pending' row to bridge_action_queue.",
+                       "'pending' row to bridge_action_queue, plus "
+                       "a follow-up inspect row for the actor_tag "
+                       "(when given) whose result carries the "
+                       "post-jump location: a jump row's 'done' "
+                       "means issued, not landed (#27), so read "
+                       "the inspect row for the landing verdict.",
         "inputSchema": {
             "type": "object",
             "properties": {
