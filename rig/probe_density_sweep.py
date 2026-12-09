@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Density + stub-voices walk-check sweep -- TAP-FREE (2026-12-08 17:35
+campaign session). Verifies Glimmer's Dec 2 town-density (PR #4) and
+stub-voices packs live on the spike module 457f72b5, via the protocol
+seat taptest3 / legalplayer3 -- inspect + dialog-open only, NO reply
+selection, NO Use, NO quest writes. All eight conversations are
+ambient per the builders (no journal writes, no gated replies, no
+scripts anywhere in the stub pack; Edwin store opener is node-bound
+and is NOT selected).
+
+Targets (verified present in the running module 457f72b5 this session,
+/tmp/density-sweep/extract):
+  Edwin    Market Square (112.0, 64.0) tag rgx_edwin conv rgx_edwin
+  Lydia    Serpendoc house (34.85, 31.53) tag RiverthrowVillager conv rgx_lydia
+  Malcolm  Serpendoc house (24.74, 33.16) tag RiverthrowVillager conv rgx_malcolm
+  Ters     Chapel (63.39, 26.56) tag Villager conv rgx_ters
+  Caretaker Chapel (67.45, 30.72) tag Villager conv rgx_caretaker
+  Karl     Blake house (16.04, 21.10) tag RiverthrowVillager conv rgx_karl
+  Luther   Desandenbach house (15.58, 19.69) tag ZEP_MALEKID3 conv rgx_lutherkid
+  Misha    Salle Chene (26.09, 23.44) tag NW_COMFEMALE conv rgx_misha
+
+Tags RiverthrowVillager / Villager are SHARED by several placed
+instances, so the bridge inspect by tag is only a cross-check: the
+oid comes from the object stream by display name, seeded 1-1.5 m
+from the target. Verdict per leg: inspect row + stream match +
+dialog opened + root entry text + reply list. The seat disconnects
+without selecting any reply.
+
+Runs on xps-1 against the SPIKE only (127.0.0.1:51220).
+Needs HYDROGEN_LIB=/home/saskia/nwn-dm-mcp-runtime/libhydrogen-old.so
+"""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+
+os.environ.setdefault(
+    "HYDROGEN_LIB",
+    "/home/saskia/nwn-dm-mcp-runtime/libhydrogen-old.so")
+
+sys.path.insert(0, "/home/saskia/nwn-dm-mcp/src")
+
+from nwn_dm_mcp import hydrogen  # noqa: E402
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    load_cdkey_token, parse_dialog_replies_frame,
+    parse_dialog_entry_frame)
+from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
+from nwn_dm_mcp.session import (  # noqa: E402
+    PlayerSession, SessionError, _walk_messages)
+
+hydrogen.load()
+
+DB = "/home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee"
+OUT = "/home/saskia/tapwork/density_sweep.json"
+LOG = "/tmp/probe-density-sweep.log"
+
+TARGETS = [
+    {"name": "Edwin", "display": "Edwin",
+     "area_tag": "RiverthrowVillageSquare", "area_resref": "riverthrowvillag",
+     "x": 110.0, "y": 64.0, "z": 0.0, "facing": 0.0,
+     "npc_x": 112.0, "npc_y": 64.0, "tag": "rgx_edwin", "conv": "rgx_edwin"},
+    {"name": "Lydia", "display": "Lydia Serpendoc",
+     "area_tag": "SerpendocHousehold", "area_resref": "serpendochouseho",
+     "x": 33.4, "y": 31.5, "z": 0.0, "facing": 0.0,
+     "npc_x": 34.85, "npc_y": 31.53, "tag": "RiverthrowVillager",
+     "conv": "rgx_lydia"},
+    {"name": "Malcolm", "display": "Malcolm Serpendoc",
+     "area_tag": "SerpendocHousehold", "area_resref": "serpendochouseho",
+     "x": 23.3, "y": 33.2, "z": 0.37, "facing": 0.0,
+     "npc_x": 24.74, "npc_y": 33.16, "tag": "RiverthrowVillager",
+     "conv": "rgx_malcolm"},
+    {"name": "Ters", "display": "Ters Jorina",
+     "area_tag": "Temple", "area_resref": "temple001",
+     "x": 62.0, "y": 26.6, "z": 0.0, "facing": 0.0,
+     "npc_x": 63.39, "npc_y": 26.56, "tag": "Villager", "conv": "rgx_ters"},
+    {"name": "Caretaker", "display": "Caretaker",
+     "area_tag": "Temple", "area_resref": "temple001",
+     "x": 66.0, "y": 30.7, "z": 0.0, "facing": 0.0,
+     "npc_x": 67.45, "npc_y": 30.72, "tag": "Villager",
+     "conv": "rgx_caretaker"},
+    {"name": "Karl", "display": "Karl Blake",
+     "area_tag": "BlakeHousehold", "area_resref": "v2_area_2",
+     "x": 14.6, "y": 21.1, "z": 0.0, "facing": 0.0,
+     "npc_x": 16.04, "npc_y": 21.10, "tag": "RiverthrowVillager",
+     "conv": "rgx_karl"},
+    {"name": "Luther", "display": "Luther Desandenbach",
+     "area_tag": "DesandenbachHousehold", "area_resref": "desandenbachhous",
+     "x": 14.2, "y": 19.7, "z": 0.0, "facing": 0.0,
+     "npc_x": 15.58, "npc_y": 19.69, "tag": "ZEP_MALEKID3",
+     "conv": "rgx_lutherkid"},
+    {"name": "Misha", "display": "Misha Crainte",
+     "area_tag": "sedricksinn", "area_resref": "v2_area_18",
+     "x": 24.7, "y": 23.4, "z": 0.01, "facing": 0.0,
+     "npc_x": 26.09, "npc_y": 23.44, "tag": "NW_COMFEMALE",
+     "conv": "rgx_misha"},
+]
+
+
+class CensusSession(PlayerSession):
+    def __init__(self):
+        super().__init__()
+        self.census = []
+        self.kind_counts = {}
+
+    def _handle_data_payload(self, payload):
+        now = time.time()
+        for off, d, maj, mino, total in _walk_messages(payload):
+            key = (maj, mino)
+            self.kind_counts[key] = self.kind_counts.get(key, 0) + 1
+            if key in ((0x36, 0x02),):
+                continue
+            self.census.append({
+                "at": now, "dir": d, "major": maj, "minor": mino,
+                "body": payload[off + 7:off + total].hex()})
+        super()._handle_data_payload(payload)
+
+
+def log(msg):
+    line = "%s %s" % (time.strftime("%H:%M:%S"), msg)
+    with open(LOG, "a") as f:
+        f.write(line + "\n")
+    try:
+        print(line, flush=True)
+    except (BrokenPipeError, OSError):
+        pass
+
+
+def read_row():
+    con = sqlite3.connect(DB)
+    row = con.execute(
+        "SELECT area_tag, area_resref, x, y, z, facing"
+        " FROM arc1_player_location WHERE account = 'taptest3'").fetchone()
+    con.close()
+    return {"area_tag": row[0], "area_resref": row[1], "x": row[2],
+            "y": row[3], "z": row[4], "facing": row[5]}
+
+
+def write_row(r):
+    con = sqlite3.connect(DB)
+    con.execute(
+        "UPDATE arc1_player_location SET area_tag = ?, area_resref = ?,"
+        " x = ?, y = ?, z = ?, facing = ? WHERE account = 'taptest3'",
+        (r["area_tag"], r["area_resref"], r["x"], r["y"], r["z"],
+         r["facing"]))
+    con.commit()
+    con.close()
+
+
+def quest_rows():
+    con = sqlite3.connect(DB)
+    rows = con.execute(
+        "SELECT quest, stage, updated_at FROM arc1_quest_state"
+        " WHERE account = 'taptest3' ORDER BY quest").fetchall()
+    total = con.execute(
+        "SELECT COUNT(*) FROM arc1_quest_state").fetchone()[0]
+    con.close()
+    return {"total": total,
+            "taptest3": [list(r) for r in rows]}
+
+
+def connect_a():
+    cdkey = load_cdkey_token(
+        "/home/saskia/nwn-dm-mcp-runtime/botwork/playbot3/cdkey.ini")
+    with open("/home/saskia/nwn-dm-mcp-runtime/flood_frames.txt") as f:
+        flood = [bytes.fromhex(ln.strip()) for ln in f if ln.strip()]
+    for attempt in range(6):
+        s = CensusSession()
+        try:
+            st = s.connect("127.0.0.1", 51220, "taptest3", "N6DCP6YA",
+                           "", cdkey, flood, in_world_timeout=45.0,
+                           character="legalplayer3")
+        except SessionError as e:
+            log("connect attempt %d refused: %s"
+                % (attempt + 1, str(e)[:80]))
+            time.sleep(25)
+            continue
+        log("connect attempt %d: %s %s"
+            % (attempt + 1, st.get("phase"), st.get("state")))
+        if st.get("phase") == "in-world":
+            return s
+        try:
+            s.disconnect()
+        except Exception:
+            pass
+        time.sleep(25)
+    raise RuntimeError("could not seat after retries")
+
+
+def wait_stream(s, timeout=40.0):
+    t0 = time.time()
+    last, stable = -1, 0
+    while time.time() - t0 < timeout:
+        n = len(s.object_stream_snapshot())
+        if n == last and n > 0:
+            stable += 1
+            if stable >= 3:
+                break
+        else:
+            stable, last = 0, n
+        time.sleep(1.0)
+    log("stream objects: %s" % last)
+    return last
+
+
+def bridge_inspect(tag):
+    q = BridgeQueue(DB)
+    row_id = q.enqueue("inspect", target_tag=tag)
+    row = None
+    t0 = time.time()
+    while time.time() - t0 < 90:
+        time.sleep(2)
+        row = q.row(row_id)
+        if row and row["status"] != "pending":
+            break
+    q.close()
+    return row
+
+
+def oid_of(row):
+    mm = re.search(r"oid:([0-9a-fA-F]+)", (row or {}).get("result") or "")
+    return int(mm.group(1), 16) if mm else None
+
+
+def norm_name(s):
+    return " ".join((s or "").split()).lower()
+
+
+def parse_dialog_pair(frames20):
+    entry_fr = next((fr for fr in frames20 if fr["minor"] == 1), None)
+    replies_fr = next((fr for fr in frames20 if fr["minor"] == 2), None)
+    if not entry_fr and not replies_fr:
+        return None
+    out = {}
+    if entry_fr:
+        out["entry_text"] = parse_dialog_entry_frame(
+            entry_fr.get("body") or entry_fr.get("body_hex"))
+    if replies_fr:
+        ei, replies, gated, tail_byte = parse_dialog_replies_frame(
+            replies_fr.get("body") or replies_fr.get("body_hex"))
+        out["entry_index"] = ei
+        out["replies"] = replies
+        out["replies_gated"] = gated
+        out["replies_tail_byte"] = "0x%02x" % tail_byte
+    return out
+
+
+def dump(result):
+    with open(OUT, "w") as f:
+        json.dump(result, f, indent=1, default=str)
+
+
+def run_leg(target, orig, result):
+    name = target["name"]
+    leg = {"target": target}
+    result["legs"][name] = leg
+    dump(result)
+    seed = {"area_tag": target["area_tag"],
+            "area_resref": target["area_resref"],
+            "x": target["x"], "y": target["y"], "z": target["z"],
+            "facing": target["facing"]}
+    write_row(seed)
+    log("== %s: seeded taptest3 -> %s" % (name, seed))
+    a = connect_a()
+    t_inworld = time.time()
+    try:
+        wait_stream(a)
+        time.sleep(3)
+        snap = a.object_stream_snapshot()
+        leg["stream_names"] = sorted(
+            e.get("name") for e in snap if e.get("name"))
+        match = None
+        for e in snap:
+            if norm_name(e.get("name")) == norm_name(target["display"]):
+                match = e
+                break
+        if match:
+            leg["stream_match"] = {
+                "name": match.get("name"),
+                "oid": match.get("object_id"),
+                "oid_hex": hex(match.get("object_id"))
+                if match.get("object_id") is not None else None}
+            log("%s stream match: %s oid %s"
+                % (name, match.get("name"),
+                   leg["stream_match"]["oid_hex"]))
+        else:
+            log("%s NOT in stream names: %s"
+                % (name, leg["stream_names"]))
+        row = bridge_inspect(target["tag"])
+        leg["inspect_row"] = row
+        leg["inspect_oid"] = oid_of(row)
+        log("%s inspect row: %s" % (name, row))
+        oid = None
+        if match and match.get("object_id") is not None:
+            oid = match["object_id"]
+        elif leg["inspect_oid"]:
+            oid = leg["inspect_oid"]
+        leg["oid_used"] = oid
+        if not oid:
+            log("%s: NO OID -- leg verdict is the inspect" % name)
+            leg["verdict"] = "no-oid"
+            return
+        age = time.time() - t_inworld
+        if age < 20:
+            time.sleep(20 - age)
+        log("%s settled (age %.0f s), dialog open next"
+            % (name, time.time() - t_inworld))
+        w = a.dialog_witnessed(oid, timeout=60.0)
+        log("%s dialog_witnessed: opened=%s frames=%d elapsed=%.1f"
+            % (name, w["opened"], len(w["frames"]), w["elapsed_s"]))
+        leg["dialog_open"] = w
+        if not w["opened"]:
+            leg["verdict"] = "no-dialog"
+            return
+        root = parse_dialog_pair(
+            [fr for fr in w["frames"] if fr["major"] == 20])
+        leg["root"] = root
+        if root and root.get("entry_text"):
+            log("%s root entry: %r" % (name, root["entry_text"][:200]))
+        if root and root.get("replies") is not None:
+            for pos, (idx, txt) in enumerate(root["replies"]):
+                log("%s   reply pos %d (slot=%d): %r"
+                    % (name, pos, idx, (txt or "")[:120]))
+        leg["verdict"] = "dialog-open"
+    finally:
+        try:
+            a.disconnect()
+        except Exception as e:
+            log("disconnect %s failed: %s" % (name, e))
+        time.sleep(2)
+        write_row(orig)
+        log("%s: taptest3 saved location restored" % name)
+        dump(result)
+
+
+def main():
+    result = {"phase": "density_sweep", "legs": {}}
+    con = sqlite3.connect(DB)
+    pend = con.execute(
+        "SELECT id, actor_tag, action FROM bridge_action_queue"
+        " WHERE status = 'pending'").fetchall()
+    con.close()
+    log("pre-flight pending bridge rows: %s" % (pend,))
+    result["preflight_pending"] = [list(r) for r in pend]
+    orig = read_row()
+    log("original taptest3 row: %s" % orig)
+    result["original_row"] = orig
+    q0 = quest_rows()
+    log("quest before: %s" % q0)
+    result["quest_before"] = q0
+    dump(result)
+    for target in TARGETS:
+        try:
+            run_leg(target, orig, result)
+        except Exception as e:
+            log("LEG %s FAILED: %r" % (target["name"], e))
+            result["legs"][target["name"]]["verdict"] = "leg-error"
+            result["legs"][target["name"]]["error"] = repr(e)
+            dump(result)
+            try:
+                write_row(orig)
+            except Exception:
+                pass
+        time.sleep(30)
+    q1 = quest_rows()
+    log("quest after: %s" % q1)
+    result["quest_after"] = q1
+    result["quest_unchanged"] = (q0 == q1)
+    final_row = read_row()
+    log("final taptest3 row: %s" % final_row)
+    result["final_row"] = final_row
+    result["row_restored"] = (final_row == orig)
+    dump(result)
+    log("DONE")
+
+
+if __name__ == "__main__":
+    main()
