@@ -1076,6 +1076,23 @@ USE_BIT_CLOSE_INVENTORY = 0x80
 USE_BIT_LEFT_CLICK = 0x40
 
 
+def build_input_attack(object_id: int) -> bytes:
+    """Attack (6, 2): OBJECTID only. The dispatcher's
+    minor-0x02 case reads ReadOBJECTIDServer and nothing
+    else (INTERACT.md first pass: dispatcher jump-table
+    decode cross-checked against the published registry,
+    which names the verb Attack). Same family shape as
+    Examine/Dialog: length-fielded, trailing zero byte
+    structural (no bits read from it). Desk-pinned only:
+    no live send yet -- the queue/combat witness (action-
+    state record naming the target, then combat-chat
+    (18, x) traffic) is the live check owed at a free
+    seat, INTERACT.md pass 28."""
+    return build_message(0x06, 0x02,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
 def build_input_examine(object_id: int) -> bytes:
     """Examine (6, 5): OBJECTID only (handler case
     @0x666b38 reads ReadOBJECTIDServer and nothing else,
