@@ -1102,11 +1102,50 @@ def build_input_dialog(object_id: int) -> bytes:
     its conversation (proven live on Celie 2026-12-08,
     Saskia's probe, 07da12c). Length-fielded with the
     trailing zero byte, exactly like Examine; the byte
-    is structural. NOT yet live-proven - the first live
-    leg is the Celie re-probe with this verb."""
+    is structural. Live-proven 2026-12-08: Saskia's
+    Celie re-probe opened the conversation 0.06 s after
+    the send ((20,1) entry + (20,2) replies)."""
     return build_message(0x06, 0x08,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + b"\x00")
+
+
+def build_dialog_reply(object_id: int, reply_index: int,
+                       entry_index: int,
+                       flag: int = 0) -> bytes:
+    """Dialog reply selection (20, 3): OBJECTID +
+    reply-index DWORD + flag byte + entry-index DWORD +
+    trailing zero byte - a 14-byte body. The trailing
+    byte is load-bearing: the 13-byte form is silently
+    dropped by the handler's overflow/underflow gate
+    (HandlePlayerToServerDialogMessage @0x659690; live
+    proof 2026-12-08, Saskia's pass 17).
+
+    reply_index is the reply's index in the entry's
+    FULL RepliesList, NOT its visible position among
+    the replies that passed their conditions. Sending
+    visible positions lands one slot early wherever a
+    gated reply precedes (pass 18, Celie legs R2-R7).
+    The (20,2) frame DOES carry it: the per-reply x is
+    the reply's own full RepliesList slot index
+    (pinned 2026-12-08, Saskia's 04:05 run -
+    SendDialogReplies @0x653970 builds indices[k] =
+    slot index; 22/22 captured frames vs rgx_celie.dlg,
+    zero mismatches), so the driver reads this DWORD
+    straight from the (20,2) frame; a .dlg derivation
+    is only a cross-check.
+    entry_index is the entry the reply belongs to;
+    flag 0 is the normal reply (the handler checks the
+    entry)."""
+    if reply_index < 0 or entry_index < 0:
+        raise ValueError(
+            "dialog reply/entry indices must be >= 0")
+    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<I", reply_index & 0xFFFFFFFF)
+            + bytes([flag & 0xFF])
+            + struct.pack("<I", entry_index & 0xFFFFFFFF)
+            + b"\x00")
+    return build_message(0x14, 0x03, body)
 
 
 def build_input_use_object(object_id: int,
@@ -1140,6 +1179,217 @@ def build_input_change_door_state(object_id: int,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + struct.pack("<H", animation & 0xFFFF)
                          + b"\x00")
+
+
+# ---------------------------------------------------------------- dialog
+#
+# The dialog lane (INTERACT.md passes 16-19): the conversation
+# opens server-side (Dialog (6, 0x08) queues action 24, event 7
+# fires the target's OnConversation -> BeginConversation ->
+# StartDialog); the server then sends the entry on (20, 1) and
+# the reply list on (20, 2); the client answers on (20, 3)
+# with the reply's index in the entry's FULL RepliesList
+# (pass 18 proved it live: a visible-position send lands one
+# slot early wherever a gated reply precedes it).
+
+def parse_dialog_replies_frame(body):
+    """Parse a (20, 2) dialog-replies frame body (pass 19,
+    corrected -- pass 17's parse was shifted one DWORD by a
+    missing header field, which made the per-reply DWORD
+    look like the PREVIOUS visible reply's slot index).
+    Layout (CNWSMessage::SendServerToPlayerDialogReplies
+    @0x5b6280, built by CNWSDialog::SendDialogReplies
+    @0x653970): DWORD entry_index, OBJECTID player, DWORD
+    visible-count, DWORD gated-count, then per visible
+    reply: DWORD len, text bytes, DWORD slot-index -- the
+    reply's index in the entry's FULL RepliesList, i.e.
+    the value the (20, 3) send takes (the array is built
+    as array[k] = slot index of the k-th visible reply,
+    SendDialogReplies @0x653bb3, and the writer emits
+    string-then-DWORD per reply, @0x5b6360). Then the
+    CNWMessage FRAGMENT section (pass 22): for Célie the
+    section is 1 byte -- top 3 bits = bitpos, the next
+    bits are the sender's BOOLs in write order (2 header
+    BOOLs, then 1 locstring BOOL per reply), and the low
+    bits of the last fragment byte are stale padding, never
+    a field. Topic entries (2 replies) read bitpos 7
+    (3 header + 2 + 2): tail 0xe0/0xe1 decodes to header
+    BOOLs 0, 0 and locstring BOOLs 0, 0. The two BOOL fields
+    the writer emits (this+0x6c != 0, this+0xa4) are 1-bit
+    writes into the fragment stream, not bytes -- the header
+    is exactly 16 bytes. Root/hub frames (5 replies) read
+    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0).
+    The second fragment byte frag[1] lives ONE BYTE PAST
+    the declared body end (pass 23): the declared length
+    counts main-body bytes + 1 fragment byte, the physical
+    message carries all fragment bytes, so a 5-reply frame
+    is 284 bytes on the wire but 283 by declaration. This
+    parser accepts either length; the per-reply locstring
+    BOOLs past frag[0] are decoded by
+    parse_dialog_replies_fragment. If gated-count
+    > 0, extra (len, text, slot-index) pairs follow the
+    visible ones (gated replies whose +0x2c is set); Célie
+    carries 0.
+    Accepts bytes or a hex string. Returns
+    (entry_index, [(slot_index, text)], gated,
+    tail_byte). Raises ValueError on a short body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 17:
+        raise ValueError("dialog replies frame too short: %d bytes"
+                         % len(body))
+    entry_index = struct.unpack_from("<I", body, 0)[0]
+    count = struct.unpack_from("<I", body, 8)[0]
+    gated = struct.unpack_from("<I", body, 12)[0]
+    off = 16
+    replies = []
+    for _ in range(count):
+        if off + 4 > len(body):
+            raise ValueError("dialog replies frame truncated at reply")
+        ln = struct.unpack_from("<I", body, off)[0]
+        if off + 8 + ln > len(body):
+            raise ValueError("dialog replies frame truncated in reply text")
+        txt = body[off + 4:off + 4 + ln].decode("utf-8", "replace")
+        idx = struct.unpack_from("<I", body, off + 4 + ln)[0]
+        replies.append((idx, txt))
+        off += 8 + ln
+    if off + 1 > len(body):
+        raise ValueError("dialog replies frame truncated at tail byte")
+    return entry_index, replies, gated, body[off]
+
+
+def parse_dialog_replies_fragment(body):
+    """Decode the CNWMessage FRAGMENT section of a (20, 2)
+    dialog-replies frame body (pass 23). Fragment stream,
+    in write order: 3 leading zero bits (CreateWriteMessage),
+    2 header BOOLs (H0, H1), then 1 locstring BOOL per
+    visible reply, in reply order. Stream bit s (s >= 3)
+    lives in frag[s // 8] at bit (7 - (s % 8)); frag[0]'s
+    top 3 bits are overwritten with bitpos (B mod 8), so
+    frag[0] bit 4 = H0, bit 3 = H1, bit 2 = L[0], bit 1 =
+    L[1], bit 0 = L[2]; frag[1] bit 7 = L[3], bit 6 = L[4],
+    bit 5 = L[5], and so on. (Pass 22's notes number
+    replies 1-based, so its L1..L5 are L[0]..L[4] here.)
+    The declared body ends at frag[0]: a 5-reply root/hub
+    frame declares 283 bytes, and its frag[1] -- L[3],
+    L[4] -- is one byte past the declared end, present
+    only on the wire (pass 23 binary proof: the declared
+    length counts main-body bytes + 1 fragment byte, the
+    physical message carries all fragment bytes). Pass the
+    284-byte extended body (declared + frag[1]) to read
+    them; with a declared-only body they come back None.
+    Stale low bits of the last fragment byte are never
+    returned -- only the data bits named above.
+    Accepts bytes or a hex string. Returns
+    (bitpos, header_bools, locstring_bools) with
+    locstring_bools[i] the locstring BOOL of replies[i],
+    or None where the bit is past the body's end. Raises
+    ValueError on a short, malformed, or over-long body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    _, replies, gated, _ = parse_dialog_replies_frame(body)
+    count = len(replies)
+    # Walk to frag[0]: header 16 + per-reply (len + text + slot).
+    off = 16
+    for _idx, _txt in replies:
+        ln = struct.unpack_from("<I", body, off)[0]
+        off += 8 + ln
+    frag = body[off:]
+    if len(frag) < 1:
+        raise ValueError("dialog replies frame truncated at tail byte")
+    # Fragment bytes the sender wrote: ceil((3 + 2 + count) / 8).
+    # More than that means trailing bytes this frame never had.
+    need = (3 + 2 + count + 7) // 8
+    if len(frag) > need:
+        raise ValueError("dialog replies fragment section too long: "
+                         "%d bytes for %d replies" % (len(frag), count))
+    bitpos = frag[0] >> 5
+    if gated == 0 and bitpos != (3 + 2 + count) % 8:
+        raise ValueError("dialog replies fragment bitpos mismatch: "
+                         "%d for %d replies" % (bitpos, count))
+
+    def _bit(s):
+        # Stream bit s, or None when it lives in a fragment
+        # byte past the body's end.
+        if s // 8 >= len(frag):
+            return None
+        return (frag[s // 8] >> (7 - (s % 8))) & 1
+
+    header = (_bit(3), _bit(4))
+    locstring = [_bit(5 + i) for i in range(count)]
+    return bitpos, header, locstring
+
+
+def parse_dialog_reply_echo_frame(body):
+    """Parse a (9, 12) dialog-reply-echo frame body (pass 21,
+    live-verified 2026-12-08: two captured bodies from Célie
+    reply selections, witness
+    ~/tapwork/celie_nine_twelve_body_0535.json on xps-1).
+    Layout (SendServerToPlayerChatMultiLang_Helper @0x5b0ae0,
+    channel 8, heard=1 -- pass 20 desk read, CORRECTED here
+    against the wire): OBJECTID speaker (the dialog player's
+    wire oid -- 0xfffffff5 for the taptest3 seat, identical
+    to the (20, 1) header's third DWORD) written TWICE, then
+    a plain length-prefixed CExoString (u32 len + text bytes;
+    NOT the total-prefixed locstring form -- the desk read
+    named WriteCExoLocStringServer, but the bytes carry no
+    strref/count/lang, just len + the reply text verbatim),
+    then a 16-byte CResRef (empty/zero for Célie's replies),
+    then OBJECTID (the dialog target's oid, high bit set --
+    0x80004dd3 for Célie, identical to the (20, 1) header's
+    first two DWORDs), then 1 trailing byte: the CNWMessage
+    FRAGMENT section (pass 22). The fragment section is one
+    byte here: top 3 bits = bitpos = 5 (3 header bits from
+    CreateWriteMessage + 1 locstring BOOL + 1 Helper BOOL);
+    bit 4 = the locstring BOOL (0 -- the found-string path
+    always writes 0); bit 3 = the Helper BOOL (0 in both
+    captures -- consistent with pass 20's literal
+    WriteBOOL(0); no per-reply variation is visible in the
+    tail); bit 2 is stale padding and is the only bit that
+    differs between the two captures (1 for the bag reply,
+    0 for the hub reply); bits 1..0 are stale
+    fragment-buffer padding, never a field. No separate BOOL
+    byte is visible in the body -- the pass-20 WriteBOOL(0)
+    is the fragment bit above, not a byte. Total length is
+    33 + len(text). Accepts bytes or a hex string. Returns
+    (speaker_oid, text, resref_bytes, target_oid, tail_byte).
+    Raises ValueError on a short body, a length mismatch,
+    or speaker oids that differ."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 33:
+        raise ValueError("dialog reply echo frame too short: %d bytes"
+                         % len(body))
+    oid1, oid2 = struct.unpack_from("<II", body, 0)
+    if oid1 != oid2:
+        raise ValueError("dialog reply echo speaker oids differ")
+    (ln,) = struct.unpack_from("<I", body, 8)
+    if 8 + 4 + ln + 16 + 4 + 1 != len(body):
+        raise ValueError("dialog reply echo length mismatch: "
+                         "len field %d, body %d" % (ln, len(body)))
+    text = body[12:12 + ln].decode("utf-8", "replace")
+    resref = body[12 + ln:12 + ln + 16]
+    (target_oid,) = struct.unpack_from("<I", body, 12 + ln + 16)
+    tail = body[12 + ln + 16 + 4]
+    return oid1, text, resref, target_oid, tail
+
+
+def parse_dialog_entry_frame(body):
+    """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
+    DWORD len, text bytes, then the CNWMessage FRAGMENT
+    section (pass 22): 1 byte, top 3 bits = bitpos = 4
+    (3 header bits from CreateWriteMessage + 1 locstring
+    BOOL), bit 4 = the locstring BOOL (0), bits 3..0 stale
+    fragment-buffer padding -- 0x80/0x81/0x83/0x84 seen on
+    Célie entries. Accepts bytes or a hex string. Returns the
+    entry text. Raises ValueError on a short body."""
+    if isinstance(body, str):
+        body = bytes.fromhex(body)
+    if len(body) < 17:
+        raise ValueError("dialog entry frame too short: %d bytes"
+                         % len(body))
+    ln = struct.unpack_from("<I", body, 12)[0]
+    return body[16:16 + ln].decode("utf-8", "replace")
 
 
 # ------------------------------------------------------- input / cast + rest
