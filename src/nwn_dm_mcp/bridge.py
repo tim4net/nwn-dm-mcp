@@ -24,6 +24,7 @@ Row contract (mirrors the in-module queue exactly):
     sent_at     TEXT  completion time (consumer-written)
 """
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -97,3 +98,51 @@ class BridgeQueue:
 
     def close(self):
         self._conn.close()
+
+
+# --- inspect result parsing (density sweep) ---------------------------
+#
+# A finished `inspect` row carries its payload in `result`:
+#   "oid:<hex> type:<int> loc:<area_tag>:<x>:<y>:<z> nth:<n>"
+# The `nth:` field exists only on the inspect-nth poller (param = nth
+# match, default 0); rows from the older poller have no nth field.
+# parse_inspect_result returns {"oid": int|None, "loc": tuple|None,
+# "nth": int|None} -- None for any field the text does not carry, so a
+# refused row (result = refusal reason) parses to all-None.
+_OID_RE = re.compile(r"oid:([0-9a-fA-F]+)")
+_LOC_RE = re.compile(
+    r"loc:([A-Za-z0-9_]+):(-?[0-9.]+):(-?[0-9.]+):(-?[0-9.]+)")
+_NTH_RE = re.compile(r" nth:(\d+)")
+
+
+def parse_inspect_result(result):
+    """Parse a bridge inspect row result into oid/loc/nth fields."""
+    text = result or ""
+    oid = None
+    mm = _OID_RE.search(text)
+    if mm:
+        oid = int(mm.group(1), 16)
+    loc = None
+    mm = _LOC_RE.search(text)
+    if mm:
+        loc = (mm.group(1), float(mm.group(2)), float(mm.group(3)),
+               float(mm.group(4)))
+    nth = None
+    mm = _NTH_RE.search(text)
+    if mm:
+        nth = int(mm.group(1))
+    return {"oid": oid, "loc": loc, "nth": nth}
+
+
+def inspect_loc_matches(loc, area_tag, x, y, tol=2.5):
+    """True when an inspect loc names the target area and sits within
+    `tol` metres (2D) of the target's .git coords. The density sweep
+    uses this to confirm an inspect row really is the target NPC
+    before sending any dialog -- a mismatched loc means the leg
+    stops, never a dialog to the wrong NPC."""
+    if not loc:
+        return False
+    area, lx, ly, _lz = loc
+    if area != area_tag:
+        return False
+    return ((lx - x) ** 2 + (ly - y) ** 2) ** 0.5 <= tol
