@@ -23,8 +23,9 @@ sys.path.insert(0, os.path.join(
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
     USE_BIT_CLOSE_INVENTORY, USE_BIT_LEFT_CLICK,
-    build_input_change_door_state, build_input_examine,
-    build_input_use_object, parse_examine_reply)
+    build_input_attack, build_input_change_door_state,
+    build_input_examine, build_input_use_object,
+    parse_examine_reply)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 OID = 0x11223344
@@ -38,6 +39,17 @@ def check_message(msg, major, minor):
 
 
 def main():
+    # Attack (6, 2): OBJECTID + trailing zero byte, the
+    # examine/dialog family shape (INTERACT.md pass 28).
+    m = build_input_attack(OID)
+    check_message(m, 0x06, 0x02)
+    assert m[7:11] == struct.pack("<I", OID), m.hex()
+    assert m[11] == 0x00 and len(m) == 12, m.hex()
+    # High-bit oids ride verbatim (server oids carry it).
+    m = build_input_attack(OID | 0x80000000)
+    assert m[7:11] == struct.pack(
+        "<I", OID | 0x80000000), m.hex()
+
     # Examine (6, 5): OBJECTID + trailing zero byte.
     m = build_input_examine(OID)
     check_message(m, 0x06, 0x05)
@@ -81,7 +93,8 @@ def main():
     # Session methods queue the builders and refuse
     # pre-world calls.
     s = PlayerSession()
-    for call in (lambda: s.examine(OID),
+    for call in (lambda: s.attack(OID),
+                 lambda: s.examine(OID),
                  lambda: s.use_object(OID),
                  lambda: s.change_door_state(OID, 1)):
         try:
@@ -91,14 +104,40 @@ def main():
         else:
             raise AssertionError("pre-world call accepted")
     s.state = "in-world"
+    s.attack(OID)
     s.examine(OID)
     s.use_object(OID, 0xC0)
     s.change_door_state(OID, 1)
-    q = [s._raw_queue.get_nowait() for _ in range(3)]
-    assert q[0] == build_input_examine(OID), q[0].hex()
-    assert q[1] == build_input_use_object(OID, 0xC0), q[1].hex()
-    assert q[2] == build_input_change_door_state(OID, 1), \
-        q[2].hex()
+    q = [s._raw_queue.get_nowait() for _ in range(4)]
+    assert q[0] == build_input_attack(OID), q[0].hex()
+    assert q[1] == build_input_examine(OID), q[1].hex()
+    assert q[2] == build_input_use_object(OID, 0xC0), q[2].hex()
+    assert q[3] == build_input_change_door_state(OID, 1), \
+        q[3].hex()
+
+    # attack_witnessed: a (5, 1) event naming the target
+    # (high bit masked, as the stream records it) is the
+    # queue witness; silence is an honest no-witness.
+    import time as _time
+    s.object_update_events.append({
+        "received_at": _time.time() + 60,
+        "object_id": 0x2222, "mask": 0x42,
+        "oids": [OID]})
+    # Future-dated event must not witness a send before it:
+    # use a short timeout and a target it does not name.
+    res = s.attack_witnessed(0x9999, timeout=0.2)
+    assert res["witnessed"] is False, res
+    s._raw_queue.get_nowait()
+    import threading as _threading
+    _threading.Timer(0.05, lambda: s.object_update_events.append({
+        "received_at": _time.time(),
+        "object_id": 0x2222, "mask": 0x42,
+        "oids": [OID]})).start()
+    res = s.attack_witnessed(OID | 0x80000000, timeout=1.0)
+    assert res["witnessed"] is True, res
+    assert res["witness"]["mask"] == 0x42, res
+    assert s._raw_queue.get_nowait() == \
+        build_input_attack(OID | 0x80000000)
 
     # The recorder keeps (0x1B, 0x02-0x06) bodies only.
     s._record_examine_replies(payload)
