@@ -261,6 +261,139 @@ def main():
     timer.join()
     assert res["opened"] is False, res
 
+    # Fixture-backed wiring (passes 19-23 parsers,
+    # pulled 2026-12-08): the raw Celie bodies from
+    # Saskia's captures, loaded from the parser tests
+    # that pin them, must come back parsed through the
+    # session watch - entry text, reply slot indices,
+    # and the (9,12) echo text - not just raw hex.
+    import importlib.util
+
+    def load_fixture_module(name):
+        path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)),
+            name + ".py")
+        spec = importlib.util.spec_from_file_location(
+            name, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    replies_fx = load_fixture_module(
+        "test_dialog_replies_parse")
+    echo_fx = load_fixture_module(
+        "test_dialog_reply_echo_parse")
+
+    s = PlayerSession()
+    s.state = "in-world"
+
+    def deliver_celie_open():
+        time.sleep(0.05)
+        s.message_events.append({
+            "major": 20, "minor": 1,
+            "body": bytes.fromhex(replies_fx.ROOT_20_1),
+            "at": time.time()})
+        s.message_events.append({
+            "major": 20, "minor": 2,
+            "body": bytes.fromhex(replies_fx.ROOT_20_2),
+            "at": time.time()})
+
+    timer = threading.Thread(target=deliver_celie_open)
+    timer.start()
+    res = s.dialog_witnessed(TARGET, timeout=3.0)
+    timer.join()
+    assert res["opened"], res
+    assert res["entry_text"].startswith(
+        "Well, look who"), res["entry_text"]
+    assert [r["slot_index"] for r in res["replies"]] \
+        == [0, 2, 3, 4, 6], res["replies"]
+    assert res["replies"][0]["text"].startswith(
+        "Did you tie that new gris-gris"), res["replies"]
+
+    s = PlayerSession()
+    s.state = "in-world"
+
+    def deliver_celie_echo():
+        time.sleep(0.05)
+        s.message_events.append({
+            "major": 9, "minor": 12,
+            "body": bytes.fromhex(echo_fx.ECHO_BAG),
+            "at": time.time()})
+
+    timer = threading.Thread(target=deliver_celie_echo)
+    timer.start()
+    res = s.dialog_reply_witnessed(TARGET, 0, 0,
+                                   timeout=3.0)
+    timer.join()
+    assert res["advanced"] and res["echo_witnessed"], res
+    assert res["echo"]["text"] == (
+        "Did you tie that new gris-gris bag on the "
+        "oak?"), res["echo"]
+    assert res["echo"]["speaker_oid"] == 0xFFFFFFF5, \
+        res["echo"]
+    assert res["echo"]["target_oid"] == 0x80004DD3, \
+        res["echo"]
+
+    # A malformed echo body still witnesses acceptance;
+    # the parse failure rides the frame, never breaks
+    # the watch, and echo stays None.
+    s = PlayerSession()
+    s.state = "in-world"
+    timer = threading.Thread(target=lambda: (
+        time.sleep(0.05),
+        s.message_events.append({
+            "major": 9, "minor": 12,
+            "body": b"\x00" * 9, "at": time.time()})))
+    timer.start()
+    res = s.dialog_reply_witnessed(TARGET, 0, 0,
+                                   timeout=3.0)
+    timer.join()
+    assert res["advanced"] and res["echo_witnessed"], res
+    assert res["echo"] is None, res
+    assert res["frames"][0].get("parse_error"), res
+
+    # Tool level: parsed entry/replies/echo surface in
+    # the output text alongside the raw hex witness.
+    def t_parsed_output(stub):
+        stub.result = {
+            "advanced": True, "echo_witnessed": True,
+            "echo": {"speaker_oid": 0xFFFFFFF5,
+                     "text": "Did you tie that new "
+                             "gris-gris bag on the oak?",
+                     "target_oid": 0x80004DD3},
+            "frames": [
+                {"major": 9, "minor": 12,
+                 "body_hex": echo_fx.ECHO_BAG,
+                 "at_s": 0.1,
+                 "parsed": {
+                     "speaker_oid": 0xFFFFFFF5,
+                     "text": "Did you tie that new "
+                             "gris-gris bag on the oak?",
+                     "target_oid": 0x80004DD3}},
+                {"major": 20, "minor": 2,
+                 "body_hex": replies_fx.ENTRY1_20_2,
+                 "at_s": 0.2,
+                 "parsed": {
+                     "entry_index": 1,
+                     "replies": [
+                         {"slot_index": 0,
+                          "text": "Let me ask about "
+                                  "something else."},
+                         {"slot_index": 1,
+                          "text": "That's all for now."}],
+                     "gated": 0, "tail_byte": 0xE0}}],
+            "kinds": {"9,12": 1, "20,2": 1},
+            "elapsed_s": 0.2}
+        out = server.tool_player_dialog_reply(
+            {"object_id": TARGET, "reply_index": 0,
+             "entry_index": 0})
+        text = out["content"][0]["text"]
+        assert "echo: Did you tie that new" in text, text
+        assert "[0] Let me ask about" in text, text
+        assert "[1] That's all for now." in text, text
+        assert echo_fx.ECHO_BAG in text, text
+    with_stub(t_parsed_output)
+
     print("test_player_dialog_reply: PASS")
 
 

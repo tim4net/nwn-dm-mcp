@@ -1668,6 +1668,39 @@ def tool_player_examine(args):
     return _text("\n".join(lines))
 
 
+def _dialog_frame_lines(f):
+    """One dialog-watch frame as tool output lines: the
+    raw body (always - it is the witness) plus the
+    canonical parse when the session attached one
+    (passes 19-23): entry text, replies with their
+    full-RepliesList slot indices, or the (9,12)
+    reply-accepted echo text."""
+    lines = [
+        f"  ({f['major']}, {f['minor']}) at "
+        f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
+        f"bytes: {f['body_hex']}"]
+    parsed = f.get("parsed") or {}
+    if "entry_text" in parsed:
+        lines.append(f"    entry: {parsed['entry_text']}")
+    if "replies" in parsed:
+        lines.append(
+            f"    replies for entry "
+            f"{parsed['entry_index']} "
+            f"(slot_index = full-RepliesList index):")
+        for r in parsed["replies"]:
+            lines.append(
+                f"      [{r['slot_index']}] {r['text']}")
+    if (f["major"], f["minor"]) == (9, 12) and parsed:
+        lines.append(
+            f"    echo: {parsed['text']} "
+            f"(speaker 0x{parsed['speaker_oid']:08x}, "
+            f"target 0x{parsed['target_oid']:08x})")
+    if f.get("parse_error"):
+        lines.append(
+            f"    parse_error: {f['parse_error']}")
+    return lines
+
+
 def tool_player_dialog(args):
     try:
         oid = int(args.get("object_id"))
@@ -1706,10 +1739,7 @@ def tool_player_dialog(args):
         f"{res['elapsed_s']} s: {len(res['frames'])} "
         "non-baseline frame(s).")
     for f in res["frames"]:
-        lines.append(
-            f"  ({f['major']}, {f['minor']}) at "
-            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
-            f"bytes: {f['body_hex']}")
+        lines.extend(_dialog_frame_lines(f))
     lines.append(
         "Choose a reply with player_dialog_reply - "
         "reply_index is the index in the entry's FULL "
@@ -1785,10 +1815,7 @@ def tool_player_dialog_reply(args):
             "the wrong entry instead of failing "
             "(pass 18).")
     for f in res["frames"]:
-        lines.append(
-            f"  ({f['major']}, {f['minor']}) at "
-            f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
-            f"bytes: {f['body_hex']}")
+        lines.extend(_dialog_frame_lines(f))
     return _text("\n".join(lines))
 
 def tool_player_rest(args):
