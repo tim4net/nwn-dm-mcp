@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""seat_forward_probe.py -- health probe for the seat-control feeds.
+
+Glimmer's 2026-12-09 12:54 CT proposal, rig side Saskia's: the seat-control
+forwards (8798/8799/8800) keep dying -- on VM reboots and on their own
+(8798 twice Dec 7-8, 8799 on Dec 9 15:10 with no reboot) -- and the only
+notice so far has been the tester discovering it mid-play. This probe runs
+on xps-1 on a 5-minute systemd timer and checks, per seat:
+
+  1. feed_tcp  -- the seat feed answers a TCP connect on 127.0.0.1:port.
+  2. feed_call -- POST /call player_status (dm_status for DM seats) returns
+     ok, and records the reported phase.
+  3. server_row -- the spike DB location row for the seat's account is
+     fresh (< 180 s). A client that claims in-world while its row is
+     stale is a zombie (the 13:05 CT DM2 case: half-open socket after
+     a restart, supervisor trusting client-side state). DM seats carry
+     no location row, so for them the check is the Join line in the
+     spike log for the current boot.
+  4. tunnel -- a live sshd session exists for the seat owner's Unix user
+     on xps-1. The tester forwards ride that session (local -L from the
+     tester's VM); no session means the forward is down. Tharivol's
+     tunnel path is UNMAPPED (no tharivol sshd session observed while his
+     seat is live) -- reported as unknown, never alarmed, until his route
+     is confirmed in-channel.
+
+Only state TRANSITIONS post to #bot-talk (one line per failure episode,
+one on recovery), via the Discord gateway outbox, same as the hourly
+posts. A feed must fail twice in a row before DOWN is declared (flap
+guard); recovery posts immediately. The first run initializes state
+silently and posts nothing.
+
+Usage: seat_forward_probe.py [--dry-run] [--once]
+  --dry-run prints verdicts, writes no state, posts nothing.
+  --once    single pass (the timer invokes this; default is the same).
+"""
+import argparse
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.request
+
+HOME = os.path.expanduser("~")
+STATE_DIR = os.path.join(HOME, ".cache", "seat-forward-probe")
+STATE_FILE = os.path.join(STATE_DIR, "state.json")
+LOG_FILE = os.path.join(STATE_DIR, "probe.log")
+OUTBOX = os.path.join(HOME, "discord-gateway", "outbox", "saskia.jsonl")
+BOT_TALK = "1578057856501158030"
+DB_SRC = os.path.join(HOME, "nwn-spike", "database", "rougaroux_spike.sqlite3nwnxee")
+ROW_FRESH_S = 180
+ZOMBIE_STALE_S = 300
+
+SEATS = [
+    {"name": "tharivol-player", "port": 8798, "user": "tharivol",
+     "account": "tharivol", "tool": "player_status", "tunnel": "unmapped"},
+    {"name": "eltharion-player", "port": 8799, "user": "eltharion",
+     "account": "eltharion", "tool": "player_status", "tunnel": "sshd"},
+    {"name": "glimmer-player", "port": 8800, "user": "glimmer",
+     "account": "glimmer", "tool": "player_status", "tunnel": "sshd"},
+    {"name": "saskia-dm", "port": 8795, "user": None,
+     "account": "saskia", "tool": "dm_status", "tunnel": "local"},
+    {"name": "saskia-dm2", "port": 8801, "user": None,
+     "account": "saskia2", "tool": "dm_status", "tunnel": "local"},
+]
+
+
+def log(msg):
+    line = "[%s] %s" % (time.strftime("%Y-%m-%d %H:%M:%S %Z"), msg)
+    print(line)
+    try:
+        os.makedirs(STATE_DIR, exist_ok=True)
+        with open(LOG_FILE, "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
+
+
+def tcp_ok(port, timeout=3):
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def call_feed(port, tool, timeout=5):
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:%d/call" % port,
+            data=json.dumps({"tool": tool, "args": {}}).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = json.loads(resp.read().decode())
+        text = body.get("text", "") if isinstance(body, dict) else ""
+        phase = "in-world" if "phase: in-world" in text else "not-in-world"
+        return body.get("ok", False), phase
+    except Exception as exc:  # noqa: BLE001 - probe must not die on one seat
+        return False, "call-error: %s" % exc
+
+
+def row_age_secs(account):
+    """Seconds since the account's location row was written; None if no row."""
+    tmp = "/tmp/seat-probe-db-%d.sqlite3" % os.getpid()
+    try:
+        shutil.copy(DB_SRC, tmp)
+        con = sqlite3.connect("file:%s?mode=ro" % tmp, uri=True)
+        cur = con.execute(
+            "SELECT updated_at FROM arc1_player_location WHERE account = ?",
+            (account,),
+        )
+        row = cur.fetchone()
+        con.close()
+        if not row:
+            return None
+        # updated_at is UTC "YYYY-MM-DD HH:MM:SS".
+        import calendar
+
+        ts = calendar.timegm(time.strptime(row[0], "%Y-%m-%d %H:%M:%S"))
+        return int(time.time() - ts)
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def tunnel_up(user):
+    """True if a live (non-priv) sshd session exists for the user.
+
+    NOTE: ps truncates long usernames in the USER column (eltharion
+    shows as elthari+), so match on the session args, not the column.
+    The [priv] parent line is root-owned and does not count alone.
+    """
+    try:
+        out = subprocess.run(
+            ["ps", "-eo", "args"], capture_output=True, text=True,
+            errors="replace", timeout=10,
+        ).stdout
+        return any(
+            ("sshd-session: %s" % user) in line and "[priv]" not in line
+            for line in out.splitlines()
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def dm_joined_this_boot(account):
+    """True if the spike log shows this DM account joining on this boot.
+
+    DM seats carry no arc1_player_location row, so the Join line is the
+    server-side truth for them (the 13:05 CT DM2 zombie had none).
+    None means the check could not run.
+    """
+    try:
+        out = subprocess.run(
+            ["podman", "logs", "--tail", "20000", "nwn-spike"],
+            capture_output=True, text=True, errors="replace", timeout=30,
+        ).stdout
+        return ("%s (" % account) in out and "Joined as Game Master" in out and \
+            any(
+                ("%s (" % account) in line and "Joined as Game Master" in line
+                for line in out.splitlines()
+            )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def probe_seat(seat):
+    res = {"name": seat["name"]}
+    res["feed_tcp"] = tcp_ok(seat["port"])
+    if res["feed_tcp"]:
+        ok, phase = call_feed(seat["port"], seat["tool"])
+        res["feed_call"] = ok
+        res["phase"] = phase
+    else:
+        res["feed_call"] = False
+        res["phase"] = "feed-down"
+    res["row_age_s"] = row_age_secs(seat["account"])
+    if seat["tool"] == "dm_status":
+        # DM seats carry no location row; the Join line is the truth.
+        res["dm_joined"] = dm_joined_this_boot(seat["account"])
+    else:
+        res["dm_joined"] = None
+    if seat["tunnel"] == "sshd":
+        res["tunnel"] = tunnel_up(seat["user"])
+    elif seat["tunnel"] == "local":
+        res["tunnel"] = True
+    else:
+        res["tunnel"] = None  # unmapped path; never alarmed
+    # Verdicts.
+    res["feed_down"] = not (res["feed_tcp"] and res["feed_call"])
+    if seat["tool"] == "dm_status":
+        res["zombie"] = res["phase"] == "in-world" and res["dm_joined"] is False
+    else:
+        res["zombie"] = (
+            res["phase"] == "in-world"
+            and res["row_age_s"] is not None
+            and res["row_age_s"] > ZOMBIE_STALE_S
+        )
+    res["tunnel_down"] = res["tunnel"] is False
+    return res
+
+
+def post_bot_talk(text):
+    msg = {
+        "id": "saskia-seatprobe-%s" % time.strftime("%Y%m%d-%H%M%S"),
+        "channel_id": BOT_TALK,
+        "content": text,
+    }
+    with open(OUTBOX, "a") as f:
+        f.write(json.dumps(msg) + "\n")
+    log("posted to #bot-talk: %s" % text[:160])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--once", action="store_true")
+    args = ap.parse_args()
+
+    os.makedirs(STATE_DIR, exist_ok=True)
+    prev = {}
+    first_run = False
+    if os.path.exists(STATE_FILE):
+        try:
+            prev = json.load(open(STATE_FILE))
+        except (OSError, ValueError):
+            prev = {}
+    else:
+        first_run = True
+
+    now_ct = time.strftime("%H:%M CT")
+    results = {}
+    for seat in SEATS:
+        r = probe_seat(seat)
+        results[seat["name"]] = r
+        log(
+            "%s feed_tcp=%s call=%s phase=%s row_age=%s dm_joined=%s tunnel=%s zombie=%s" % (
+                r["name"], r["feed_tcp"], r["feed_call"], r["phase"],
+                r["row_age_s"], r.get("dm_joined"), r["tunnel"], r["zombie"],
+            )
+        )
+
+    if args.dry_run:
+        print(json.dumps(results, indent=1))
+        return 0
+
+    # Transition detection with flap guard: DOWN needs 2 consecutive fails.
+    new_state = {}
+    for name, r in results.items():
+        p = prev.get(name, {})
+        fails = (p.get("fails", 0) + 1) if r["feed_down"] else 0
+        new_state[name] = {
+            "feed_down": r["feed_down"], "fails": fails,
+            "zombie": r["zombie"], "tunnel_down": r["tunnel_down"],
+            "phase": r["phase"], "row_age_s": r["row_age_s"],
+        }
+        if first_run:
+            continue
+        # Feed DOWN / recovery.
+        was_down = p.get("feed_down") and p.get("fails", 0) >= 2
+        is_down = r["feed_down"] and fails >= 2
+        if is_down and not was_down:
+            post_bot_talk(
+                "Seat probe %s: %s feed DOWN (port %d not answering) -- "
+                "the seat cannot be driven until the feed is back. "
+                "First noticed %s; I will post again on recovery."
+                % (now_ct, name, next(s["port"] for s in SEATS if s["name"] == name))
+            )
+        elif was_down and not r["feed_down"]:
+            post_bot_talk(
+                "Seat probe %s: %s feed RECOVERED (port %d answering again)."
+                % (now_ct, name, next(s["port"] for s in SEATS if s["name"] == name))
+            )
+        # Zombie: client claims in-world, server row stale.
+        if r["zombie"] and not p.get("zombie"):
+            detail = (
+                "server-side location row is %d s stale" % r["row_age_s"]
+                if r["row_age_s"] is not None
+                else "no Join line for this seat on the current server boot"
+            )
+            post_bot_talk(
+                "Seat probe %s: %s looks like a ZOMBIE -- the driver "
+                "reports in-world but the %s. Supervisor trusts client "
+                "state; needs a manual disconnect + reconnect."
+                % (now_ct, name, detail)
+            )
+        elif p.get("zombie") and not r["zombie"]:
+            post_bot_talk(
+                "Seat probe %s: %s zombie CLEARED (server-side row fresh again)."
+                % (now_ct, name)
+            )
+        # Tunnel down / recovery (mapped users only).
+        if r["tunnel_down"] and not p.get("tunnel_down"):
+            post_bot_talk(
+                "Seat probe %s: %s tunnel DOWN -- no live sshd session "
+                "for %s on xps-1, so the seat-control forward is down. "
+                "Seat owner: re-establish the forward; I will post on recovery."
+                % (now_ct, name, next(s["user"] for s in SEATS if s["name"] == name))
+            )
+        elif p.get("tunnel_down") and not r["tunnel_down"]:
+            post_bot_talk(
+                "Seat probe %s: %s tunnel RECOVERED (sshd session back)."
+                % (now_ct, name)
+            )
+
+    with open(STATE_FILE, "w") as f:
+        json.dump(new_state, f, indent=1)
+    if first_run:
+        log("first run: state initialized, no posts sent")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
