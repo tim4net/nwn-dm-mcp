@@ -217,7 +217,7 @@ The handler dispatches exactly the minors the server senders
 
 | Minor | Message | Payload sketch |
 |---|---|---|
-| 0x02 | Object list (reply to (31, 0x01)) | OBJECTID area, INT, INT, then per object: OBJECTID, LocString name, LocString, SHORT, SHORT, BOOL × 6 |
+| 0x02 | Object list — DM-handler reply (decompile dispatch table; **not** the wire answer to the bare PlayModule (31, 0x01) request — that is (31, 0x03), see roster note) | OBJECTID area, INT, INT, then per object: OBJECTID, LocString name, LocString, SHORT, SHORT, BOOL × 6 |
 | 0x04 | Search-by-id result | OBJECTID, OBJECTID, INT |
 | 0x05 | Search-by-tag result | OBJECTID, OBJECTID, INT |
 | 0x06 | Creator lists | BYTE list kind, then per entry DWORD + serialized blob — the DM creator palette data; bulky and version-sensitive |
@@ -231,7 +231,10 @@ server sends (31, 9) empty and the client rebuilds its roster
 from the replicated game-object stream. A named player roster
 therefore rides the object-replication channel, not a
 request/response pair — this is why `dm_who` is still a
-poll-based count.
+poll-based count. On the wire, the bare PlayModule (31, 0x01)
+request is answered by (31, 0x03) join pushes carrying the
+full roster (live spike capture, 2026-12-02) — distinct from
+the 0x02 DM-handler object-list reply in the table above.
 
 **PlayModule roster pair (implemented as `dm_roster`,
 2026-12-02).** Outside the client DM handler's dispatch
@@ -404,3 +407,97 @@ Classified but not in the top 10:
 - Whether the (31, 0x14) DM Login elevation is required on
   servers with a separate DM password when joining directly as
   a DM (our test-server flow joined as DM without it).
+
+## 10. Login-layer packets — BNCS / BNVR / BNVS
+
+Documentation only. This section records the public-documentation
+picture of the CD-key login packets and the spike's EE observations
+against it; it does not revise AUTH.md §6 or `BNVR_CODES` in
+`src/nwn_dm_mcp/protocol.py`.
+
+Sequence (NWN1-era documentation, Luigi EDB 671): BNES/BNER
+discovery, then BNCS, then BNVR, then one further server packet
+(uninspected in the source), then BNVS, then accept or BNVRR
+("not accepted", the NWN1 master-auth stage). In EE the whole
+exchange rides inside Noise frames; BNCS is rejected unencrypted.
+neverwinter.nim implements the BN** discovery packets but none of
+BNCS/BNVR/BNVS.
+
+Packet shapes as documented:
+
+- **BNCS**: `"BNCS"` + `\x00\x14` + `\x10` + version dword +
+  `\x03\x00` + `\x01` + random dword + size-prefixed nickname +
+  size-prefixed 8-char public key. The public key derives from the
+  full CD key (every second character, chars 2–16); the full key is
+  35 alphanumeric chars, stored as 7 groups of 5 in `nwncdkey.ini`.
+- **BNVR**: EDB documents only bytes 6/7 — accept marker `0x56` at
+  byte 6, response code at byte 7. The spike's parse reads the code
+  at BNVR+5 after the `R` verdict byte, with success at byte 4 =
+  `0x41` (verified live many times); EDB's 6/7 numbering most likely
+  counts a 2-byte NWN1 framing prefix. Fields beyond the verdict
+  byte and code are undocumented.
+- **BNVS**: `"BNVS"` + `\x50\x03` + five size-prefixed strings
+  (40, 40, 40, 32, 32). Semantics unlabelled in the source;
+  inference (labelled): three full CD keys + two credential fields.
+
+Caution: the shapes above are EDB's NWN1-era documentation, **not**
+the verified EE wire shapes. The EE client's BNVS sends
+`0x50 0x01 0x28` + three space-separated strings, and `build_bncs`
+in `src/nwn_dm_mcp/protocol.py` carries the EE BNCS layout. Do not
+copy the EDB shapes into client code; they are recorded here as the
+public-documentation baseline the EE observations were checked
+against.
+
+### BNVR response codes
+
+EDB 671 (NWN1 era, 2004, Auriemma) is the only public code table.
+EE status from spike observation (2026-12-01):
+
+| BNVR code | Meaning (EDB 671, NWN1 era) | EE status |
+|---|---|---|
+| (accept) | byte 6 = `0x56` (EDB numbering; spike parse: byte 4 = `0x41`) | verified live |
+| 2 | wrong version | unverified in EE |
+| 3 | (not in EDB table) | spike-observed: bad password |
+| 5 | server full | unverified in EE |
+| 6 | same name already exists | unverified in EE |
+| 10 | banned | unverified in EE |
+| 12 | nickname contains wrong chars | RESOLVED 2026-12-01: single-variable retest (known-good account, checksum-valid generated key) rejected code 12 at BNVS — in EE, 12 tracks key-auth rejection; the EDB mapping is NWN1-era, renumbered or not carried over |
+| 32 | password protection | unverified in EE |
+| other | generic not-accepted | — |
+
+Retest record (spike, 2026-12-01): same account and password as the
+known-good DM login; only the key changed (generated,
+checksum-valid, public id KDXPRCYJ). BNVR rejected, code 12;
+handshake, BNCS and BNCR clean; rejection lands at BNVS; engine log
+silent (key-auth refusing before join). The nickname reading of
+code 12 is dead — the identical account logs in fine with the real
+key. The local validity algorithm is stricter than checksum; its
+RE remains the open piece for player-bot keys.
+
+### Key-auth modes (settings.tml)
+
+- `always` (default): master required.
+- `last-known`: local last-known record check; new players rejected.
+- `if-reachable`: master used when available; keys not checked if
+  the master is unavailable.
+- `enforce-on-private-networks = false` (default): on LAN the
+  server lets clients in regardless when the master is down, but
+  logs a message.
+
+Open mechanism question: the spike runs `if-reachable` with
+`enforce-on-private-networks = false`, and a localhost client was
+still key-auth enforced. The documented exemption is conditioned
+on the master being down, so it may never have engaged; the
+stronger candidate (inference) is that the BNVS-stage local check
+runs regardless of master-auth mode, which governs master
+verification only. Discriminators: (1) grep the spike log for the
+exemption's log line; (2) same key under `always` vs
+`if-reachable` (12 in both = local check is mode-independent);
+(3) same login from a LAN peer instead of localhost (loopback may
+classify separately from private networks).
+
+Sources: Luigi EDB 671 (aluigi.altervista.org); NWN fandom CD_key
+page (key structure, public-id derivation); Synacktiv NWN:EE
+write-up (EE transport, if-reachable lab mode); spike observations
+2026-12-01. Full sourced notes: tim4net/rougaroux
+`docs/nwn-dm-client-research.md`.
