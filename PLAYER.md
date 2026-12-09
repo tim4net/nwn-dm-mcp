@@ -255,6 +255,23 @@ session's heartbeat saves still skipped after its
 restore, so post-restore transitions need the re-answer
 too). The entry (4, 1) itself (~2 s after load) is not
 answered early; the scheduled +14 s answer covers it.
+
+**Update (2026-12-09): the entry answer retries.** The
+fixed +14 s shot is a single point of failure: a
+feed-driven session reproduced live (Saskia's G1
+diagnosis) where the entry restore jump landed after
+the shot, no post-entry (4, 1) followed it, and the
+transition never committed - location saves skipped
+"no area" from entry through +95 s, while a
+probe-driven session on the same boot committed.
+`PlayerSession` therefore re-answers (4, 3) every
+`AREA_LOADED_RETRY_INTERVAL_S` (5 s) after the entry
+answer until the server's (54, 2) housekeeping stream
+starts - the commit witness, since the stream begins
+only after an accepted AreaLoaded answer - bounded by
+`AREA_LOADED_RETRY_WINDOW_S` (60 s) so a session whose
+stream never starts does not answer forever. The
+post-entry (4, 1) re-answer above is unaffected.
 Placement also
 needs a location record to restore *to*:
 `player_connect` with a world DB configured

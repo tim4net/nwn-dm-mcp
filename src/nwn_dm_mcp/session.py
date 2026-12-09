@@ -1603,7 +1603,19 @@ class PlayerSession(DMSession):
     saves followed each jump only after the re-answer).
     A (4, 1) arriving before the entry answer does not
     trigger an early answer; the scheduled +14 s answer
-    covers it.
+    covers it. That entry answer is not a single shot,
+    though: feed-driven sessions reproduced live
+    2026-12-09 (Saskia's G1 diagnosis) where the restore
+    jump landed after the fixed +14 s answer and the
+    transition never committed - saves skipped 'no area'
+    through +95 s, with no post-entry (4, 1) to key a
+    re-answer on. So after the entry answer the session
+    re-answers (4, 3) every AREA_LOADED_RETRY_INTERVAL_S
+    until the server's (54, 2) housekeeping stream starts
+    (the commit witness: the stream begins only after an
+    AreaLoaded answer the server accepts), bounded by
+    AREA_LOADED_RETRY_WINDOW_S so a session whose stream
+    never starts does not answer forever.
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -1630,6 +1642,15 @@ class PlayerSession(DMSession):
     # sides.
     AREA_LOADED_DELAY_S = 14.0
 
+    # Entry-answer retry (2026-12-09 G1): after the
+    # scheduled entry answer, re-answer (4, 3) at this
+    # interval until the (54, 2) stream starts, for at
+    # most this long. Covers a restore jump landing after
+    # the fixed +14 s shot; the window cap keeps a
+    # never-committing session from answering forever.
+    AREA_LOADED_RETRY_INTERVAL_S = 5.0
+    AREA_LOADED_RETRY_WINDOW_S = 60.0
+
     def __init__(self):
         super().__init__()
         self.characters = []
@@ -1639,6 +1660,9 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        self._area_loaded_retry_due_at = None
+        self._area_loaded_retry_until = None
+        self._stream_ticks_at_entry_answer = None
         # Character creation (PLAYER.md, Creation): when an
         # upload is configured, the vault-list message triggers
         # a (02, 0x13) .bic upload instead of a select/load,
@@ -1674,6 +1698,9 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        self._area_loaded_retry_due_at = None
+        self._area_loaded_retry_until = None
+        self._stream_ticks_at_entry_answer = None
         self._upload_sent = False
         self.login_replies = []
         self.levelup_events = []
@@ -2312,8 +2339,9 @@ class PlayerSession(DMSession):
     def _answer_area_loaded(self):
         """Send one (4, 3) AreaLoaded answer on the raw
         queue and count it. The entry answer (from _tick at
-        load + AREA_LOADED_DELAY_S) and every post-entry
-        (4, 1) re-answer go through here."""
+        load + AREA_LOADED_DELAY_S), its bounded retries
+        until the (54, 2) stream starts, and every
+        post-entry (4, 1) re-answer go through here."""
         self._area_loaded_sent = True
         self.area_loaded_answers += 1
         self._raw_queue.put(AREA_LOADED)
@@ -2334,6 +2362,32 @@ class PlayerSession(DMSession):
                 and now >= self._area_loaded_due_at:
             self._area_loaded_due_at = None
             self._answer_area_loaded()
+            # Arm the bounded entry retry: the fixed +14 s
+            # shot can land before a late restore jump
+            # (2026-12-09 G1), and no post-entry (4, 1)
+            # follows that jump to key a re-answer on.
+            # Re-answer until the (54, 2) stream starts -
+            # ticks beyond the baseline taken here - or the
+            # window closes, whichever comes first.
+            self._stream_ticks_at_entry_answer = \
+                self.stream_ticks
+            self._area_loaded_retry_due_at = (
+                now + self.AREA_LOADED_RETRY_INTERVAL_S)
+            self._area_loaded_retry_until = (
+                now + self.AREA_LOADED_RETRY_WINDOW_S)
+        if self._area_loaded_retry_due_at is not None:
+            if self.stream_ticks > (
+                    self._stream_ticks_at_entry_answer or 0) \
+                    or now > self._area_loaded_retry_until:
+                # Stream started (commit witnessed) or the
+                # window closed: stop retrying. Post-entry
+                # (4, 1) re-answers are unaffected.
+                self._area_loaded_retry_due_at = None
+                self._area_loaded_retry_until = None
+            elif now >= self._area_loaded_retry_due_at:
+                self._answer_area_loaded()
+                self._area_loaded_retry_due_at = (
+                    now + self.AREA_LOADED_RETRY_INTERVAL_S)
 
     def status(self) -> dict:
         st = super().status()
