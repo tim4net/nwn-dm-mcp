@@ -35,6 +35,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_dm_chat, build_frame,
                        build_frame_multi,
+                       build_input_attack,
                        build_input_cast_spell,
                        build_input_change_door_state,
                        build_input_examine,
@@ -1861,6 +1862,65 @@ class PlayerSession(DMSession):
         self._raw_queue.put(build_chat_tell(player_id, text))
 
     # ------------------------------------------------------------ interaction
+
+    def attack(self, object_id: int):
+        """Attack a world object (wire (6, 2); INTERACT.md
+        pass 28). OBJECTID only, the same family shape as
+        examine/dialog. Desk-pinned from the dispatcher
+        decode + registry; NOT live-proven yet - the first
+        live send rides a free seat with a witness watching
+        (attack_witnessed). Object ids come from the
+        (5, 1) stream (object_stream_snapshot); a target
+        the seat never streamed (the R6 oak gibberlings)
+        needs its oid from a DM-side inspect first."""
+        self._check_in_world("attack an object")
+        self._raw_queue.put(build_input_attack(object_id))
+
+    def attack_witnessed(self, object_id: int,
+                         timeout: float = 6.0) -> dict:
+        """Attack and watch for the queue witness: a
+        (5, 1) UpdateObject for the acting creature whose
+        embedded oids name the target - the same action-
+        state record use_object_witnessed reads (INTERACT
+        pass 3), here UNPROVEN for attack until the first
+        live send. Returns {"witnessed": bool, "witness":
+        {...} or None, "elapsed_s"}. No witness is NOT
+        proof of failure: acceptance is server-side, the
+        record is only broadcast for actions the stream
+        carries, and a target outside the seat's stream
+        may queue silently. The combat witness proper is
+        (18, x) combat-chat traffic + the target's HP in
+        the stream / server log - record those alongside
+        on the live check."""
+        self._check_in_world("attack an object")
+        own = self._own_object_id()
+        target = object_id & 0x7FFFFFFF
+        t0 = time.time()
+        self.attack(object_id)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            with self._state_lock:
+                events = [e for e in self.object_update_events
+                          if e["received_at"] >= t0]
+            for e in events:
+                if target in e["oids"] \
+                        and (own is None
+                             or e["object_id"] == own):
+                    return {
+                        "witnessed": True,
+                        "witness": {
+                            "actor_oid": e["object_id"],
+                            "mask": e["mask"],
+                            "age_s": round(
+                                time.time()
+                                - e["received_at"], 1)},
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            if time.time() >= deadline:
+                return {"witnessed": False, "witness": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            time.sleep(0.1)
 
     def examine(self, object_id: int):
         """Examine a world object (wire (6, 5); INTERACT.md).

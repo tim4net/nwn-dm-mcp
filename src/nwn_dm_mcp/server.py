@@ -1546,6 +1546,51 @@ _USE_FORMS = {"left_click": 0x40, "radial": 0x00,
               "close_inventory": 0x80}
 
 
+def tool_player_attack(args):
+    try:
+        oid = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_attack needs integer "
+                        "'object_id' - the target's game "
+                        "object id (from player_perception's "
+                        "object stream, the roster, or a "
+                        "DM-side inspect for a target the "
+                        "seat never streamed)")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.attack_witnessed(
+            oid, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [
+        f"Attack queued on the player session (wire "
+        f"message 6/02, target object 0x{oid:08x}, sent "
+        "on the next hold-loop tick). Desk-pinned wire "
+        "form (INTERACT.md pass 28); the live queue/"
+        "combat witness is still owed - treat this send "
+        "as the probe, not as proven."]
+    if res["witnessed"]:
+        w = res["witness"]
+        lines.append(
+            f"Queue witness: a (5, 1) UpdateObject mask "
+            f"0x{w['mask']:02x} for this creature naming "
+            f"the target arrived within {res['elapsed_s']} "
+            "s of the send - the server accepted the "
+            "message, resolved the target, and queued "
+            "the action.")
+    else:
+        lines.append(
+            f"No queue witness within {timeout:g} s: no "
+            "(5, 1) action-state record naming the target "
+            "was observed. That is not proof of failure - "
+            "acceptance is server-side, and a target "
+            "outside the seat's stream may queue silently "
+            "(the R6 streaming blind spot). Witness the "
+            "effect instead: (18, x) combat-chat traffic, "
+            "the target's HP, the server log.")
+    return _text("\n".join(lines))
+
+
 def tool_player_use(args):
     try:
         oid = int(args.get("object_id"))
@@ -2436,6 +2481,41 @@ TOOLS = [
             "required": ["x", "y"],
         },
         "handler": tool_player_move,
+    },
+    {
+        "name": "player_attack",
+        "description": "Attack an in-world object on the "
+                       "player session (wire message 6/02, "
+                       "Attack): OBJECTID only, the same "
+                       "family shape as examine/dialog. "
+                       "Requires the player session "
+                       "in-world. 'object_id' is the "
+                       "target's game object id (from "
+                       "player_perception's object stream "
+                       "or the roster; a spawn the seat "
+                       "never streamed needs its oid from "
+                       "a DM-side inspect first - the R6 "
+                       "oak gibberlings). Desk-pinned "
+                       "from the dispatcher decode + "
+                       "registry (INTERACT.md pass 28), "
+                       "NOT live-proven yet: the tool "
+                       "watches briefly for the queue "
+                       "witness - a (5, 1) UpdateObject "
+                       "record naming the target - and "
+                       "reports it when seen; no witness "
+                       "is not proof of failure. The "
+                       "combat witness proper is (18, x) "
+                       "combat-chat traffic + target HP / "
+                       "server log on the first live send.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_attack,
     },
     {
         "name": "player_use",
