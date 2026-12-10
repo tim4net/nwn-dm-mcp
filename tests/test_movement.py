@@ -8,8 +8,13 @@ checks.
 
 Live status (spike, 2026-12-03): the constructions are
 sent and silently accepted and the creature does not
-move - see PLAYER.md, Movement. This test pins the wire
-shapes and the watch, not the server's answer.
+move - see PLAYER.md, Movement. 2026-12-09 client-binary
+RE (Saskia): the WalkTo body was 2 bytes too long (BOOLs
+inlined mid-stream instead of the trailing bit region),
+so the server dropped it whole; the builder now emits
+the real client's 23-byte counted body, pinned below.
+Live re-check still owed. This test pins the wire shapes
+and the watch, not the server's answer.
 
 Run: python3 tests/test_movement.py
 """
@@ -36,16 +41,35 @@ def check_message(msg, major, minor):
 
 
 def main():
+    # WalkToWayPoint (6, 1): counted body exactly 23 bytes
+    # (22 stream + 1 bit-region). Stream: OBJECTID area,
+    # f32 x/y/z, BYTE, BYTE, OBJECTID target; the two
+    # BOOLs ride the trailing bit-region byte. The pre-RE
+    # 25-byte body was dropped whole by the server.
     m = build_input_walk_to(0x7F000000, 35.37, 41.37, 0.0)
     check_message(m, 0x06, 0x01)
     body = m[7:]
+    assert len(body) == 23, (len(body), m.hex())
     (area,) = struct.unpack_from("<I", body, 0)
     x, y, z = struct.unpack_from("<fff", body, 4)
-    (target,) = struct.unpack_from("<I", body, len(body) - 5)
+    (target,) = struct.unpack_from("<I", body, 18)
     assert area == 0x7F000000, hex(area)
     assert (round(x, 2), round(y, 2), z) == (35.37, 41.37, 0.0)
+    assert body[16] == 0 and body[17] == 0, m.hex()
     assert target == OBJECT_INVALID, hex(target)
-    assert body[-1] == 0, "trailing zero byte missing"
+    assert body[22] == 0, "bit-region byte missing"
+    # Flag bytes land in-stream at 16/17; BOOL bits land in
+    # the trailing bit-region byte, never mid-stream.
+    m = build_input_walk_to(0x7F000000, 1.0, 2.0, 0.0,
+                            target_oid=0x11223344,
+                            flag_byte1=0xAA, flag_byte2=0xBB,
+                            bool_bits=0xC0)
+    body = m[7:]
+    assert len(body) == 23, (len(body), m.hex())
+    assert body[16] == 0xAA and body[17] == 0xBB, m.hex()
+    (target,) = struct.unpack_from("<I", body, 18)
+    assert target == 0x11223344, hex(target)
+    assert body[22] == 0xC0, m.hex()
 
     m = build_input_follow(0x7FFFFFDE)
     check_message(m, 0x06, 0x1B)
