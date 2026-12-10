@@ -1,0 +1,2028 @@
+diff --git a/src/nwn_dm_mcp/protocol.py b/src/nwn_dm_mcp/protocol.py
+index caf5e08..a40dd9f 100644
+--- a/src/nwn_dm_mcp/protocol.py
++++ b/src/nwn_dm_mcp/protocol.py
+@@ -963,8 +963,15 @@ def parse_play_module_character(payload: bytes):
+ #
+ # Anything not understood stops the walk: the records
+ # decoded so far stand, the rest is reported as an
+-# unparsed tail - a witness that drops its failures is
+-# worth nothing (same rule as the chat parser).
++# unparsed_tail record (record_type + capped raw hex) -
++# a witness that drops its failures is worth nothing
++# (same rule as the chat parser). This is the #39 spawn
++# discriminator: the parser knows only 'U' (0x55) Update
++# and 0x49 PlayerUpdate, so a post-entry spawn Add record
++# (whatever its type byte) would stop the walk here. If
++# spawns never produce an unparsed_tail, they were never
++# sent (server replication gate); if they do, the tail
++# hex is the Add record to decode next.
+ 
+ 
+ def _obj_word_pos(body, pos):
+@@ -985,6 +992,9 @@ def parse_object_update(payload: bytes):
+          "mask", "position": (x, y) | None,
+          "target": (x, y) | None}
+         {"kind": "player_update", "object_id", "wire_oid"}
++        {"kind": "unparsed_tail", "record_type", "tail_len",
++         "tail_hex"}  (walk stopped early; tail_hex capped
++         at 128 bytes, tail_len is the true length)
+ 
+     object_id is the roster-form id (high bit cleared);
+     wire_oid is the id as it arrived. Returns None for
+@@ -1001,6 +1011,14 @@ def parse_object_update(payload: bytes):
+     end = len(body) - 1
+     records = []
+     pos = 0
++
++    def tail(at):
++        raw = body[at:end]
++        return {"kind": "unparsed_tail",
++                "record_type": raw[0] if raw else None,
++                "tail_len": len(raw),
++                "tail_hex": raw[:128].hex()}
++
+     # Leading (oid, 0x8000) area-object pairs.
+     while pos + 6 <= end:
+         (oid,) = struct.unpack_from("<I", body, pos)
+@@ -1017,6 +1035,7 @@ def parse_object_update(payload: bytes):
+             # variable and undecoded, and the record is
+             # the message's last in every capture.
+             if pos + 5 > end:
++                records.append(tail(pos))
+                 break
+             (wire,) = struct.unpack_from("<I", body, pos + 1)
+             records.append({
+@@ -1025,9 +1044,11 @@ def parse_object_update(payload: bytes):
+                 "wire_oid": wire})
+             break
+         if rtype != 0x55:
++            records.append(tail(pos))
+             break
+         # UpdateObject record.
+         if pos + 10 > end:
++            records.append(tail(pos))
+             break
+         (wire,) = struct.unpack_from("<I", body, pos + 2)
+         (mask,) = struct.unpack_from("<I", body, pos + 6)
+@@ -1052,19 +1073,30 @@ def parse_object_update(payload: bytes):
+                 if 0.05 < scale < 20.0:
+                     rec["position"] = _obj_word_pos(body, p)
+                 p += 11
+-        # Optional groups, in either order, until the
+-        # record's bytes run out: the movement-target
+-        # group and (mask & 0x40) the undecoded 6-byte
+-        # group (ff ff ..).
++        # Optional groups, in either order, each at most
++        # once and only when the mask calls for it: the
++        # movement-target group rides the position group
++        # (mask & 0x07 == 0x07 in every capture carrying
++        # one), and the undecoded 6-byte group (ff ff ..)
++        # rides mask & 0x40. Gating on the mask matters
++        # for #39: an ungated walk eats a following
++        # unknown record (a spawn Add) as a target group
++        # and the witness never sees it.
++        seen_ff = seen_target = False
+         while ok and p < end:
+             if body[p] in (0x55, 0x49):
+                 break  # the next record starts here
+             if body[p] == 0xFF and p + 1 < end \
+                     and body[p + 1] == 0xFF:
+-                if mask & 0x40 and p + 6 <= end:
++                if mask & 0x40 and not seen_ff \
++                        and p + 6 <= end:
++                    seen_ff = True
+                     p += 6
+                     continue
+                 break
++            if mask & 0x07 != 0x07 or seen_target:
++                break
++            seen_target = True
+             if p + 5 <= end:
+                 (flag,) = struct.unpack_from("<I", body, p)
+                 if flag:
+@@ -1079,6 +1111,8 @@ def parse_object_update(payload: bytes):
+             break
+         records.append(rec)
+         if not ok or p <= pos:
++            if p < end:
++                records.append(tail(p if p > pos else pos))
+             break
+         pos = p
+     return records
+@@ -1182,6 +1216,23 @@ USE_BIT_CLOSE_INVENTORY = 0x80
+ USE_BIT_LEFT_CLICK = 0x40
+ 
+ 
++def build_input_attack(object_id: int) -> bytes:
++    """Attack (6, 2): OBJECTID only. The dispatcher's
++    minor-0x02 case reads ReadOBJECTIDServer and nothing
++    else (INTERACT.md first pass: dispatcher jump-table
++    decode cross-checked against the published registry,
++    which names the verb Attack). Same family shape as
++    Examine/Dialog: length-fielded, trailing zero byte
++    structural (no bits read from it). Desk-pinned only:
++    no live send yet -- the queue/combat witness (action-
++    state record naming the target, then combat-chat
++    (18, x) traffic) is the live check owed at a free
++    seat, INTERACT.md pass 28."""
++    return build_message(0x06, 0x02,
++                         struct.pack("<I", object_id & 0xFFFFFFFF)
++                         + b"\x00")
++
++
+ def build_input_examine(object_id: int) -> bytes:
+     """Examine (6, 5): OBJECTID only (handler case
+     @0x666b38 reads ReadOBJECTIDServer and nothing else,
+@@ -1229,6 +1280,393 @@ def build_input_change_door_state(object_id: int,
+                          + b"\x00")
+ 
+ 
++# ------------------------------------------------------------ loot / container
++#
++# Census #41 desk leg (INTERACT.md, loot pass): the majors
++# come from the HandlePlayerToServerMessage jump table
++# (@0x677f90, table 0xb4d8e0, major <= 0x37) - Inventory
++# 12, GuiInventory 13, GuiContainer 25, validated against
++# the known Input 6 / Dialog 20 / Chat 9 / DM 31 entries.
++# HandlePlayerToServerGuiContainerMessage @0x659cb0 takes
++# minors 1/2/3 only: 1 reads OBJECTID (placeable/item ->
++# CNWSPlayerContainerGUI::SetOpen(player, oid); anything
++# else -> SetOpen(player, OBJECT_INVALID), the close
++# form), 2/3 read nothing (SetNextPage/SetPreviousPage).
++# HandlePlayerToServerInventoryMessage @0x65db80 minor
++# table (0xb4d600): 5 is the pickup - OBJECTID item,
++# OBJECTID container/repository, BYTE x, BYTE y ->
++# CNWSCreature::AddPickUpItemActions(item, container,
++# x, y) (first oid proven the item: AddPickUpItemActions
++# @0x4532b0 resolves it via GetItemByGameObjectID).
++# Replies mirror the minors: container status (25, 1)
++# and pickup (12, 5), each OBJECTID + WriteBOOL
++# (SendServerToPlayerGuiContainerObject_Status @0x5bc8e0,
++# SendServerToPlayerInventory_Pickup @0x5b7ad0). The
++# BOOL rides the fragment byte: 3 leading zero bits +
++# the BOOL = bitpos 4 in the top 3 bits, BOOL at mask
++# 0x10 (fragment model, INTERACT.md pass 22). What the
++# BOOL means (open state / success) is NOT pinned - the
++# parsers report it as flag, raw kept. Container
++# CONTENTS are not in either reply; they ride the
++# repository update in the (5, 1) stream
++# (WriteRepositoryUpdate), still undecoded - opening a
++# container surfaces its status, not its items, until
++# that record is read. Nothing here is live-verified.
++
++def build_gui_container_open(object_id: int) -> bytes:
++    """GuiContainer open/close (25, 1): OBJECTID only.
++    A placeable/item oid opens its container GUI
++    server-side; OBJECT_INVALID (or a non-container)
++    closes it. Length-fielded, trailing zero byte."""
++    return build_message(0x19, 0x01,
++                         struct.pack("<I", object_id & 0xFFFFFFFF)
++                         + b"\x00")
++
++
++def build_gui_container_page(next_page: bool = True) -> bytes:
++    """GuiContainer page turn (25, 2 next / 25, 3
++    previous): empty body, trailing zero byte."""
++    return build_message(0x19, 0x02 if next_page else 0x03,
++                         b"\x00")
++
++
++def build_inventory_pickup(item_id: int,
++                           container_id: int = OBJECT_INVALID,
++                           x: int = 0, y: int = 0) -> bytes:
++    """Inventory pickup (12, 5): OBJECTID item, OBJECTID
++    container/repository (OBJECT_INVALID for a ground
++    item - unproven), BYTE x, BYTE y (destination grid
++    position in the player's inventory). Queues
++    AddPickUpItemActions server-side: the creature
++    walks to the item and takes it. Length-fielded,
++    trailing zero byte."""
++    return build_message(
++        0x0C, 0x05,
++        struct.pack("<II", item_id & 0xFFFFFFFF,
++                    container_id & 0xFFFFFFFF)
++        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
++
++
++def parse_oid_flag_reply(body: bytes):
++    """Parse an OBJECTID + WriteBOOL reply body - the
++    (25, 1) container-status and (12, 5) pickup forms.
++    Returns {object_id, flag, fragment, raw} or None
++    when too short. flag is the fragment BOOL at mask
++    0x10; its meaning is unpinned (see section note)."""
++    if len(body) < 5:
++        return None
++    return {"object_id": int.from_bytes(body[0:4], "little"),
++            "flag": bool(body[4] & 0x10),
++            "fragment": body[4], "raw": body.hex()}
++
++
++# ------------------------------------------------------------ store
++#
++# Census #40 desk leg (INTERACT.md, store pass):
++# HandlePlayerToServerStoreMessage @0x65b0f0, major 7,
++# minors 0-7 (jump table 0xb4d520; 0 and 3 are no-ops).
++# The store is IMPLICIT - every case resolves it from
++# the player's open-store GUI state (player+0x88), so
++# there is NO client open verb: a store opens only
++# server-side (script OpenStore / dialog), which sends
++# the (7, 4) panel (SendServerToPlayerOpenStoreInventory
++# @0x5b4c20). Cases: 1 buy - OBJECTID item, BYTE x,
++# BYTE y, OBJECTID target creature (OBJECT_INVALID or
++# own oid = self) -> RequestBuy + CNWSStore::SellItem
++# into grid (x, y); 2 sell - OBJECTID item ->
++# RequestSell + CNWSStore::AcquireItem; 4/5 read one
++# BYTE into the GUI state (+4, clearing +5 / +5 - panel
++# selectors, semantics unpinned); 6 close -
++# CNWSPlayerStoreGUI::CloseStore, empty body; 7
++# identify - OBJECTID item -> PayToIdentifyItem.
++# Buy/sell answer (7, 3) ConfirmTransaction
++# (@0x5bde60): OBJECTID item + INT store gold (field
++# +0x384, -1 = unlimited). The sender's success int is
++# NOT written - the gold delta / inventory is the
++# witness, not the confirm alone. Panel (7, 4) header:
++# BYTE page, SHORT sell rate, BYTE buy rate, BYTE
++# field+0x374, INT +0x388, INT +0x38c, INT gold, BOOL
++# +0x370, BOOL 1, then conditional INT lists (counts
++# +0x398/+0x3a8) - the tail is kept raw. Item contents
++# ride the repository update in the (5, 1) stream,
++# still undecoded. Nothing here is live-verified.
++
++def build_store_buy(item_id: int, x: int = 0, y: int = 0,
++                    target_id: int = OBJECT_INVALID) -> bytes:
++    """Store buy (7, 1): OBJECTID item, BYTE x, BYTE y
++    (destination inventory grid), OBJECTID target
++    creature (OBJECT_INVALID = self). The store is
++    whichever one the server has open for the player.
++    Length-fielded, trailing zero byte."""
++    return build_message(
++        0x07, 0x01,
++        struct.pack("<I", item_id & 0xFFFFFFFF)
++        + bytes([x & 0xFF, y & 0xFF])
++        + struct.pack("<I", target_id & 0xFFFFFFFF)
++        + b"\x00")
++
++
++def build_store_sell(item_id: int) -> bytes:
++    """Store sell (7, 2): OBJECTID item only; the open
++    store is implicit. Length-fielded, trailing zero."""
++    return build_message(
++        0x07, 0x02,
++        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
++
++
++def build_store_panel(minor: int, value: int) -> bytes:
++    """Store panel selector (7, 4)/(7, 5): one BYTE
++    into the store GUI state. Semantics unpinned
++    (panel/category selectors). Trailing zero byte."""
++    if minor not in (4, 5):
++        raise ValueError("store panel minor must be 4 or 5")
++    return build_message(0x07, minor,
++                         bytes([value & 0xFF]) + b"\x00")
++
++
++def build_store_close() -> bytes:
++    """Store close (7, 6): empty body, trailing zero."""
++    return build_message(0x07, 0x06, b"\x00")
++
++
++def build_store_identify(item_id: int) -> bytes:
++    """Store identify (7, 7): OBJECTID item ->
++    PayToIdentifyItem against the open store.
++    Length-fielded, trailing zero byte."""
++    return build_message(
++        0x07, 0x07,
++        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
++
++
++def parse_store_confirm(body: bytes):
++    """Parse a (7, 3) ConfirmTransaction body:
++    OBJECTID item + INT store gold (-1 unlimited).
++    No success flag is written (see section note).
++    Returns {object_id, store_gold, raw} or None."""
++    if len(body) < 8:
++        return None
++    return {"object_id": int.from_bytes(body[0:4], "little"),
++            "store_gold": int.from_bytes(
++                body[4:8], "little", signed=True),
++            "raw": body.hex()}
++
++
++def parse_store_open(body: bytes):
++    """Parse a (7, 4) open-store panel header: BYTE
++    page, SHORT sell rate, BYTE buy rate, BYTE
++    field_374, INT field_388, INT field_38c, INT
++    store gold, then BOOLs + conditional INT lists
++    kept raw in tail. Returns None when too short."""
++    if len(body) < 19:
++        return None
++    return {"page": body[0],
++            "sell_rate": int.from_bytes(
++                body[1:3], "little", signed=True),
++            "buy_rate": body[3],
++            "field_374": body[4],
++            "field_388": int.from_bytes(
++                body[5:9], "little", signed=True),
++            "field_38c": int.from_bytes(
++                body[9:13], "little", signed=True),
++            "store_gold": int.from_bytes(
++                body[13:17], "little", signed=True),
++            "tail": body[17:].hex(),
++            "raw": body.hex()}
++
++
++# ------------------------------------------------------------ inventory
++#
++# Census #42 desk leg (INTERACT.md, inventory pass):
++# HandlePlayerToServerInventoryMessage @0x65db80, major
++# 12, minor jump table 0xb4d600 (minors > 13 and the
++# even minors 0/2/4/6/8/10 are no-ops). Cases, reads in
++# handler order: 1 equip - OBJECTID item, OBJECTID
++# creature (OBJECT_INVALID or the familiar oid =
++# self/familiar), DWORD slot -> AddEquipItemActions;
++# 3 drop - OBJECTID item, 3 FLOAT (drop position) ->
++# AddDropItemActions; 5 pickup (loot pass); 7 unequip
++# - OBJECTID item, OBJECTID creature, BYTE x, BYTE y
++# (destination grid) -> AddUnequipActions; 9 repository
++# move - OBJECTID object, OBJECTID repository, BYTE x,
++# BYTE y -> AddRepositoryMoveActions; 11 equip/unequip
++# toggle - OBJECTID item, BOOL has-swap, [OBJECTID swap
++# item] (BOOL rides the trailing bit byte, mask 0x80;
++# server equips an inventory item / unequips a slotted
++# one, swap item is the displaced counterpart); 12 use
++# item script - OBJECTID item -> RunScript("itemuse",
++# item) with no ownership check in the handler; 13
++# learn scroll - OBJECTID item -> LearnScroll(item).
++# Replies mirror the minors (senders @0x5b75xx-0x5c1350):
++# equip (12, 1) / equip-cancel (12, 2) carry OBJECTID +
++# WriteBOOL + DWORD slot; drop 3 / drop-cancel 4 /
++# unequip 7 / unequip-cancel 8 / repository-move 9 /
++# move-cancel 10 / confirm-drop 15 / learn-scroll 14
++# carry OBJECTID + WriteBOOL (parse_oid_flag_reply;
++# learn-scroll's BOOL is written 0, not the result).
++# GuiInventory (13, x) @0x659970: 1 = BOOL open +
++# OBJECTID owner (bit byte mask 0x80) ->
++# CNWSPlayerInventoryGUI::SetOpen/SetOwner; 2 = BYTE
++# panel + BOOL -> SetPanel; reply SelectPanel (13, 2)
++# is one BYTE. Use-item proper is Input (6, 9)
++# @0x666fa0: OBJECTID item, BYTE property index, BOOL
++# has-subproperty [BYTE subproperty], BOOL has-target
++# [OBJECTID target], BOOL has-position [3 FLOAT] ->
++# CNWSCreature::UseItem; the three BOOLs ride the
++# trailing bit byte masks 0x80/0x40/0x20 in read order.
++# Anomaly: the handler reads the target OBJECTID and
++# then overwrites it with OBJECT_INVALID before the
++# UseItem call (@0x6675c5 -> @0x667013) - as read, a
++# targeted use arrives targetless; recorded, not
++# worked around. Inventory CONTENTS still ride the
++# undecoded (5, 1) repository update - these verbs act
++# on item oids the caller already knows; listing the
++# inventory remains blocked on that record (shared
++# #41/#40). Nothing here is live-verified.
++
++def build_inventory_equip(item_id: int, slot: int,
++                          creature_id: int = OBJECT_INVALID
++                          ) -> bytes:
++    """Inventory equip (12, 1): OBJECTID item, OBJECTID
++    creature (OBJECT_INVALID = self), DWORD slot.
++    Length-fielded, trailing zero byte."""
++    return build_message(
++        0x0C, 0x01,
++        struct.pack("<II", item_id & 0xFFFFFFFF,
++                    creature_id & 0xFFFFFFFF)
++        + struct.pack("<I", slot & 0xFFFFFFFF) + b"\x00")
++
++
++def build_inventory_drop(item_id: int, x: float = 0.0,
++                         y: float = 0.0,
++                         z: float = 0.0) -> bytes:
++    """Inventory drop (12, 3): OBJECTID item, 3 FLOAT
++    drop position. Length-fielded, trailing zero."""
++    return build_message(
++        0x0C, 0x03,
++        struct.pack("<I", item_id & 0xFFFFFFFF)
++        + struct.pack("<fff", x, y, z) + b"\x00")
++
++
++def build_inventory_unequip(item_id: int, x: int = 0,
++                            y: int = 0,
++                            creature_id: int = OBJECT_INVALID
++                            ) -> bytes:
++    """Inventory unequip (12, 7): OBJECTID item,
++    OBJECTID creature (OBJECT_INVALID = self), BYTE x,
++    BYTE y destination grid. Trailing zero byte."""
++    return build_message(
++        0x0C, 0x07,
++        struct.pack("<II", item_id & 0xFFFFFFFF,
++                    creature_id & 0xFFFFFFFF)
++        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
++
++
++def build_inventory_repository_move(object_id: int,
++                                    repository_id: int,
++                                    x: int = 0,
++                                    y: int = 0) -> bytes:
++    """Repository move (12, 9): OBJECTID object,
++    OBJECTID repository, BYTE x, BYTE y grid.
++    Length-fielded, trailing zero byte."""
++    return build_message(
++        0x0C, 0x09,
++        struct.pack("<II", object_id & 0xFFFFFFFF,
++                    repository_id & 0xFFFFFFFF)
++        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
++
++
++def build_inventory_toggle(item_id: int,
++                           swap_id: int = None) -> bytes:
++    """Equip/unequip toggle (12, 11): OBJECTID item,
++    BOOL has-swap (trailing bit byte mask 0x80),
++    [OBJECTID swap item]. Server equips an inventory
++    item or unequips a slotted one."""
++    body = struct.pack("<I", item_id & 0xFFFFFFFF)
++    bit = 0x00
++    if swap_id is not None:
++        body += struct.pack("<I", swap_id & 0xFFFFFFFF)
++        bit = 0x80
++    return build_message(0x0C, 0x0B, body + bytes([bit]))
++
++
++def build_inventory_itemuse(item_id: int) -> bytes:
++    """Use-item script (12, 12): OBJECTID item ->
++    RunScript("itemuse", item). Trailing zero byte."""
++    return build_message(
++        0x0C, 0x0C,
++        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
++
++
++def build_inventory_learn_scroll(item_id: int) -> bytes:
++    """Learn scroll (12, 13): OBJECTID item ->
++    LearnScroll(item); reply (12, 14). Trailing zero."""
++    return build_message(
++        0x0C, 0x0D,
++        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
++
++
++def build_gui_inventory_open(open_: bool = True,
++                             owner_id: int = OBJECT_INVALID
++                             ) -> bytes:
++    """GuiInventory open/close (13, 1): BOOL open
++    (trailing bit byte mask 0x80), OBJECTID owner."""
++    return build_message(
++        0x0D, 0x01,
++        struct.pack("<I", owner_id & 0xFFFFFFFF)
++        + bytes([0x80 if open_ else 0x00]))
++
++
++def build_gui_inventory_panel(panel: int,
++                              flag: bool = False) -> bytes:
++    """GuiInventory panel (13, 2): BYTE panel, BOOL
++    (trailing bit byte mask 0x80) -> SetPanel."""
++    return build_message(
++        0x0D, 0x02,
++        bytes([panel & 0xFF, 0x80 if flag else 0x00]))
++
++
++def build_input_use_item(item_id: int, property_index: int = 0,
++                         subproperty: int = None,
++                         target_id: int = None,
++                         position: tuple = None) -> bytes:
++    """UseItem (6, 9): OBJECTID item, BYTE property
++    index, BOOL has-subproperty [BYTE], BOOL has-target
++    [OBJECTID], BOOL has-position [3 FLOAT]; BOOLs ride
++    the trailing bit byte masks 0x80/0x40/0x20. Note
++    the handler discards the target oid (section note)
++    - targeted forms are sent as the client sends them,
++    witness the effect, not the target."""
++    body = (struct.pack("<I", item_id & 0xFFFFFFFF)
++            + bytes([property_index & 0xFF]))
++    bit = 0x00
++    if subproperty is not None:
++        body += bytes([subproperty & 0xFF])
++        bit |= 0x80
++    if target_id is not None:
++        body += struct.pack("<I", target_id & 0xFFFFFFFF)
++        bit |= 0x40
++    if position is not None:
++        body += struct.pack("<fff", *position)
++        bit |= 0x20
++    return build_message(0x06, 0x09, body + bytes([bit]))
++
++
++def parse_inventory_equip_reply(body: bytes):
++    """Parse a (12, 1) equip / (12, 2) equip-cancel
++    body: OBJECTID item + WriteBOOL + DWORD slot.
++    Main region first (oid + slot), fragment byte last
++    (BOOL at mask 0x10, as parse_oid_flag_reply).
++    Returns {object_id, flag, fragment, slot, raw}
++    or None when too short."""
++    if len(body) < 9:
++        return None
++    return {"object_id": int.from_bytes(body[0:4], "little"),
++            "flag": bool(body[8] & 0x10),
++            "fragment": body[8],
++            "slot": int.from_bytes(body[4:8], "little"),
++            "raw": body.hex()}
++
++
+ # ---------------------------------------------------------------- dialog
+ #
+ # The dialog lane (INTERACT.md passes 16-19): the conversation
+@@ -1875,6 +2313,61 @@ def parse_feedback_message(body: bytes):
+     return out
+ 
+ 
++# ------------------------------------------------------------ client area
++#
++# (4, 1) ClientArea: the server's area-transition announce,
++# decoded from the run #94 T3 probe bodies (INTERACT.md
++# pass 30, 2026-12-08). Body layout, offsets from the body
++# start (after the 7-byte frame header):
++#   +0   DWORD, unpinned (0x56 in the Hall body, 0x40 in
++#        the Square/South bodies)
++#   +4   FLOAT x, +8 FLOAT y, +12 FLOAT z - the landing
++#        position (matched the bridge jump targets)
++#   +16  FLOAT facing
++#   +20  DWORD oid-ish (0x80001987 / 0x80004c97 /
++#        0x800050eb in the three bodies; likely the area
++#        OID, unpinned)
++#   +24  area resref, 16-byte NUL-padded field
++#        (dmfi_start_area / riverthrowvillag /
++#        sheninfarmsnorth)
++#   +40  display name as a CExoString: DWORD length +
++#        bytes ("Port Chene - Market Square" etc.)
++# The message arrives on entry and once per cross-area
++# transition; entry can carry TWO (the pre-restore area,
++# then the restore area), so the latest one is current.
++
++
++def parse_client_area(body: bytes):
++    """Parse one (4, 1) ClientArea body (message body only,
++    without the 7-byte frame header). Returns None when the
++    body is too short to hold the resref field or the
++    resref is not printable ASCII - a truncated or alien
++    body must not invent an area. The display name is
++    best-effort: a name length running past the body
++    yields name=None, the resref still stands."""
++    if len(body) < 40:
++        return None
++    resref = body[24:40].split(b"\x00", 1)[0]
++    if not resref or any(b < 0x20 or b >= 0x7F
++                         for b in resref):
++        return None
++    name = None
++    if len(body) >= 44:
++        ln = int.from_bytes(body[40:44], "little")
++        if 0 < ln <= len(body) - 44:
++            name = body[44:44 + ln].decode(
++                "utf-8", "replace")
++    x, y, z, facing = struct.unpack_from("<ffff", body, 4)
++    return {
++        "resref": resref.decode("ascii"),
++        "name": name,
++        "position": [x, y, z],
++        "facing": facing,
++        "area_oid": int.from_bytes(body[20:24], "little"),
++        "header_dword": int.from_bytes(body[0:4], "little"),
++    }
++
++
+ def parse_cutscene_fade_from_black(body: bytes):
+     """Parse one (51, 0x04) CutsceneFadeFromBlack body
+     (message body only): FLOAT LE speed + the trailing
+diff --git a/src/nwn_dm_mcp/server.py b/src/nwn_dm_mcp/server.py
+index 72f0968..6f9a4f9 100644
+--- a/src/nwn_dm_mcp/server.py
++++ b/src/nwn_dm_mcp/server.py
+@@ -631,6 +631,26 @@ def _tool_chat(session, label, args):
+         "shown as a bare object id carried no name form this "
+         "session could read; dm_roster names the object ids.")
+     return _text("\n".join(lines))
++
++
++def _area_line(snap):
++    """One current-area line for the perception tools,
++    from the latest (4, 1) ClientArea announce. No
++    announce yet reads as unknown - honestly, not as a
++    guessed area."""
++    area = snap.get("area")
++    if not area:
++        return ("Current area: unknown (no (4, 1) "
++                "ClientArea announce heard yet).")
++    name = area.get("name")
++    label = f"{name} ({area['resref']})" if name \
++        else area["resref"]
++    x, y, z = area["position"]
++    return (f"Current area: {label}, landing "
++            f"({x}, {y}, {z}), announced "
++            f"{area['age_s']} s ago.")
++
++
+ def _server_text_line(t):
+     """One server-text line for the perception tools. A
+     (18, 0x0B) entry that carries only a feedback id (no
+@@ -652,6 +672,28 @@ def tool_dm_chat(args):
+     return _tool_chat(CTX.session, "DM", args)
+ 
+ 
++def _unparsed_tail_lines(snap):
++    """#39 spawn witness line: (5, 1) record types the
++    parser stopped at. Present at a spawn = an Add record
++    arrived undecoded (tail_hex is the fixture); absent
++    at a spawn = the server never sent it."""
++    counts = snap["stream"].get("unparsed_tails_5_1") or {}
++    if not counts:
++        return []
++    lines = [f"Unparsed (5, 1) tails by record type: "
++             f"{counts} (parser knows 'U' Update + 0x49 "
++             f"PlayerUpdate only; a spawn-time tail is the "
++             f"Add record to decode - #39)."]
++    for e in snap["stream"].get(
++            "unparsed_tail_samples", [])[-3:]:
++        rt = e["record_type"]
++        lines.append(
++            f"- tail type "
++            f"{f'0x{rt:02x}' if rt is not None else '?'} "
++            f"len {e['tail_len']} {e['age_s']} s ago: "
++            f"{e['tail_hex']}")
++    return lines
++
+ 
+ def tool_dm_perception(args):
+     """The DM session's perception: the same snapshot
+@@ -689,6 +731,7 @@ def tool_dm_perception(args):
+         "The DM session has no own position on the wire - "
+         "positions below are other creatures', or "
+         "speakers' at the moment they spoke.")
++    lines.append(_area_line(snap))
+     lines.append(f"Characters in-world "
+                  f"({len(snap['characters'])}):")
+     for e in snap["characters"]:
+@@ -742,7 +785,12 @@ def tool_dm_perception(args):
+         f"(5, 1) object messages="
+         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+         f"module_loaded_sent="
+-        f"{snap['stream'].get('module_loaded_sent')}.")
++        f"{snap['stream'].get('module_loaded_sent')}, "
++        f"area_loaded_answers="
++        f"{snap['stream'].get('area_loaded_answers', 0)}, "
++        f"area_loaded_retries="
++        f"{snap['stream'].get('area_loaded_retries', 0)}.")
++    lines.extend(_unparsed_tail_lines(snap))
+     lines.append(
+         "Witness note: server texts are the (18, 0x0b) "
+         "module/server text channel - on-enter notices, "
+@@ -1463,6 +1511,7 @@ def tool_player_perception(args):
+         "for a protocol seat (PLAYER.md, Placement); it "
+         "is read from the module location record when a "
+         "world DB is configured.")
++    lines.append(_area_line(snap))
+     lines.append(f"Characters in-world "
+                  f"({len(snap['characters'])}):")
+     for e in snap["characters"]:
+@@ -1513,7 +1562,12 @@ def tool_player_perception(args):
+         f"(5, 1) object messages="
+         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+         f"module_loaded_sent="
+-        f"{snap['stream'].get('module_loaded_sent')}.")
++        f"{snap['stream'].get('module_loaded_sent')}, "
++        f"area_loaded_answers="
++        f"{snap['stream'].get('area_loaded_answers', 0)}, "
++        f"area_loaded_retries="
++        f"{snap['stream'].get('area_loaded_retries', 0)}.")
++    lines.extend(_unparsed_tail_lines(snap))
+     lines.extend(_perception_area_directory_lines())
+     return _text("\n".join(lines))
+ 
+@@ -1643,6 +1697,51 @@ _USE_FORMS = {"left_click": 0x40, "radial": 0x00,
+               "close_inventory": 0x80}
+ 
+ 
++def tool_player_attack(args):
++    try:
++        oid = int(args.get("object_id"))
++    except (TypeError, ValueError):
++        raise ToolError("player_attack needs integer "
++                        "'object_id' - the target's game "
++                        "object id (from player_perception's "
++                        "object stream, the roster, or a "
++                        "DM-side inspect for a target the "
++                        "seat never streamed)")
++    timeout = float(args.get("timeout") or 6.0)
++    try:
++        res = CTX.player.attack_witnessed(
++            oid, timeout=timeout)
++    except SessionError as e:
++        raise ToolError(str(e))
++    lines = [
++        f"Attack queued on the player session (wire "
++        f"message 6/02, target object 0x{oid:08x}, sent "
++        "on the next hold-loop tick). Desk-pinned wire "
++        "form (INTERACT.md pass 28); the live queue/"
++        "combat witness is still owed - treat this send "
++        "as the probe, not as proven."]
++    if res["witnessed"]:
++        w = res["witness"]
++        lines.append(
++            f"Queue witness: a (5, 1) UpdateObject mask "
++            f"0x{w['mask']:02x} for this creature naming "
++            f"the target arrived within {res['elapsed_s']} "
++            "s of the send - the server accepted the "
++            "message, resolved the target, and queued "
++            "the action.")
++    else:
++        lines.append(
++            f"No queue witness within {timeout:g} s: no "
++            "(5, 1) action-state record naming the target "
++            "was observed. That is not proof of failure - "
++            "acceptance is server-side, and a target "
++            "outside the seat's stream may queue silently "
++            "(the R6 streaming blind spot). Witness the "
++            "effect instead: (18, x) combat-chat traffic, "
++            "the target's HP, the server log.")
++    return _text("\n".join(lines))
++
++
+ def tool_player_use(args):
+     try:
+         oid = int(args.get("object_id"))
+@@ -1906,6 +2005,266 @@ def tool_player_dialog_reply(args):
+             f"bytes: {f['body_hex']}")
+     return _text("\n".join(lines))
+ 
++def _loot_oid(args, key, tool):
++    try:
++        return int(args.get(key))
++    except (TypeError, ValueError):
++        raise ToolError(f"{tool} needs integer '{key}' - "
++                        "the game object id (from "
++                        "player_perception's object stream, "
++                        "bridge inspect, or the roster)")
++
++
++def tool_player_container(args):
++    oid = _loot_oid(args, "object_id", "player_container")
++    action = args.get("action") or "open"
++    if action not in ("open", "close", "next", "previous"):
++        raise ToolError("'action' must be open / close / "
++                        f"next / previous (got {action!r})")
++    timeout = float(args.get("timeout") or 4.0)
++    try:
++        if action in ("next", "previous"):
++            CTX.player.container_page(action == "next")
++            return _text(
++                f"Container page {action} sent (wire "
++                f"25/{2 if action == 'next' else 3}). No "
++                "direct reply is pinned for a page turn; "
++                "contents ride the undecoded repository "
++                "update in the (5, 1) stream (census #41).")
++        target = oid if action == "open" else 0x7F000000
++        res = CTX.player.container_open_witnessed(
++            target, timeout=timeout)
++    except SessionError as e:
++        raise ToolError(str(e))
++    lines = [f"Container {action} sent (wire 25/1, "
++             f"object 0x{target:08x}). Desk-pinned, not "
++             "yet live-verified (census #41)."]
++    if res["witnessed"]:
++        lines.append(
++            f"Status reply (25, 1) naming the object "
++            f"arrived in {res['elapsed_s']} s: flag="
++            f"{res['reply']['flag']} (fragment "
++            f"0x{res['reply']['fragment']:02x}; the "
++            "BOOL's meaning is unpinned). Contents are "
++            "NOT in this reply - they ride the "
++            "repository update in the (5, 1) stream, "
++            "still undecoded.")
++    else:
++        lines.append(
++            f"No (25, 1) status reply within {timeout:g} "
++            "s. That is not proof of failure - the open "
++            "is server-side GUI state; witness via a "
++            "following player_pickup or the stream.")
++    return _text("\n".join(lines))
++
++
++def tool_player_pickup(args):
++    item = _loot_oid(args, "item_id", "player_pickup")
++    container = args.get("container_id")
++    container = 0x7F000000 if container is None else int(container)
++    x = int(args.get("x") or 0)
++    y = int(args.get("y") or 0)
++    timeout = float(args.get("timeout") or 8.0)
++    try:
++        res = CTX.player.pickup_witnessed(
++            item, container, x, y, timeout=timeout)
++    except SessionError as e:
++        raise ToolError(str(e))
++    lines = [f"Pickup sent (wire 12/5, item "
++             f"0x{item:08x}, container "
++             f"0x{container:08x}, grid {x},{y}): the "
++             "server queues AddPickUpItemActions - the "
++             "creature walks to the item and takes it. "
++             "Desk-pinned, not yet live-verified "
++             "(census #41)."]
++    if res["witnessed"]:
++        lines.append(
++            f"Pickup reply (12, 5) naming the item "
++            f"arrived in {res['elapsed_s']} s: flag="
++            f"{res['reply']['flag']} (fragment "
++            f"0x{res['reply']['fragment']:02x}; meaning "
++            "unpinned). Confirm the take in the "
++            "inventory/.bic - the reply alone is not "
++            "the loot witness.")
++    else:
++        lines.append(
++            f"No (12, 5) reply within {timeout:g} s "
++            "(the walk may still be running, or the "
++            "reply form differs live). Not proof of "
++            "failure - witness the inventory/.bic.")
++    return _text("\n".join(lines))
++
++
++
++def tool_player_store(args):
++    action = args.get("action") or "buy"
++    if action not in ("buy", "sell", "close",
++                      "identify", "panel"):
++        raise ToolError("'action' must be buy / sell / "
++                        "close / identify / panel (got "
++                        f"{action!r})")
++    timeout = float(args.get("timeout") or 4.0)
++    try:
++        if action == "close":
++            CTX.player.store_close()
++            return _text("Store close sent (wire 7/6).")
++        if action == "panel":
++            minor = int(args.get("minor") or 4)
++            value = int(args.get("value") or 0)
++            CTX.player.store_panel(minor, value)
++            return _text(
++                f"Store panel selector sent (wire "
++                f"7/{minor}, value {value}; semantics "
++                "unpinned, census #40).")
++        item = _loot_oid(args, "item_id", "player_store")
++        if action == "identify":
++            CTX.player.store_identify(item)
++            return _text(
++                f"Store identify sent (wire 7/7, item "
++                f"0x{item:08x}). No direct reply is "
++                "pinned; witness gold/item state.")
++        if action == "buy":
++            x = int(args.get("x") or 0)
++            y = int(args.get("y") or 0)
++            target = args.get("target_id")
++            target = (0x7F000000 if target is None
++                      else int(target))
++            res = CTX.player.store_buy_witnessed(
++                item, x, y, target, timeout=timeout)
++            wire = f"7/1, grid {x},{y}, target 0x{target:08x}"
++        else:
++            res = CTX.player.store_sell_witnessed(
++                item, timeout=timeout)
++            wire = "7/2"
++    except SessionError as e:
++        raise ToolError(str(e))
++    lines = [f"Store {action} sent (wire {wire}, item "
++             f"0x{item:08x}). The store is implicit - "
++             "it must already be open server-side "
++             "(script/dialog; no client open verb). "
++             "Desk-pinned, not yet live-verified "
++             "(census #40)."]
++    if res["witnessed"]:
++        lines.append(
++            f"Confirm reply (7, 3) naming the item "
++            f"arrived in {res['elapsed_s']} s: store "
++            f"gold={res['reply']['store_gold']} (-1 = "
++            "unlimited). The confirm carries no success "
++            "flag - witness the gold/inventory delta "
++            "before calling the transaction done.")
++    else:
++        lines.append(
++            f"No (7, 3) confirm within {timeout:g} s. "
++            "That is not proof of failure (no store "
++            "open, refusal, or reply form differs "
++            "live) - witness gold/inventory.")
++    return _text("\n".join(lines))
++
++
++def tool_player_inventory(args):
++    action = args.get("action") or "equip"
++    actions = ("equip", "drop", "unequip",
++               "repository_move", "learn_scroll",
++               "toggle", "itemuse", "use_item",
++               "gui_open", "gui_close", "gui_panel")
++    if action not in actions:
++        raise ToolError("'action' must be " +
++                        " / ".join(actions) +
++                        f" (got {action!r})")
++    timeout = float(args.get("timeout") or 4.0)
++    try:
++        if action in ("gui_open", "gui_close", "gui_panel"):
++            owner = args.get("owner_id")
++            owner = (0x7F000000 if owner is None
++                     else int(owner))
++            if action == "gui_panel":
++                CTX.player.gui_inventory(
++                    panel=int(args.get("panel") or 0),
++                    flag=bool(args.get("flag")))
++                return _text(
++                    "GuiInventory panel sent (wire 13/2, "
++                    f"panel {int(args.get('panel') or 0)}; "
++                    "census #42, desk-pinned). Contents "
++                    "ride the undecoded (5, 1) repository "
++                    "update.")
++            CTX.player.gui_inventory(
++                open_=action == "gui_open", owner_id=owner)
++            return _text(
++                f"GuiInventory {action[4:]} sent (wire "
++                f"13/1, owner 0x{owner:08x}; census #42, "
++                "desk-pinned). Contents ride the "
++                "undecoded (5, 1) repository update - "
++                "this surfaces GUI state, not items.")
++        item = _loot_oid(args, "item_id",
++                         "player_inventory")
++        if action == "toggle":
++            swap = args.get("swap_id")
++            CTX.player.inventory_toggle(
++                item, None if swap is None else int(swap))
++            return _text(
++                f"Equip/unequip toggle sent (wire 12/11, "
++                f"item 0x{item:08x}; census #42, "
++                "desk-pinned, not yet live-verified). "
++                "No direct reply is pinned - witness "
++                "equip/unequip replies or the .bic.")
++        if action == "itemuse":
++            CTX.player.inventory_itemuse(item)
++            return _text(
++                f"Itemuse script sent (wire 12/12, item "
++                f"0x{item:08x}: RunScript itemuse; "
++                "census #42, desk-pinned). Witness the "
++                "script effect.")
++        if action == "use_item":
++            target = args.get("target_id")
++            pos = args.get("position")
++            CTX.player.use_item(
++                item,
++                int(args.get("property_index") or 0),
++                args.get("subproperty"),
++                None if target is None else int(target),
++                tuple(pos) if pos else None)
++            return _text(
++                f"UseItem sent (wire 6/9, item "
++                f"0x{item:08x}, property "
++                f"{int(args.get('property_index') or 0)}; "
++                "census #42, desk-pinned, not yet "
++                "live-verified). The handler discards "
++                "the target oid as read - witness the "
++                "effect (HP/charges/.bic), not a reply.")
++        kw = {}
++        for key in ("slot", "x", "y", "z", "creature_id",
++                    "repository_id"):
++            if args.get(key) is not None:
++                kw[key] = (float(args[key])
++                           if action == "drop"
++                           and key in ("x", "y", "z")
++                           else int(args[key]))
++        if action == "repository_move" \
++                and "repository_id" not in kw:
++            raise ToolError(
++                "repository_move needs 'repository_id'")
++        res = CTX.player.inventory_witnessed(
++            action, item, timeout=timeout, **kw)
++    except SessionError as e:
++        raise ToolError(str(e))
++    lines = [f"Inventory {action} sent (item "
++             f"0x{item:08x}; census #42, desk-pinned, "
++             "not yet live-verified)."]
++    if res["witnessed"]:
++        lines.append(
++            f"Reply (12, {res.get('minor')}) naming the "
++            f"item arrived in {res['elapsed_s']} s: "
++            f"{res['reply']}. A cancel minor is a "
++            "witnessed refusal - confirm the state "
++            "change in the inventory/.bic.")
++    else:
++        lines.append(
++            f"No mirrored reply within {timeout:g} s. "
++            "That is not proof of failure - witness "
++            "the inventory/.bic.")
++    return _text("\n".join(lines))
++
++
+ def tool_player_rest(args):
+     before = {t["text"] for t in
+               CTX.player.perception_snapshot()
+@@ -2841,6 +3200,41 @@ TOOLS = [
+         },
+         "handler": tool_player_accept,
+     },
++    {
++        "name": "player_attack",
++        "description": "Attack an in-world object on the "
++                       "player session (wire message 6/02, "
++                       "Attack): OBJECTID only, the same "
++                       "family shape as examine/dialog. "
++                       "Requires the player session "
++                       "in-world. 'object_id' is the "
++                       "target's game object id (from "
++                       "player_perception's object stream "
++                       "or the roster; a spawn the seat "
++                       "never streamed needs its oid from "
++                       "a DM-side inspect first - the R6 "
++                       "oak gibberlings). Desk-pinned "
++                       "from the dispatcher decode + "
++                       "registry (INTERACT.md pass 28), "
++                       "NOT live-proven yet: the tool "
++                       "watches briefly for the queue "
++                       "witness - a (5, 1) UpdateObject "
++                       "record naming the target - and "
++                       "reports it when seen; no witness "
++                       "is not proof of failure. The "
++                       "combat witness proper is (18, x) "
++                       "combat-chat traffic + target HP / "
++                       "server log on the first live send.",
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "object_id": {"type": "integer"},
++                "timeout": {"type": "number"},
++            },
++            "required": ["object_id"],
++        },
++        "handler": tool_player_attack,
++    },
+     {
+         "name": "player_use",
+         "description": "Use an in-world object on the "
+@@ -2998,6 +3392,158 @@ TOOLS = [
+         },
+         "handler": tool_player_dialog_reply,
+     },
++    {
++        "name": "player_container",
++        "description": "Open/close/page a container GUI "
++                       "on the player session (wire "
++                       "25/1 open-close by object_id, "
++                       "25/2 next page, 25/3 previous; "
++                       "census #41 loot lane, "
++                       "desk-pinned, not yet "
++                       "live-verified). 'action' is "
++                       "open (default) / close / next / "
++                       "previous. Open watches for the "
++                       "(25, 1) status reply naming the "
++                       "object; contents are NOT in "
++                       "that reply - they ride the "
++                       "undecoded repository update in "
++                       "the (5, 1) stream, so this "
++                       "surfaces container state, not "
++                       "items. Requires the player "
++                       "session in-world.",
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "object_id": {"type": "integer"},
++                "action": _STR,
++                "timeout": {"type": "number"},
++            },
++            "required": ["object_id"],
++        },
++        "handler": tool_player_container,
++    },
++    {
++        "name": "player_pickup",
++        "description": "Take/loot an item on the player "
++                       "session (wire 12/5: item_id, "
++                       "container_id, grid x/y; census "
++                       "#41, desk-pinned, not yet "
++                       "live-verified). Queues "
++                       "AddPickUpItemActions - the "
++                       "creature walks to the item and "
++                       "takes it into inventory grid "
++                       "(x, y). container_id defaults "
++                       "to OBJECT_INVALID (ground item, "
++                       "unproven); pass the container/"
++                       "corpse oid for contained loot. "
++                       "Watches for the (12, 5) reply "
++                       "naming the item; confirm the "
++                       "take in the inventory/.bic. "
++                       "Requires the player session "
++                       "in-world.",
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "item_id": {"type": "integer"},
++                "container_id": {"type": "integer"},
++                "x": {"type": "integer"},
++                "y": {"type": "integer"},
++                "timeout": {"type": "number"},
++            },
++            "required": ["item_id"],
++        },
++        "handler": tool_player_pickup,
++    },
++    {
++        "name": "player_store",
++        "description": "Buy/sell/close/identify at the "
++                       "store open for the player "
++                       "session (wire 7/1 buy item_id "
++                       "+ grid x/y + target_id, 7/2 "
++                       "sell item_id, 7/6 close, 7/7 "
++                       "identify item_id, 7/4|7/5 "
++                       "panel minor+value; census "
++                       "#40, desk-pinned, not yet "
++                       "live-verified). There is NO "
++                       "client open verb - the store "
++                       "must already be open "
++                       "server-side via script/dialog, "
++                       "which sends the (7, 4) panel. "
++                       "Buy/sell watch for the (7, 3) "
++                       "confirm (item + store gold, "
++                       "no success flag - witness "
++                       "gold/inventory). Requires the "
++                       "player session in-world.",
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "action": _STR,
++                "item_id": {"type": "integer"},
++                "target_id": {"type": "integer"},
++                "x": {"type": "integer"},
++                "y": {"type": "integer"},
++                "minor": {"type": "integer"},
++                "value": {"type": "integer"},
++                "timeout": {"type": "number"},
++            },
++        },
++        "handler": tool_player_store,
++    },
++    {
++        "name": "player_inventory",
++        "description": "Inventory verbs on the player "
++                       "session (census #42, desk-pinned, "
++                       "not yet live-verified): 'action' "
++                       "equip (12/1 item_id+slot, "
++                       "creature_id default self) / "
++                       "drop (12/3 item_id+x/y/z) / "
++                       "unequip (12/7 item_id+grid x/y) / "
++                       "repository_move (12/9 item_id+"
++                       "repository_id+grid x/y) / "
++                       "learn_scroll (12/13) - these "
++                       "watch for the mirrored reply or "
++                       "cancel naming the item; toggle "
++                       "(12/11 item_id, optional swap_id) "
++                       "equip/unequip toggle; itemuse "
++                       "(12/12 RunScript itemuse); "
++                       "use_item (6/9 item_id+"
++                       "property_index, optional "
++                       "subproperty/target_id/position - "
++                       "potion/scroll/wand use, handler "
++                       "discards target oid as read); "
++                       "gui_open/gui_close (13/1 owner_id) "
++                       "/ gui_panel (13/2 panel). "
++                       "Inventory contents still ride the "
++                       "undecoded (5, 1) repository "
++                       "update - verbs act on item oids "
++                       "the caller already knows. "
++                       "Requires the player session "
++                       "in-world.",
++        "inputSchema": {
++            "type": "object",
++            "properties": {
++                "action": _STR,
++                "item_id": {"type": "integer"},
++                "creature_id": {"type": "integer"},
++                "repository_id": {"type": "integer"},
++                "swap_id": {"type": "integer"},
++                "owner_id": {"type": "integer"},
++                "target_id": {"type": "integer"},
++                "slot": {"type": "integer"},
++                "panel": {"type": "integer"},
++                "property_index": {"type": "integer"},
++                "subproperty": {"type": "integer"},
++                "x": {"type": "number"},
++                "y": {"type": "number"},
++                "z": {"type": "number"},
++                "position": {"type": "array",
++                             "items": {"type": "number"}},
++                "flag": {"type": "boolean"},
++                "timeout": {"type": "number"},
++            },
++        },
++        "handler": tool_player_inventory,
++    },
+     {
+         "name": "player_rest",
+         "description": "Rest the player session's "
+diff --git a/src/nwn_dm_mcp/session.py b/src/nwn_dm_mcp/session.py
+index d738961..8eb1da6 100644
+--- a/src/nwn_dm_mcp/session.py
++++ b/src/nwn_dm_mcp/session.py
+@@ -40,11 +40,28 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
+                        build_dm_setvar_int,
+                        build_frame,
+                        build_frame_multi,
++                       build_input_attack,
+                        build_input_cast_spell,
+                        build_input_change_door_state,
+                        build_dialog_reply,
+                        build_input_dialog,
+                        build_input_examine,
++                       build_gui_container_open,
++                       build_gui_container_page,
++                       build_gui_inventory_open,
++                       build_gui_inventory_panel,
++                       build_input_use_item,
++                       build_inventory_drop,
++                       build_inventory_equip,
++                       build_inventory_itemuse,
++                       build_inventory_learn_scroll,
++                       build_inventory_pickup,
++                       build_inventory_repository_move,
++                       build_inventory_toggle,
++                       build_inventory_unequip,
++                       build_store_buy, build_store_close,
++                       build_store_identify,
++                       build_store_panel, build_store_sell,
+                        build_input_memorize_spell,
+                        build_input_rest,
+                        build_input_use_object,
+@@ -60,7 +77,11 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
+                        parse_bncr, parse_bnvr,
+                        parse_character_list, parse_chat_message,
+                        parse_examine_reply,
++                       parse_client_area,
+                        parse_feedback_message, parse_frame,
++                       parse_inventory_equip_reply,
++                       parse_oid_flag_reply,
++                       parse_store_confirm, parse_store_open,
+                        parse_object_update,
+                        parse_play_module_character)
+ 
+@@ -438,6 +459,16 @@ class DMSession:
+         # Perception).
+         self.object_stream = {}
+         self.object_stream_messages = 0
++        # Unparsed (5, 1) tails (#39 spawn witness): the
++        # parser stops its walk at a record type it does
++        # not know (only 'U' Update / 0x49 PlayerUpdate are
++        # decoded), so a post-entry spawn Add would land
++        # here instead of vanishing. Counted by record
++        # type, last few kept with raw hex: tails present
++        # at a spawn = decode the Add; no tails at a spawn
++        # = the server never sent it (replication gate).
++        self.object_stream_unparsed = {}
++        self.object_stream_unparsed_samples = deque(maxlen=10)
+         # Recent (5, 1) UpdateObject records carrying a
+         # mask-0x40 group, kept as witness events for the
+         # interaction verbs: {received_at, object_id, mask,
+@@ -454,6 +485,19 @@ class DMSession:
+         # 5-byte body carries no object or position data.
+         self.stream_ticks = 0
+         self._area_loaded_sent = False
++        # (4, 3) AreaLoaded answers sent this connection:
++        # the scheduled entry answer plus one re-answer
++        # per post-entry (4, 1) ClientArea (PlayerSession).
++        self.area_loaded_answers = 0
++        # Current area from the latest (4, 1) ClientArea
++        # (parse_client_area + received_at), or None before
++        # the first one. Latest wins unconditionally: entry
++        # can carry two (pre-restore, then restore area),
++        # and each cross-area transition announces the new
++        # area - latching the first would strand the seat
++        # reporting a stale area (run #94 T3, 2026-12-08).
++        self.current_area = None
++        self.client_area_messages = 0
+         # Seat event emission (events.py): when configured,
+         # the recorders below hand qualifying items to the
+         # sink the moment they are parsed - the frame-time
+@@ -519,9 +563,32 @@ class DMSession:
+         self.server_messages = deque(maxlen=50)
+         self.object_stream = {}
+         self.object_stream_messages = 0
++        # Unparsed (5, 1) tails (#39 spawn witness): the
++        # parser stops its walk at a record type it does
++        # not know (only 'U' Update / 0x49 PlayerUpdate are
++        # decoded), so a post-entry spawn Add would land
++        # here instead of vanishing. Counted by record
++        # type, last few kept with raw hex: tails present
++        # at a spawn = decode the Add; no tails at a spawn
++        # = the server never sent it (replication gate).
++        self.object_stream_unparsed = {}
++        self.object_stream_unparsed_samples = deque(maxlen=10)
+         self.object_update_events = deque(maxlen=100)
+         self.stream_ticks = 0
+         self._area_loaded_sent = False
++        # (4, 3) AreaLoaded answers sent this connection:
++        # the scheduled entry answer plus one re-answer
++        # per post-entry (4, 1) ClientArea (PlayerSession).
++        self.area_loaded_answers = 0
++        # Current area from the latest (4, 1) ClientArea
++        # (parse_client_area + received_at), or None before
++        # the first one. Latest wins unconditionally: entry
++        # can carry two (pre-restore, then restore area),
++        # and each cross-area transition announces the new
++        # area - latching the first would strand the seat
++        # reporting a stale area (run #94 T3, 2026-12-08).
++        self.current_area = None
++        self.client_area_messages = 0
+         self.selected_character = None
+         self._select_sent = False
+         self._ifo_sent = False
+@@ -1116,6 +1183,24 @@ class DMSession:
+                 with self._state_lock:
+                     self.stream_ticks += 1
+ 
++    def _record_client_area(self, payload: bytes):
++        """Record (4, 1) ClientArea announces into
++        self.current_area (latest wins - see the field's
++        note in __init__). Bodies the parser rejects are
++        counted but never replace a known area: a truncated
++        announce must not blank perception back to
++        'unknown'."""
++        for off, d, maj, mino, total in _walk_messages(payload):
++            if d != 0x50 or (maj, mino) != (0x04, 0x01):
++                continue
++            parsed = parse_client_area(
++                payload[off + 7:off + total])
++            with self._state_lock:
++                self.client_area_messages += 1
++                if parsed is not None:
++                    parsed["received_at"] = time.time()
++                    self.current_area = parsed
++
+     def _record_object_stream(self, payload: bytes):
+         """Record every game-object update (5, 1) in a DATA
+         payload into self.object_stream, decoded by
+@@ -1141,6 +1226,18 @@ class DMSession:
+                 if not records:
+                     continue
+                 for rec in records:
++                    if rec["kind"] == "unparsed_tail":
++                        rt = rec["record_type"]
++                        self.object_stream_unparsed[rt] = \
++                            self.object_stream_unparsed.get(
++                                rt, 0) + 1
++                        self.object_stream_unparsed_samples\
++                            .append({
++                                "received_at": now,
++                                "record_type": rt,
++                                "tail_len": rec["tail_len"],
++                                "tail_hex": rec["tail_hex"]})
++                        continue
+                     if rec["kind"] == "area_object":
+                         oid = rec["object_id"]
+                         entry = self.object_stream.get(oid)
+@@ -1255,10 +1352,16 @@ class DMSession:
+           event-driven, so a position is where the
+           creature was when it last changed).
+ 
+-        NOT delivered on this build: (3, 1) ModuleInfo or
+-        (4, 1) ClientArea (the real client's module-load
+-        phase owns those), a continuous position feed, and
+-        any own-position stream."""
++        (3, 1) ModuleInfo and (4, 1) ClientArea DO arrive
++        on this build (census 2026-12-08: one (3, 1) and
++        three (4, 1) in a single session - entry, then one
++        per cross-area jump); an earlier census that never
++        saw them was wrong. The (4, 1) is parsed
++        (parse_client_area, pass 30) and surfaces as
++        `area`: the seat's current area resref + display
++        name + landing position, latest announce wins.
++        NOT delivered: a continuous position feed and any
++        own-position stream."""
+         now = time.time()
+         own_name = None
+         for name, resref in self.characters:
+@@ -1278,6 +1381,9 @@ class DMSession:
+             server_texts = [dict(e) for e in self.server_messages]
+             ticks = self.stream_ticks
+             area_loaded = self._area_loaded_sent
++            area = (dict(self.current_area)
++                    if self.current_area else None)
++            area_messages = self.client_area_messages
+         for e in chat_entries:
+             if e.get("position"):
+                 heard.append({
+@@ -1317,6 +1423,16 @@ class DMSession:
+             texts.append(entry)
+         with self._state_lock:
+             stream_messages = self.object_stream_messages
++            unparsed = {
++                (f"0x{rt:02x}" if rt is not None else "none"): n
++                for rt, n in
++                self.object_stream_unparsed.items()}
++            unparsed_samples = [{
++                "record_type": e["record_type"],
++                "tail_len": e["tail_len"],
++                "tail_hex": e["tail_hex"],
++                "age_s": round(now - e["received_at"], 1)}
++                for e in self.object_stream_unparsed_samples]
+         return {
+             "state": self.state,
+             "server_name": self.server_name,
+@@ -1324,15 +1440,33 @@ class DMSession:
+             "own": {"name": own_name,
+                     "resref": self.selected_character,
+                     "object_id": own_oid},
++            "area": (
++                {"resref": area["resref"],
++                 "name": area["name"],
++                 "position": [round(v, 2)
++                              for v in area["position"]],
++                 "facing": round(area["facing"], 3),
++                 "area_oid": area["area_oid"],
++                 "age_s": round(now - area["received_at"], 1)}
++                if area else None),
+             "characters": self.roster_snapshot(),
+             "objects": self.object_stream_snapshot(),
+             "heard_positions": heard,
+             "server_texts": texts,
+             "stream": {"area_loaded_sent": area_loaded,
++                       "area_loaded_answers":
++                           getattr(self, "area_loaded_answers", 0),
++                       "area_loaded_retries":
++                           getattr(self, "area_loaded_retries", 0),
+                        "ticks_54_2": ticks,
+                        "object_messages_5_1": stream_messages,
++                       "client_area_messages_4_1":
++                           area_messages,
+                        "module_loaded_sent":
+-                           self._module_loaded_sent},
++                           self._module_loaded_sent,
++                       "unparsed_tails_5_1": unparsed,
++                       "unparsed_tail_samples":
++                           unparsed_samples},
+         }
+ 
+     def roster_snapshot(self) -> list:
+@@ -1361,6 +1495,7 @@ class DMSession:
+         self._record_party(payload)
+         self._record_chat(payload)
+         self._record_server_messages(payload)
++        self._record_client_area(payload)
+         self._record_object_stream(payload)
+         # The entry confirmation is a bare 3-byte message
+         # (no length field), which the message walker cannot
+@@ -1574,6 +1709,12 @@ class DMSession:
+         st["character_list_received"] = self._list_received
+         st["direct_load_sent"] = self._direct_load_sent
+         st["module_loaded_sent"] = self._module_loaded_sent
++        with self._state_lock:
++            area = self.current_area
++        st["area"] = (
++            {"resref": area["resref"], "name": area["name"]}
++            if area else None)
++        st["client_area_messages"] = self.client_area_messages
+         st["seat_events"] = (self.event_sink.stats()
+                              if self.event_sink is not None
+                              else None)
+@@ -1666,7 +1807,31 @@ class PlayerSession(DMSession):
+     entry-restore jump (~8 s post-load): it is the answer
+     that commits the jump's area transition, and a session
+     that answers early or never stays un-placed even though
+-    the restore fired.
++    the restore fired. The same commit rule applies to
++    every later area transition: a cross-area jump (bridge
++    move, script jump, post-restore) leaves the creature
++    area-less - saves skip, the location row does not
++    follow - until the client re-answers (4, 3). The
++    server announces each transition with a (4, 1)
++    ClientArea, so once the entry answer has gone out,
++    every subsequent (4, 1) gets a fresh (4, 3) re-answer
++    (proven live 2026-12-08, run #94 T3 probe: row and
++    saves followed each jump only after the re-answer).
++    A (4, 1) arriving before the entry answer does not
++    trigger an early answer; the scheduled +14 s answer
++    covers it - usually. That answer is a single fixed-
++    delay shot, and the restore jump can land after it
++    (proven live 2026-12-09: a fresh feed-driven seat's
++    entry never committed, saves skipping "no area"
++    through +95 s, while a probe-driven seat on the same
++    boot committed; the pre-answer restore (4, 1) had
++    been ignored and no further (4, 1) followed the
++    landing). So the entry answer is retried on an
++    interval until the (54, 2) housekeeping stream
++    starts - the stream only starts once an answer has
++    committed the transition - bounded by
++    AREA_LOADED_RETRY_MAX so a seat that never commits
++    does not answer forever.
+ 
+     A player session may legitimately remain in the
+     character-list lobby (no character in the vault, or the
+@@ -1693,6 +1858,16 @@ class PlayerSession(DMSession):
+     # sides.
+     AREA_LOADED_DELAY_S = 14.0
+ 
++    # Entry-answer retry (2026-12-09): if the restore jump
++    # lands after the single +14 s answer, no further
++    # (4, 1) announces the landing and the transition
++    # never commits. Re-answer every interval until the
++    # (54, 2) stream starts (stream_ticks > 0 - it starts
++    # only after a committing answer), at most this many
++    # retries (~90 s past the entry answer).
++    AREA_LOADED_RETRY_INTERVAL_S = 5.0
++    AREA_LOADED_RETRY_MAX = 18
++
+     def __init__(self):
+         super().__init__()
+         self.characters = []
+@@ -1702,6 +1877,8 @@ class PlayerSession(DMSession):
+         self._ifo_sent = False
+         self._load_sent_at = None
+         self._area_loaded_due_at = None
++        self._area_loaded_retry_due_at = None
++        self.area_loaded_retries = 0
+         # Character creation (PLAYER.md, Creation): when an
+         # upload is configured, the vault-list message triggers
+         # a (02, 0x13) .bic upload instead of a select/load,
+@@ -1731,6 +1908,10 @@ class PlayerSession(DMSession):
+         # non-baseline kinds in this census rather than a
+         # pinned reply major.
+         self.message_events = deque(maxlen=1000)
++        # Loot-family replies (census #41): (25, 1)
++        # container status + (12, 5) pickup, dicts
++        # {major, minor, parsed, body, at}.
++        self.loot_events = []
+ 
+     def connect(self, host: str, port: int, account: str,
+                 public_id: str, password: str, cdkey: str,
+@@ -1744,6 +1925,8 @@ class PlayerSession(DMSession):
+         self._ifo_sent = False
+         self._load_sent_at = None
+         self._area_loaded_due_at = None
++        self._area_loaded_retry_due_at = None
++        self.area_loaded_retries = 0
+         self._upload_sent = False
+         self.login_replies = []
+         self.levelup_events = []
+@@ -1755,6 +1938,7 @@ class PlayerSession(DMSession):
+         # non-baseline kinds in this census rather than a
+         # pinned reply major.
+         self.message_events = deque(maxlen=1000)
++        self.loot_events = []
+         return super().connect(host, port, account, public_id,
+                                password, cdkey, flood_frames,
+                                in_world_timeout, character=character)
+@@ -1851,6 +2035,65 @@ class PlayerSession(DMSession):
+ 
+     # ------------------------------------------------------------ interaction
+ 
++    def attack(self, object_id: int):
++        """Attack a world object (wire (6, 2); INTERACT.md
++        pass 28). OBJECTID only, the same family shape as
++        examine/dialog. Desk-pinned from the dispatcher
++        decode + registry; NOT live-proven yet - the first
++        live send rides a free seat with a witness watching
++        (attack_witnessed). Object ids come from the
++        (5, 1) stream (object_stream_snapshot); a target
++        the seat never streamed (the R6 oak gibberlings)
++        needs its oid from a DM-side inspect first."""
++        self._check_in_world("attack an object")
++        self._raw_queue.put(build_input_attack(object_id))
++
++    def attack_witnessed(self, object_id: int,
++                         timeout: float = 6.0) -> dict:
++        """Attack and watch for the queue witness: a
++        (5, 1) UpdateObject for the acting creature whose
++        embedded oids name the target - the same action-
++        state record use_object_witnessed reads (INTERACT
++        pass 3), here UNPROVEN for attack until the first
++        live send. Returns {"witnessed": bool, "witness":
++        {...} or None, "elapsed_s"}. No witness is NOT
++        proof of failure: acceptance is server-side, the
++        record is only broadcast for actions the stream
++        carries, and a target outside the seat's stream
++        may queue silently. The combat witness proper is
++        (18, x) combat-chat traffic + the target's HP in
++        the stream / server log - record those alongside
++        on the live check."""
++        self._check_in_world("attack an object")
++        own = self._own_object_id()
++        target = object_id & 0x7FFFFFFF
++        t0 = time.time()
++        self.attack(object_id)
++        deadline = t0 + max(0.0, timeout)
++        while True:
++            with self._state_lock:
++                events = [e for e in self.object_update_events
++                          if e["received_at"] >= t0]
++            for e in events:
++                if target in e["oids"] \
++                        and (own is None
++                             or e["object_id"] == own):
++                    return {
++                        "witnessed": True,
++                        "witness": {
++                            "actor_oid": e["object_id"],
++                            "mask": e["mask"],
++                            "age_s": round(
++                                time.time()
++                                - e["received_at"], 1)},
++                        "elapsed_s": round(
++                            time.time() - t0, 1)}
++            if time.time() >= deadline:
++                return {"witnessed": False, "witness": None,
++                        "elapsed_s": round(
++                            time.time() - t0, 1)}
++            time.sleep(0.1)
++
+     def examine(self, object_id: int):
+         """Examine a world object (wire (6, 5); INTERACT.md).
+         The reply is immediate: an ExamineGui frame on major
+@@ -2137,6 +2380,216 @@ class PlayerSession(DMSession):
+         self._raw_queue.put(
+             build_input_change_door_state(object_id, animation))
+ 
++    # ------------------------------------------------------------ loot
++
++    def _loot_witnessed(self, major, minor, object_id,
++                        send, timeout):
++        self._check_in_world("loot")
++        t0 = time.time()
++        send()
++        deadline = t0 + max(0.0, timeout)
++        while True:
++            minors = (minor if isinstance(minor, tuple)
++                      else (minor,))
++            events = [e for e in self.loot_events
++                      if e["at"] >= t0
++                      and e["major"] == major
++                      and e["minor"] in minors]
++            for e in events:
++                parsed = e["parsed"] or {}
++                if parsed.get("object_id") in (
++                        object_id & 0xFFFFFFFF,
++                        object_id & 0x7FFFFFFF):
++                    return {"witnessed": True,
++                            "minor": e["minor"],
++                            "reply": parsed,
++                            "elapsed_s": round(
++                                time.time() - t0, 1)}
++            if time.time() >= deadline:
++                return {"witnessed": False, "reply": None,
++                        "elapsed_s": round(
++                            time.time() - t0, 1),
++                        "other_replies": [
++                            e["parsed"] for e in events]}
++            time.sleep(0.1)
++
++    def container_open_witnessed(self, object_id: int,
++                                 timeout: float = 4.0) -> dict:
++        """Open (or, with OBJECT_INVALID, close) a
++        container GUI (wire (25, 1); census #41) and
++        watch for the (25, 1) status reply naming it.
++        The reply carries no contents - those ride the
++        undecoded repository update in the (5, 1)
++        stream. No reply is not proof of failure."""
++        return self._loot_witnessed(
++            0x19, 0x01, object_id,
++            lambda: self._raw_queue.put(
++                build_gui_container_open(object_id)),
++            timeout)
++
++    def container_page(self, next_page: bool = True):
++        """Turn the open container's page (wire
++        (25, 2)/(25, 3)). No direct reply pinned."""
++        self._check_in_world("turn a container page")
++        self._raw_queue.put(
++            build_gui_container_page(next_page))
++
++    def pickup_witnessed(self, item_id: int,
++                         container_id: int = OBJECT_INVALID,
++                         x: int = 0, y: int = 0,
++                         timeout: float = 8.0) -> dict:
++        """Take an item (wire (12, 5); census #41):
++        queues AddPickUpItemActions - the creature
++        walks to the item and loots it into grid
++        (x, y). Watches for the (12, 5) reply naming
++        the item; the walk makes this slower than a
++        queue witness, hence the longer default. No
++        reply is not proof of failure - witness the
++        inventory/.bic."""
++        return self._loot_witnessed(
++            0x0C, 0x05, item_id,
++            lambda: self._raw_queue.put(
++                build_inventory_pickup(
++                    item_id, container_id, x, y)),
++            timeout)
++
++    # ------------------------------------------------------------ store
++
++    def store_buy_witnessed(self, item_id: int, x: int = 0,
++                            y: int = 0,
++                            target_id: int = OBJECT_INVALID,
++                            timeout: float = 4.0) -> dict:
++        """Buy from the open store (wire (7, 1); census
++        #40). The store is implicit - it must already
++        be open server-side (script/dialog); there is
++        no client open verb. Watches for the (7, 3)
++        confirm naming the item; it carries the store
++        gold but no success flag, so witness gold/
++        inventory too. No reply is not proof of
++        failure."""
++        return self._loot_witnessed(
++            0x07, 0x03, item_id,
++            lambda: self._raw_queue.put(
++                build_store_buy(item_id, x, y, target_id)),
++            timeout)
++
++    def store_sell_witnessed(self, item_id: int,
++                             timeout: float = 4.0) -> dict:
++        """Sell to the open store (wire (7, 2); census
++        #40), watching for the (7, 3) confirm. Same
++        implicit-store and no-success-flag caveats as
++        store_buy_witnessed."""
++        return self._loot_witnessed(
++            0x07, 0x03, item_id,
++            lambda: self._raw_queue.put(
++                build_store_sell(item_id)),
++            timeout)
++
++    def store_close(self):
++        """Close the open store (wire (7, 6))."""
++        self._check_in_world("close a store")
++        self._raw_queue.put(build_store_close())
++
++    def store_identify(self, item_id: int):
++        """Pay the open store to identify an item
++        (wire (7, 7)). No direct reply pinned."""
++        self._check_in_world("identify at a store")
++        self._raw_queue.put(build_store_identify(item_id))
++
++    def store_panel(self, minor: int, value: int):
++        """Store panel selector byte (wire (7, 4)/(7, 5);
++        semantics unpinned)."""
++        self._check_in_world("set a store panel")
++        self._raw_queue.put(build_store_panel(minor, value))
++
++    # ------------------------------------------------------------ inventory
++
++    def inventory_witnessed(self, action: str, item_id: int,
++                            timeout: float = 4.0, **kw) -> dict:
++        """Inventory verb (census #42) watching for its
++        mirrored reply or cancel naming the item:
++        equip (12, 1)/(12, 2) slot=, drop (12, 3)/(12, 4)
++        x=/y=/z=, unequip (12, 7)/(12, 8) x=/y=,
++        repository_move (12, 9)/(12, 10) x=/y= (item_id
++        is the moved object, repository_id= required),
++        learn_scroll (12, 14). creature_id= defaults to
++        OBJECT_INVALID (self). A cancel reply is a
++        witnessed refusal, not a success - check minor.
++        No reply is not proof of failure."""
++        forms = {
++            "equip": ((0x01, 0x02), lambda: build_inventory_equip(
++                item_id, kw.get("slot", 0),
++                kw.get("creature_id", OBJECT_INVALID))),
++            "drop": ((0x03, 0x04), lambda: build_inventory_drop(
++                item_id, kw.get("x", 0.0), kw.get("y", 0.0),
++                kw.get("z", 0.0))),
++            "unequip": ((0x07, 0x08),
++                        lambda: build_inventory_unequip(
++                            item_id, kw.get("x", 0),
++                            kw.get("y", 0),
++                            kw.get("creature_id",
++                                   OBJECT_INVALID))),
++            "repository_move": (
++                (0x09, 0x0A),
++                lambda: build_inventory_repository_move(
++                    item_id, kw["repository_id"],
++                    kw.get("x", 0), kw.get("y", 0))),
++            "learn_scroll": ((0x0E,),
++                             lambda: build_inventory_learn_scroll(
++                                 item_id)),
++        }
++        if action not in forms:
++            raise ValueError(
++                f"unknown inventory action {action!r}")
++        minors, build = forms[action]
++        return self._loot_witnessed(
++            0x0C, minors, item_id,
++            lambda: self._raw_queue.put(build()), timeout)
++
++    def inventory_toggle(self, item_id: int,
++                         swap_id: int = None):
++        """Equip/unequip toggle (wire (12, 11); census
++        #42). No direct reply pinned - witness via the
++        equip/unequip replies or the .bic."""
++        self._check_in_world("toggle equip")
++        self._raw_queue.put(
++            build_inventory_toggle(item_id, swap_id))
++
++    def inventory_itemuse(self, item_id: int):
++        """Use-item script (wire (12, 12): RunScript
++        "itemuse" on the item; census #42)."""
++        self._check_in_world("use an item script")
++        self._raw_queue.put(build_inventory_itemuse(item_id))
++
++    def use_item(self, item_id: int, property_index: int = 0,
++                 subproperty: int = None,
++                 target_id: int = None,
++                 position: tuple = None):
++        """UseItem (wire (6, 9); census #42): potion /
++        scroll / wand property use. The handler discards
++        the target oid as read (INTERACT.md inventory
++        pass) - witness the effect. No direct reply
++        pinned."""
++        self._check_in_world("use an item")
++        self._raw_queue.put(build_input_use_item(
++            item_id, property_index, subproperty,
++            target_id, position))
++
++    def gui_inventory(self, open_: bool = True,
++                      owner_id: int = OBJECT_INVALID,
++                      panel: int = None, flag: bool = False):
++        """GuiInventory (wire (13, 1) open/close owner,
++        or (13, 2) panel when panel is given; census
++        #42). Contents ride the undecoded (5, 1)
++        repository update."""
++        self._check_in_world("open the inventory GUI")
++        if panel is None:
++            self._raw_queue.put(
++                build_gui_inventory_open(open_, owner_id))
++        else:
++            self._raw_queue.put(
++                build_gui_inventory_panel(panel, flag))
++
+     # ------------------------------------------------------------ cast + rest
+ 
+     def rest(self):
+@@ -2345,6 +2798,34 @@ class PlayerSession(DMSession):
+                 "major": maj, "minor": mino,
+                 "body": payload[off + 7:off + total][:8192],
+                 "at": time.time()})
++    def _record_loot(self, payload: bytes):
++        """Record the loot/store-family replies: (25, 1)
++        container status, (12, 5) pickup (OBJECTID +
++        fragment BOOL), (7, 3) store confirm and
++        (7, 4) store panel, for the witnessed
++        container/pickup/store methods to judge."""
++        parsers = {(0x19, 0x01): parse_oid_flag_reply,
++                   (0x0C, 0x01): parse_inventory_equip_reply,
++                   (0x0C, 0x02): parse_inventory_equip_reply,
++                   (0x0C, 0x03): parse_oid_flag_reply,
++                   (0x0C, 0x04): parse_oid_flag_reply,
++                   (0x0C, 0x05): parse_oid_flag_reply,
++                   (0x0C, 0x07): parse_oid_flag_reply,
++                   (0x0C, 0x08): parse_oid_flag_reply,
++                   (0x0C, 0x09): parse_oid_flag_reply,
++                   (0x0C, 0x0A): parse_oid_flag_reply,
++                   (0x0C, 0x0E): parse_oid_flag_reply,
++                   (0x0C, 0x0F): parse_oid_flag_reply,
++                   (0x07, 0x03): parse_store_confirm,
++                   (0x07, 0x04): parse_store_open}
++        for off, d, maj, mino, total in _walk_messages(payload):
++            if d != 0x50 or (maj, mino) not in parsers:
++                continue
++            body = payload[off + 7:off + total]
++            self.loot_events.append({
++                "major": maj, "minor": mino,
++                "parsed": parsers[(maj, mino)](body),
++                "body": body, "at": time.time()})
+ 
+     def _record_login_replies(self, payload: bytes):
+         """Record the login family's verdict messages:
+@@ -2365,14 +2846,29 @@ class PlayerSession(DMSession):
+         self._record_party(payload)
+         self._record_chat(payload)
+         self._record_server_messages(payload)
++        self._record_client_area(payload)
+         self._record_object_stream(payload)
+         self._record_levelup(payload)
+         self._record_examine_replies(payload)
+         self._record_message_census(payload)
++        self._record_loot(payload)
+         self._record_login_replies(payload)
+         for off, d, maj, mino, total in _walk_messages(payload):
+             if d != 0x50:
+                 continue
++            if (maj, mino) == (0x04, 0x01) \
++                    and self._area_loaded_sent:
++                # Post-entry area transition (cross-area jump
++                # or post-restore): the transition commits
++                # only when the client re-answers (4, 3)
++                # AreaLoaded, exactly as the entry restore
++                # jump commits on the scheduled answer. Answer
++                # EVERY post-entry (4, 1), not just post-jump
++                # ones. Before the entry answer this is the
++                # entry (4, 1) itself - answering it early
++                # leaves the creature un-placed, so the
++                # scheduled +14 s answer covers it instead.
++                self._answer_area_loaded()
+             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
+                 chars = parse_character_list(
+                     payload[off:off + total])
+@@ -2571,6 +3067,15 @@ class PlayerSession(DMSession):
+                 "events": self.levelup_events[mark:],
+                 "elapsed_s": round(time.time() - t0, 1)}
+ 
++    def _answer_area_loaded(self):
++        """Send one (4, 3) AreaLoaded answer on the raw
++        queue and count it. The entry answer (from _tick at
++        load + AREA_LOADED_DELAY_S) and every post-entry
++        (4, 1) re-answer go through here."""
++        self._area_loaded_sent = True
++        self.area_loaded_answers += 1
++        self._raw_queue.put(AREA_LOADED)
++
+     def _tick(self, now):
+         super()._tick(now)
+         if self._load_sent_at is not None \
+@@ -2586,8 +3091,24 @@ class PlayerSession(DMSession):
+                 and not self._area_loaded_sent \
+                 and now >= self._area_loaded_due_at:
+             self._area_loaded_due_at = None
+-            self._area_loaded_sent = True
+-            self._raw_queue.put(AREA_LOADED)
++            self._answer_area_loaded()
++            if self.stream_ticks == 0:
++                # The restore jump may still land after this
++                # shot (2026-12-09); retry until the (54, 2)
++                # stream proves an answer committed.
++                self._area_loaded_retry_due_at = (
++                    now + self.AREA_LOADED_RETRY_INTERVAL_S)
++        if self._area_loaded_retry_due_at is not None \
++                and now >= self._area_loaded_retry_due_at:
++            if self.stream_ticks > 0 \
++                    or self.area_loaded_retries \
++                    >= self.AREA_LOADED_RETRY_MAX:
++                self._area_loaded_retry_due_at = None
++            else:
++                self.area_loaded_retries += 1
++                self._answer_area_loaded()
++                self._area_loaded_retry_due_at = (
++                    now + self.AREA_LOADED_RETRY_INTERVAL_S)
+ 
+     def status(self) -> dict:
+         st = super().status()
+@@ -2595,6 +3116,8 @@ class PlayerSession(DMSession):
+             {"name": n, "resref": r} for n, r in self.characters]
+         st["selected_character"] = self.selected_character
+         st["upload_sent"] = self._upload_sent
++        st["area_loaded_answers"] = self.area_loaded_answers
++        st["area_loaded_retries"] = self.area_loaded_retries
+         st["login_replies"] = [
+             {"minor": m, "body": b.hex()}
+             for m, b, _t in self.login_replies]
+@@ -2625,7 +3148,10 @@ DM_LOGIN_IFO = b"p\x02\x0f"
+ # server's (54, 2) housekeeping stream to a seat starts only
+ # after this answer. The length-fielded form was also sent
+ # in the same probe window; the bare form alone was later
+-# shown sufficient (the stream began the same second).
++# shown sufficient (the stream began the same second). It is
++# also the commit for every later area transition: after the
++# entry answer, each (4, 1) ClientArea gets a fresh one
++# (2026-12-08; see PlayerSession).
+ AREA_LOADED = b"p\x04\x03"
+ 
+ # The ModuleLoaded message (3, 2), bare form: the client
+@@ -2636,7 +3162,7 @@ AREA_LOADED = b"p\x04\x03"
+ # server's major-5 object-update stream to the seat (the
+ # entry (5, 1) burst plus event-driven updates for other
+ # creatures); sent in the character-list lobby it changed
+-# nothing. It does NOT unlock (3, 1) ModuleInfo or
+-# (4, 1) ClientArea - those remain ungated only for the
+-# real client's module-load phase (PLAYER.md, Perception).
++# nothing. (3, 1) ModuleInfo and (4, 1) ClientArea are not
++# gated on it either way: both arrive on a protocol seat
++# regardless (census 2026-12-08; PLAYER.md, Perception).
+ MODULE_LOADED = b"p\x03\x02"
+diff --git a/tests/test_http.py b/tests/test_http.py
+index 8446240..ce5323f 100644
+--- a/tests/test_http.py
++++ b/tests/test_http.py
+@@ -112,12 +112,19 @@ def main():
+             "dm_connect", "dm_disconnect", "dm_status", "dm_who",
+             "dm_roster", "dm_say", "dm_chat", "dm_jump", "dm_spawn",
+             "dm_freeze", "dm_inspect", "dm_perception",
++            "dm_setvar", "dm_runscript", "dm_heal", "dm_kill",
++            "dm_goto", "dm_select",
+             "player_connect", "player_disconnect", "player_status",
+             "player_say", "player_chat", "player_invite",
+             "player_accept", "player_shout", "player_tell", "player_perception",
+             "player_move", "player_level_up", "player_create",
+-            "player_use", "player_rest", "player_cast",
+-            "player_memorize",
++            "player_attack", "player_use", "player_rest",
++            "player_cast",
++            "player_memorize", "player_container",
++            "player_pickup",
++            "player_store", "player_inventory",
++            "player_examine", "player_dialog",
++            "player_dialog_reply",
+         }, names
+         code, resp = post(port, {
+             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+diff --git a/tests/test_player_use_rest.py b/tests/test_player_use_rest.py
+index 5a96b14..dff29c6 100644
+--- a/tests/test_player_use_rest.py
++++ b/tests/test_player_use_rest.py
+@@ -170,7 +170,7 @@ def main():
+     # Registry: both tools in, examine deliberately out.
+     assert "player_use" in server._TOOL_MAP
+     assert "player_rest" in server._TOOL_MAP
+-    assert "player_examine" not in server._TOOL_MAP
++    assert "player_examine" in server._TOOL_MAP  # shipped #30
+ 
+     # ---- session level (bare PlayerSession)
+     # 0xC0 raises before anything is queued.
