@@ -273,9 +273,13 @@ def build_cheat_runscript(script: str, target_object_id: int = 0) -> bytes:
     login, so the send is verified by its effect, not by an
     ack — there is no reply frame."""
     s = script.encode()
+    # Trailing zero byte: framing slack (see build_party_action).
+    # Without it the final OBJECTID read overflows the length-3
+    # bound and reads truncated/zero -- silent no-effect.
     return build_message(0x0F, 0x08,
                          struct.pack("<I", len(s)) + s
-                         + struct.pack("<I", target_object_id))
+                         + struct.pack("<I", target_object_id)
+                         + b"\x00")
 
 
 def build_dm_setvar_int(target_object_id: int, name: str,
@@ -290,11 +294,16 @@ def build_dm_setvar_int(target_object_id: int, name: str,
     is only rewritten when the flag is set again, which the
     trigger itself does when it fires)."""
     n = name.encode()
+    # Trailing zero byte: framing slack (see build_party_action).
+    # The no-slack form only ever worked for value 0, whose
+    # truncated final INT still reads 0 (Glimmer desk-check,
+    # 2026-12-10); a non-zero value would lose its top byte.
     return build_message(0x1F, 0x86,
                          bytes([0])
                          + struct.pack("<I", target_object_id)
                          + struct.pack("<I", len(n)) + n
-                         + struct.pack("<i", value))
+                         + struct.pack("<i", value)
+                         + b"\x00")
 
 
 def build_dm_targeted(minor: int, target_object_id: int) -> bytes:
@@ -303,9 +312,19 @@ def build_dm_targeted(minor: int, target_object_id: int) -> bytes:
     (COMMANDS.md §2a): payload is the OBJECTID only.
     Heal is minor 0x20, Kill is minor 0x21. Same family as
     the live-proven SetVar (31, 0x86); no reply frame, verify
-    by effect (HP restored / death line / journal stage)."""
+    by effect (HP restored / death line / journal stage).
+
+    The trailing zero byte is framing slack (see
+    build_party_action): an OBJECTID-only body without it
+    overflows the length-3 read bound, the oid reads 0, and
+    the handler silently returns. That was the 2026-12-10
+    finale failure -- heal/kill/goto/select all no-effect
+    bare and select-first (Glimmer desk-check of
+    HandlePlayerToServerDungeonMasterMessage: no DM
+    elevation/manifestation/area gate in the handler)."""
     return build_message(0x1F, minor,
-                         struct.pack("<I", target_object_id))
+                         struct.pack("<I", target_object_id)
+                         + b"\x00")
 
 
 def build_dm_heal(target_object_id: int) -> bytes:

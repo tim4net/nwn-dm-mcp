@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nwn_dm_mcp.protocol import (build_cheat_runscript,  # noqa: E402
                                build_dm_goto, build_dm_heal,
+                               build_dm_select,
                                build_dm_kill,
                                build_dm_setvar_int)
 
@@ -35,19 +36,20 @@ def main():
     assert r[:3] == b"p\x0f\x08", r.hex()
     assert _body(r) == (struct.pack("<I", len("rgx_a1_clrarc"))
                         + b"rgx_a1_clrarc"
-                        + struct.pack("<I", 0)), r.hex()
+                        + struct.pack("<I", 0) + b"\x00"), r.hex()
 
     # Explicit target rides as the trailing OBJECTID.
     r = build_cheat_runscript("rgx_a1_clrrite", 0x11223344)
     assert r[:3] == b"p\x0f\x08", r.hex()
     assert _body(r) == (struct.pack("<I", len("rgx_a1_clrrite"))
                         + b"rgx_a1_clrrite"
-                        + struct.pack("<I", 0x11223344)), r.hex()
+                        + struct.pack("<I", 0x11223344) + b"\x00"), r.hex()
 
     # Empty script name still builds (the server rejects it,
     # the builder does not editorialize).
     r = build_cheat_runscript("")
-    assert _body(r) == struct.pack("<I", 0) + struct.pack("<I", 0)
+    assert _body(r) == (struct.pack("<I", 0) + struct.pack("<I", 0)
+                        + b"\x00")
     print("test_cheat_runscript: ok")
     test_setvar()
     test_heal_kill()
@@ -55,17 +57,22 @@ def main():
 
 
 def test_heal_kill():
-    # DM targeted verbs (31, 0x20 Heal / 0x21 Kill): payload is
-    # the OBJECTID only (COMMANDS.md §2a).
+    # DM targeted verbs (31, 0x20 Heal / 0x21 Kill / 0x22 Goto /
+    # 0x28 Select): OBJECTID + one trailing zero byte of framing
+    # slack (COMMANDS.md section 2a; build_party_action arithmetic).
+    # No slack = oid reads 0, silent no-effect (2026-12-10 finale).
     r = build_dm_heal(0x7ffffffe)
     assert r[:3] == b"p\x1f\x20", r.hex()
-    assert _body(r) == struct.pack("<I", 0x7ffffffe), r.hex()
+    assert _body(r) == struct.pack("<I", 0x7ffffffe) + b"\x00", r.hex()
     r = build_dm_kill(0x11223344)
     assert r[:3] == b"p\x1f\x21", r.hex()
-    assert _body(r) == struct.pack("<I", 0x11223344), r.hex()
+    assert _body(r) == struct.pack("<I", 0x11223344) + b"\x00", r.hex()
     r = build_dm_goto(0x7ffffffe)
     assert r[:3] == b"p\x1f\x22", r.hex()
-    assert _body(r) == struct.pack("<I", 0x7ffffffe), r.hex()
+    assert _body(r) == struct.pack("<I", 0x7ffffffe) + b"\x00", r.hex()
+    r = build_dm_select(0x11223344)
+    assert r[:3] == b"p\x1f\x28", r.hex()
+    assert _body(r) == struct.pack("<I", 0x11223344) + b"\x00", r.hex()
     print("test_dm_heal_kill: ok")
 
 
@@ -77,13 +84,13 @@ def test_setvar():
     assert _body(r) == (b"\x00" + struct.pack("<I", 0)
                         + struct.pack("<I", len("RGX_ARC1_LEVEE_DONE"))
                         + b"RGX_ARC1_LEVEE_DONE"
-                        + struct.pack("<i", 0)), r.hex()
+                        + struct.pack("<i", 0) + b"\x00"), r.hex()
     # Non-zero value + non-module target ride in the same slots.
     r = build_dm_setvar_int(0x7ffffff8, "RGX_ARC1_LEVEE2_DONE", 1)
     assert _body(r) == (b"\x00" + struct.pack("<I", 0x7ffffff8)
                         + struct.pack("<I", len("RGX_ARC1_LEVEE2_DONE"))
                         + b"RGX_ARC1_LEVEE2_DONE"
-                        + struct.pack("<i", 1)), r.hex()
+                        + struct.pack("<i", 1) + b"\x00"), r.hex()
     print("test_dm_setvar: ok")
 
 
