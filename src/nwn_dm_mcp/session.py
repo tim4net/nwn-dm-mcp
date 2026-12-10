@@ -41,6 +41,9 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_gui_container_open,
                        build_gui_container_page,
                        build_inventory_pickup,
+                       build_store_buy, build_store_close,
+                       build_store_identify,
+                       build_store_panel, build_store_sell,
                        build_input_memorize_spell,
                        build_input_rest,
                        build_input_use_object,
@@ -58,6 +61,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_client_area,
                        parse_feedback_message, parse_frame,
                        parse_oid_flag_reply,
+                       parse_store_confirm, parse_store_open,
                        parse_object_update,
                        parse_play_module_character)
 
@@ -2088,6 +2092,55 @@ class PlayerSession(DMSession):
                     item_id, container_id, x, y)),
             timeout)
 
+    # ------------------------------------------------------------ store
+
+    def store_buy_witnessed(self, item_id: int, x: int = 0,
+                            y: int = 0,
+                            target_id: int = OBJECT_INVALID,
+                            timeout: float = 4.0) -> dict:
+        """Buy from the open store (wire (7, 1); census
+        #40). The store is implicit - it must already
+        be open server-side (script/dialog); there is
+        no client open verb. Watches for the (7, 3)
+        confirm naming the item; it carries the store
+        gold but no success flag, so witness gold/
+        inventory too. No reply is not proof of
+        failure."""
+        return self._loot_witnessed(
+            0x07, 0x03, item_id,
+            lambda: self._raw_queue.put(
+                build_store_buy(item_id, x, y, target_id)),
+            timeout)
+
+    def store_sell_witnessed(self, item_id: int,
+                             timeout: float = 4.0) -> dict:
+        """Sell to the open store (wire (7, 2); census
+        #40), watching for the (7, 3) confirm. Same
+        implicit-store and no-success-flag caveats as
+        store_buy_witnessed."""
+        return self._loot_witnessed(
+            0x07, 0x03, item_id,
+            lambda: self._raw_queue.put(
+                build_store_sell(item_id)),
+            timeout)
+
+    def store_close(self):
+        """Close the open store (wire (7, 6))."""
+        self._check_in_world("close a store")
+        self._raw_queue.put(build_store_close())
+
+    def store_identify(self, item_id: int):
+        """Pay the open store to identify an item
+        (wire (7, 7)). No direct reply pinned."""
+        self._check_in_world("identify at a store")
+        self._raw_queue.put(build_store_identify(item_id))
+
+    def store_panel(self, minor: int, value: int):
+        """Store panel selector byte (wire (7, 4)/(7, 5);
+        semantics unpinned)."""
+        self._check_in_world("set a store panel")
+        self._raw_queue.put(build_store_panel(minor, value))
+
     # ------------------------------------------------------------ cast + rest
 
     def rest(self):
@@ -2285,19 +2338,22 @@ class PlayerSession(DMSession):
                     "at": time.time()})
 
     def _record_loot(self, payload: bytes):
-        """Record the loot-family replies: (25, 1)
-        container status and (12, 5) pickup, each
-        OBJECTID + fragment BOOL (protocol.
-        parse_oid_flag_reply), for the witnessed
-        container/pickup methods to judge."""
+        """Record the loot/store-family replies: (25, 1)
+        container status, (12, 5) pickup (OBJECTID +
+        fragment BOOL), (7, 3) store confirm and
+        (7, 4) store panel, for the witnessed
+        container/pickup/store methods to judge."""
+        parsers = {(0x19, 0x01): parse_oid_flag_reply,
+                   (0x0C, 0x05): parse_oid_flag_reply,
+                   (0x07, 0x03): parse_store_confirm,
+                   (0x07, 0x04): parse_store_open}
         for off, d, maj, mino, total in _walk_messages(payload):
-            if d != 0x50 or (maj, mino) not in ((0x19, 0x01),
-                                               (0x0C, 0x05)):
+            if d != 0x50 or (maj, mino) not in parsers:
                 continue
             body = payload[off + 7:off + total]
             self.loot_events.append({
                 "major": maj, "minor": mino,
-                "parsed": parse_oid_flag_reply(body),
+                "parsed": parsers[(maj, mino)](body),
                 "body": body, "at": time.time()})
 
     def _record_login_replies(self, payload: bytes):

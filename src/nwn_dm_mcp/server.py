@@ -1737,6 +1737,71 @@ def tool_player_pickup(args):
     return _text("\n".join(lines))
 
 
+
+def tool_player_store(args):
+    action = args.get("action") or "buy"
+    if action not in ("buy", "sell", "close",
+                      "identify", "panel"):
+        raise ToolError("'action' must be buy / sell / "
+                        "close / identify / panel (got "
+                        f"{action!r})")
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        if action == "close":
+            CTX.player.store_close()
+            return _text("Store close sent (wire 7/6).")
+        if action == "panel":
+            minor = int(args.get("minor") or 4)
+            value = int(args.get("value") or 0)
+            CTX.player.store_panel(minor, value)
+            return _text(
+                f"Store panel selector sent (wire "
+                f"7/{minor}, value {value}; semantics "
+                "unpinned, census #40).")
+        item = _loot_oid(args, "item_id", "player_store")
+        if action == "identify":
+            CTX.player.store_identify(item)
+            return _text(
+                f"Store identify sent (wire 7/7, item "
+                f"0x{item:08x}). No direct reply is "
+                "pinned; witness gold/item state.")
+        if action == "buy":
+            x = int(args.get("x") or 0)
+            y = int(args.get("y") or 0)
+            target = args.get("target_id")
+            target = (0x7F000000 if target is None
+                      else int(target))
+            res = CTX.player.store_buy_witnessed(
+                item, x, y, target, timeout=timeout)
+            wire = f"7/1, grid {x},{y}, target 0x{target:08x}"
+        else:
+            res = CTX.player.store_sell_witnessed(
+                item, timeout=timeout)
+            wire = "7/2"
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [f"Store {action} sent (wire {wire}, item "
+             f"0x{item:08x}). The store is implicit - "
+             "it must already be open server-side "
+             "(script/dialog; no client open verb). "
+             "Desk-pinned, not yet live-verified "
+             "(census #40)."]
+    if res["witnessed"]:
+        lines.append(
+            f"Confirm reply (7, 3) naming the item "
+            f"arrived in {res['elapsed_s']} s: store "
+            f"gold={res['reply']['store_gold']} (-1 = "
+            "unlimited). The confirm carries no success "
+            "flag - witness the gold/inventory delta "
+            "before calling the transaction done.")
+    else:
+        lines.append(
+            f"No (7, 3) confirm within {timeout:g} s. "
+            "That is not proof of failure (no store "
+            "open, refusal, or reply form differs "
+            "live) - witness gold/inventory.")
+    return _text("\n".join(lines))
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2665,6 +2730,41 @@ TOOLS = [
             "required": ["item_id"],
         },
         "handler": tool_player_pickup,
+    },
+    {
+        "name": "player_store",
+        "description": "Buy/sell/close/identify at the "
+                       "store open for the player "
+                       "session (wire 7/1 buy item_id "
+                       "+ grid x/y + target_id, 7/2 "
+                       "sell item_id, 7/6 close, 7/7 "
+                       "identify item_id, 7/4|7/5 "
+                       "panel minor+value; census "
+                       "#40, desk-pinned, not yet "
+                       "live-verified). There is NO "
+                       "client open verb - the store "
+                       "must already be open "
+                       "server-side via script/dialog, "
+                       "which sends the (7, 4) panel. "
+                       "Buy/sell watch for the (7, 3) "
+                       "confirm (item + store gold, "
+                       "no success flag - witness "
+                       "gold/inventory). Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": _STR,
+                "item_id": {"type": "integer"},
+                "target_id": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "minor": {"type": "integer"},
+                "value": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_store,
     },
     {
         "name": "player_rest",

@@ -1252,6 +1252,120 @@ def parse_oid_flag_reply(body: bytes):
             "fragment": body[4], "raw": body.hex()}
 
 
+# ------------------------------------------------------------ store
+#
+# Census #40 desk leg (INTERACT.md, store pass):
+# HandlePlayerToServerStoreMessage @0x65b0f0, major 7,
+# minors 0-7 (jump table 0xb4d520; 0 and 3 are no-ops).
+# The store is IMPLICIT - every case resolves it from
+# the player's open-store GUI state (player+0x88), so
+# there is NO client open verb: a store opens only
+# server-side (script OpenStore / dialog), which sends
+# the (7, 4) panel (SendServerToPlayerOpenStoreInventory
+# @0x5b4c20). Cases: 1 buy - OBJECTID item, BYTE x,
+# BYTE y, OBJECTID target creature (OBJECT_INVALID or
+# own oid = self) -> RequestBuy + CNWSStore::SellItem
+# into grid (x, y); 2 sell - OBJECTID item ->
+# RequestSell + CNWSStore::AcquireItem; 4/5 read one
+# BYTE into the GUI state (+4, clearing +5 / +5 - panel
+# selectors, semantics unpinned); 6 close -
+# CNWSPlayerStoreGUI::CloseStore, empty body; 7
+# identify - OBJECTID item -> PayToIdentifyItem.
+# Buy/sell answer (7, 3) ConfirmTransaction
+# (@0x5bde60): OBJECTID item + INT store gold (field
+# +0x384, -1 = unlimited). The sender's success int is
+# NOT written - the gold delta / inventory is the
+# witness, not the confirm alone. Panel (7, 4) header:
+# BYTE page, SHORT sell rate, BYTE buy rate, BYTE
+# field+0x374, INT +0x388, INT +0x38c, INT gold, BOOL
+# +0x370, BOOL 1, then conditional INT lists (counts
+# +0x398/+0x3a8) - the tail is kept raw. Item contents
+# ride the repository update in the (5, 1) stream,
+# still undecoded. Nothing here is live-verified.
+
+def build_store_buy(item_id: int, x: int = 0, y: int = 0,
+                    target_id: int = OBJECT_INVALID) -> bytes:
+    """Store buy (7, 1): OBJECTID item, BYTE x, BYTE y
+    (destination inventory grid), OBJECTID target
+    creature (OBJECT_INVALID = self). The store is
+    whichever one the server has open for the player.
+    Length-fielded, trailing zero byte."""
+    return build_message(
+        0x07, 0x01,
+        struct.pack("<I", item_id & 0xFFFFFFFF)
+        + bytes([x & 0xFF, y & 0xFF])
+        + struct.pack("<I", target_id & 0xFFFFFFFF)
+        + b"\x00")
+
+
+def build_store_sell(item_id: int) -> bytes:
+    """Store sell (7, 2): OBJECTID item only; the open
+    store is implicit. Length-fielded, trailing zero."""
+    return build_message(
+        0x07, 0x02,
+        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+
+
+def build_store_panel(minor: int, value: int) -> bytes:
+    """Store panel selector (7, 4)/(7, 5): one BYTE
+    into the store GUI state. Semantics unpinned
+    (panel/category selectors). Trailing zero byte."""
+    if minor not in (4, 5):
+        raise ValueError("store panel minor must be 4 or 5")
+    return build_message(0x07, minor,
+                         bytes([value & 0xFF]) + b"\x00")
+
+
+def build_store_close() -> bytes:
+    """Store close (7, 6): empty body, trailing zero."""
+    return build_message(0x07, 0x06, b"\x00")
+
+
+def build_store_identify(item_id: int) -> bytes:
+    """Store identify (7, 7): OBJECTID item ->
+    PayToIdentifyItem against the open store.
+    Length-fielded, trailing zero byte."""
+    return build_message(
+        0x07, 0x07,
+        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+
+
+def parse_store_confirm(body: bytes):
+    """Parse a (7, 3) ConfirmTransaction body:
+    OBJECTID item + INT store gold (-1 unlimited).
+    No success flag is written (see section note).
+    Returns {object_id, store_gold, raw} or None."""
+    if len(body) < 8:
+        return None
+    return {"object_id": int.from_bytes(body[0:4], "little"),
+            "store_gold": int.from_bytes(
+                body[4:8], "little", signed=True),
+            "raw": body.hex()}
+
+
+def parse_store_open(body: bytes):
+    """Parse a (7, 4) open-store panel header: BYTE
+    page, SHORT sell rate, BYTE buy rate, BYTE
+    field_374, INT field_388, INT field_38c, INT
+    store gold, then BOOLs + conditional INT lists
+    kept raw in tail. Returns None when too short."""
+    if len(body) < 19:
+        return None
+    return {"page": body[0],
+            "sell_rate": int.from_bytes(
+                body[1:3], "little", signed=True),
+            "buy_rate": body[3],
+            "field_374": body[4],
+            "field_388": int.from_bytes(
+                body[5:9], "little", signed=True),
+            "field_38c": int.from_bytes(
+                body[9:13], "little", signed=True),
+            "store_gold": int.from_bytes(
+                body[13:17], "little", signed=True),
+            "tail": body[17:].hex(),
+            "raw": body.hex()}
+
+
 # ---------------------------------------------------------------- dialog
 #
 # The dialog lane (INTERACT.md passes 16-19): the conversation
