@@ -582,6 +582,23 @@ def _unparsed_tail_lines(snap):
                     for x in strs))
     return lines
 
+def _repository_items_lines(snap):
+    """Decoded (5, 1) repository contents (store/container
+    open): item oids surface directly for buy/sell/pickup
+    verbs - no hex archaeology per open."""
+    repo = snap["stream"].get("repository_items")
+    if not repo or not repo.get("items"):
+        return []
+    lines = [f"Repository items ({len(repo['items'])}, "
+             f"{repo['age_s']} s ago):"]
+    for it in repo["items"]:
+        name = f" {it['name']!r}" if it.get("name") else ""
+        lines.append(
+            f"- item {it['object_id']}{name} "
+            f"grid {tuple(it['grid'])} "
+            f"base_item {it['base_item']}")
+    return lines
+
 
 def tool_dm_perception(args):
     """The DM session's perception: the same snapshot
@@ -674,6 +691,7 @@ def tool_dm_perception(args):
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
     lines.append(
         "Witness note: server texts are the (18, 0x0b) "
@@ -1447,6 +1465,7 @@ def tool_player_perception(args):
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
