@@ -19,9 +19,13 @@ on xps-1 on a 5-minute systemd timer and checks, per seat:
   4. tunnel -- a live sshd session exists for the seat owner's Unix user
      on xps-1. The tester forwards ride that session (local -L from the
      tester's VM); no session means the forward is down. Tharivol's
-     tunnel path is UNMAPPED (no tharivol sshd session observed while his
-     seat is live) -- reported as unknown, never alarmed, until his route
-     is confirmed in-channel.
+     route was mapped 2026-12-09 19:56 CT (manual ssh -L as user
+     tharivol to 74.80.43.252:22022, unsupervised, dies on reboot and
+     sometimes on its own) -- watched as sshd like the others now.
+     A tunnel alarm only fires while the seat is live (phase in-world):
+     a seatless owner has the forward down by design (Glimmer holds no
+     seat and will not re-establish 8800 until she needs it), so no
+     DOWN/RECOVERED posts for a seat that is not in-world.
 
 Only state TRANSITIONS post to #bot-talk (one line per failure episode,
 one on recovery), via the Discord gateway outbox, same as the hourly
@@ -56,7 +60,7 @@ ZOMBIE_STALE_S = 300
 
 SEATS = [
     {"name": "tharivol-player", "port": 8798, "user": "tharivol",
-     "account": "tharivol", "tool": "player_status", "tunnel": "unmapped"},
+     "account": "tharivol", "tool": "player_status", "tunnel": "sshd"},
     {"name": "eltharion-player", "port": 8799, "user": "eltharion",
      "account": "eltharion", "tool": "player_status", "tunnel": "sshd"},
     {"name": "glimmer-player", "port": 8800, "user": "glimmer",
@@ -205,7 +209,9 @@ def probe_seat(seat):
             and res["row_age_s"] is not None
             and res["row_age_s"] > ZOMBIE_STALE_S
         )
-    res["tunnel_down"] = res["tunnel"] is False
+    # A seat-control forward only matters while the seat is live; a
+    # seatless owner has the forward down by design (no alarm).
+    res["tunnel_down"] = res["tunnel"] is False and res["phase"] == "in-world"
     return res
 
 
@@ -306,7 +312,7 @@ def main():
                 "Seat owner: re-establish the forward; I will post on recovery."
                 % (now_ct, name, next(s["user"] for s in SEATS if s["name"] == name))
             )
-        elif p.get("tunnel_down") and not r["tunnel_down"]:
+        elif p.get("tunnel_down") and not r["tunnel_down"] and r["tunnel"] is True:
             post_bot_talk(
                 "Seat probe %s: %s tunnel RECOVERED (sshd session back)."
                 % (now_ct, name)
