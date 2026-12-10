@@ -318,6 +318,14 @@ def build_dm_kill(target_object_id: int) -> bytes:
     return build_dm_targeted(0x21, target_object_id)
 
 
+def build_dm_goto(target_object_id: int) -> bytes:
+    """DM Goto (31, 0x22) — DM avatar jumps to the object
+    (COMMANDS.md §2a). Puts the DM in the target area so the
+    object stream perceives it; targeted verbs fired from
+    another area showed no effect live (2026-12-10 finale)."""
+    return build_dm_targeted(0x22, target_object_id)
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full

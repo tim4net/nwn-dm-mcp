@@ -34,8 +34,9 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_cheat_runscript,
-                       build_dm_chat, build_dm_heal,
-                       build_dm_kill, build_dm_setvar_int,
+                       build_dm_chat, build_dm_goto,
+                       build_dm_heal, build_dm_kill,
+                       build_dm_setvar_int,
                        build_frame,
                        build_frame_multi,
                        build_input_cast_spell,
@@ -1495,6 +1496,19 @@ class DMSession:
                     f"cannot kill while session is "
                     f"{self.state}")
         self._raw_queue.put(build_dm_kill(target_object_id))
+
+    def goto(self, target_object_id: int):
+        """DM Goto (31, 0x22) — DM avatar jumps to the object
+        (COMMANDS.md §2a targeted verbs, OBJECTID-only
+        payload). Same raw-queue send path as kill; no reply
+        frame, verify by dm_perception filling with the
+        target area."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot goto while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_goto(target_object_id))
 
     def disconnect(self):
         with self._state_lock:

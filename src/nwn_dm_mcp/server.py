@@ -525,6 +525,21 @@ def tool_dm_kill(args):
         f"(2026-12-10).")
 
 
+def tool_dm_goto(args):
+    target = _dm_target_oid(args, "dm_goto")
+    try:
+        CTX.session.goto(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Goto (31, 0x22) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by dm_perception filling with the target "
+        f"area. First use: DM avatar into the Gibberling "
+        f"Lair so heal/kill targets are perceived "
+        f"(2026-12-10 finale).")
+
+
 def _tool_chat(session, label, args):
     st = session.status()
     try:
@@ -2441,6 +2456,22 @@ TOOLS = [
             "required": ["target"],
         },
         "handler": tool_dm_kill,
+    },
+    {
+        "name": "dm_goto",
+        "description": "DM Goto (wire message 31/0x22, "
+                       "COMMANDS.md §2a targeted verbs): DM "
+                       "avatar jumps to one object; 'target' "
+                       "is the integer object id. Queued on "
+                       "the live DM session; no reply frame, "
+                       "verify by dm_perception filling with "
+                       "the target area.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target": {"type": "integer"}},
+            "required": ["target"],
+        },
+        "handler": tool_dm_goto,
     },
     {
         "name": "dm_perception",

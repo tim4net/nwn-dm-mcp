@@ -16,7 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nwn_dm_mcp.protocol import (build_cheat_runscript,  # noqa: E402
-                               build_dm_heal, build_dm_kill,
+                               build_dm_goto, build_dm_heal,
+                               build_dm_kill,
                                build_dm_setvar_int)
 
 
@@ -62,6 +63,9 @@ def test_heal_kill():
     r = build_dm_kill(0x11223344)
     assert r[:3] == b"p\x1f\x21", r.hex()
     assert _body(r) == struct.pack("<I", 0x11223344), r.hex()
+    r = build_dm_goto(0x7ffffffe)
+    assert r[:3] == b"p\x1f\x22", r.hex()
+    assert _body(r) == struct.pack("<I", 0x7ffffffe), r.hex()
     print("test_dm_heal_kill: ok")
 
 
