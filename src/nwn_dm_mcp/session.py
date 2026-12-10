@@ -431,6 +431,16 @@ class DMSession:
         # Perception).
         self.object_stream = {}
         self.object_stream_messages = 0
+        # Unparsed (5, 1) tails (#39 spawn witness): the
+        # parser stops its walk at a record type it does
+        # not know (only 'U' Update / 0x49 PlayerUpdate are
+        # decoded), so a post-entry spawn Add would land
+        # here instead of vanishing. Counted by record
+        # type, last few kept with raw hex: tails present
+        # at a spawn = decode the Add; no tails at a spawn
+        # = the server never sent it (replication gate).
+        self.object_stream_unparsed = {}
+        self.object_stream_unparsed_samples = deque(maxlen=10)
         # Recent (5, 1) UpdateObject records carrying a
         # mask-0x40 group, kept as witness events for the
         # interaction verbs: {received_at, object_id, mask,
@@ -525,6 +535,16 @@ class DMSession:
         self.server_messages = deque(maxlen=50)
         self.object_stream = {}
         self.object_stream_messages = 0
+        # Unparsed (5, 1) tails (#39 spawn witness): the
+        # parser stops its walk at a record type it does
+        # not know (only 'U' Update / 0x49 PlayerUpdate are
+        # decoded), so a post-entry spawn Add would land
+        # here instead of vanishing. Counted by record
+        # type, last few kept with raw hex: tails present
+        # at a spawn = decode the Add; no tails at a spawn
+        # = the server never sent it (replication gate).
+        self.object_stream_unparsed = {}
+        self.object_stream_unparsed_samples = deque(maxlen=10)
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
         self._area_loaded_sent = False
@@ -1178,6 +1198,18 @@ class DMSession:
                 if not records:
                     continue
                 for rec in records:
+                    if rec["kind"] == "unparsed_tail":
+                        rt = rec["record_type"]
+                        self.object_stream_unparsed[rt] = \
+                            self.object_stream_unparsed.get(
+                                rt, 0) + 1
+                        self.object_stream_unparsed_samples\
+                            .append({
+                                "received_at": now,
+                                "record_type": rt,
+                                "tail_len": rec["tail_len"],
+                                "tail_hex": rec["tail_hex"]})
+                        continue
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
                         entry = self.object_stream.get(oid)
@@ -1363,6 +1395,16 @@ class DMSession:
             texts.append(entry)
         with self._state_lock:
             stream_messages = self.object_stream_messages
+            unparsed = {
+                (f"0x{rt:02x}" if rt is not None else "none"): n
+                for rt, n in
+                self.object_stream_unparsed.items()}
+            unparsed_samples = [{
+                "record_type": e["record_type"],
+                "tail_len": e["tail_len"],
+                "tail_hex": e["tail_hex"],
+                "age_s": round(now - e["received_at"], 1)}
+                for e in self.object_stream_unparsed_samples]
         return {
             "state": self.state,
             "server_name": self.server_name,
@@ -1389,7 +1431,10 @@ class DMSession:
                        "client_area_messages_4_1":
                            area_messages,
                        "module_loaded_sent":
-                           self._module_loaded_sent},
+                           self._module_loaded_sent,
+                       "unparsed_tails_5_1": unparsed,
+                       "unparsed_tail_samples":
+                           unparsed_samples},
         }
 
     def roster_snapshot(self) -> list:
