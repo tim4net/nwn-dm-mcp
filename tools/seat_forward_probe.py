@@ -16,16 +16,22 @@ on xps-1 on a 5-minute systemd timer and checks, per seat:
      a restart, supervisor trusting client-side state). DM seats carry
      no location row, so for them the check is the Join line in the
      spike log for the current boot.
-  4. tunnel -- a live sshd session exists for the seat owner's Unix user
-     on xps-1. The tester forwards ride that session (local -L from the
-     tester's VM); no session means the forward is down. Tharivol's
-     route was mapped 2026-12-09 19:56 CT (manual ssh -L as user
-     tharivol to 74.80.43.252:22022, unsupervised, dies on reboot and
-     sometimes on its own) -- watched as sshd like the others now.
-     A tunnel alarm only fires while the seat is live (phase in-world):
-     a seatless owner has the forward down by design (Glimmer holds no
-     seat and will not re-establish 8800 until she needs it), so no
-     DOWN/RECOVERED posts for a seat that is not in-world.
+  4. tunnel -- enough live sshd sessions exist for the seat owner's
+     Unix user on xps-1. The tester forwards ride those sessions
+     (local -L from the tester's VM). Tharivol's route was mapped
+     2026-12-09 19:56 CT (manual ssh -L as user tharivol to
+     74.80.43.252:22022, unsupervised, dies on reboot and sometimes
+     on its own). His supervised game/feed tunnels alone hold TWO
+     sessions (journal 2026-12-09 20:50: two opens a second apart),
+     so his forward needs a THIRD (the 20:53:20 open); any-session
+     matching called the 20:51 game/feed-only state RECOVERED, a false
+     positive (his 20:53 correction). The other seats hold one session
+     per forward. A tunnel alarm only fires while the seat is live
+     (phase in-world): a seatless owner has the forward down by design
+     (Glimmer holds no seat and will not re-establish 8800 until she
+     needs it), so no DOWN/RECOVERED posts for a seat that is not
+     in-world. RECOVERED needs two consecutive up-samples (a one-off
+     ssh command looks like a session for one run).
 
 Only state TRANSITIONS post to #bot-talk (one line per failure episode,
 one on recovery), via the Discord gateway outbox, same as the hourly
@@ -60,7 +66,8 @@ ZOMBIE_STALE_S = 300
 
 SEATS = [
     {"name": "tharivol-player", "port": 8798, "user": "tharivol",
-     "account": "tharivol", "tool": "player_status", "tunnel": "sshd"},
+     "account": "tharivol", "tool": "player_status", "tunnel": "sshd",
+     "tunnel_min_sessions": 3},
     {"name": "eltharion-player", "port": 8799, "user": "eltharion",
      "account": "eltharion", "tool": "player_status", "tunnel": "sshd"},
     {"name": "glimmer-player", "port": 8800, "user": "glimmer",
@@ -136,8 +143,8 @@ def row_age_secs(account):
             pass
 
 
-def tunnel_up(user):
-    """True if a live (non-priv) sshd session exists for the user.
+def tunnel_sessions(user):
+    """Count of live (non-priv) sshd sessions for the user; None on error.
 
     NOTE: ps truncates long usernames in the USER column (eltharion
     shows as elthari+), so match on the session args, not the column.
@@ -148,12 +155,26 @@ def tunnel_up(user):
             ["ps", "-eo", "args"], capture_output=True, text=True,
             errors="replace", timeout=10,
         ).stdout
-        return any(
-            ("sshd-session: %s" % user) in line and "[priv]" not in line
+        return sum(
+            1
             for line in out.splitlines()
+            if ("sshd-session: %s" % user) in line and "[priv]" not in line
         )
     except Exception:  # noqa: BLE001
         return None
+
+
+def tunnel_up(user, min_sessions=1):
+    """True if at least min_sessions live sshd sessions exist for the user.
+
+    Tharivol needs 3: his supervised game/feed tunnels hold 2 sessions
+    (journal 2026-12-09 20:50: two opens a second apart, same key), and
+    the manual 8798 forward is a third (20:53:20 open). Any-session
+    matching called the 20:51 game/feed-only state RECOVERED -- a false
+    positive. The other seats hold a single session per forward.
+    """
+    n = tunnel_sessions(user)
+    return None if n is None else n >= min_sessions
 
 
 def dm_joined_this_boot(account):
@@ -161,11 +182,14 @@ def dm_joined_this_boot(account):
 
     DM seats carry no arc1_player_location row, so the Join line is the
     server-side truth for them (the 13:05 CT DM2 zombie had none).
-    None means the check could not run.
+    None means the check could not run. Tail is 200000, not 20000: the
+    20:46 CT DM2 zombie was a false positive -- the boot log had grown
+    to 23546 lines and the 19:27 saskia2 join fell outside the 20k
+    window while the seat was genuinely in-world.
     """
     try:
         out = subprocess.run(
-            ["podman", "logs", "--tail", "20000", "nwn-spike"],
+            ["podman", "logs", "--tail", "200000", "nwn-spike"],
             capture_output=True, text=True, errors="replace", timeout=30,
         ).stdout
         return ("%s (" % account) in out and "Joined as Game Master" in out and \
@@ -194,7 +218,11 @@ def probe_seat(seat):
     else:
         res["dm_joined"] = None
     if seat["tunnel"] == "sshd":
-        res["tunnel"] = tunnel_up(seat["user"])
+        res["tunnel_sessions"] = tunnel_sessions(seat["user"])
+        n = res["tunnel_sessions"]
+        res["tunnel"] = (
+            None if n is None else n >= seat.get("tunnel_min_sessions", 1)
+        )
     elif seat["tunnel"] == "local":
         res["tunnel"] = True
     else:
@@ -249,9 +277,10 @@ def main():
         r = probe_seat(seat)
         results[seat["name"]] = r
         log(
-            "%s feed_tcp=%s call=%s phase=%s row_age=%s dm_joined=%s tunnel=%s zombie=%s" % (
+            "%s feed_tcp=%s call=%s phase=%s row_age=%s dm_joined=%s tunnel=%s sessions=%s zombie=%s" % (
                 r["name"], r["feed_tcp"], r["feed_call"], r["phase"],
-                r["row_age_s"], r.get("dm_joined"), r["tunnel"], r["zombie"],
+                r["row_age_s"], r.get("dm_joined"), r["tunnel"],
+                r.get("tunnel_sessions"), r["zombie"],
             )
         )
 
@@ -264,10 +293,16 @@ def main():
     for name, r in results.items():
         p = prev.get(name, {})
         fails = (p.get("fails", 0) + 1) if r["feed_down"] else 0
+        # Tunnel RECOVERED needs two consecutive up-samples: a one-off
+        # ssh command from the owner looks like a session for one run
+        # (tharivol 2026-12-09 19:53, 50 s) and must not flip the verdict.
+        tunnel_ups = (p.get("tunnel_ups", 0) + 1) if r["tunnel"] is True else 0
+        recovering = bool(p.get("tunnel_recovering", False))
         new_state[name] = {
             "feed_down": r["feed_down"], "fails": fails,
             "zombie": r["zombie"], "tunnel_down": r["tunnel_down"],
             "phase": r["phase"], "row_age_s": r["row_age_s"],
+            "tunnel_ups": tunnel_ups, "tunnel_recovering": recovering,
         }
         if first_run:
             continue
@@ -307,16 +342,27 @@ def main():
         # Tunnel down / recovery (mapped users only).
         if r["tunnel_down"] and not p.get("tunnel_down"):
             post_bot_talk(
-                "Seat probe %s: %s tunnel DOWN -- no live sshd session "
-                "for %s on xps-1, so the seat-control forward is down. "
-                "Seat owner: re-establish the forward; I will post on recovery."
-                % (now_ct, name, next(s["user"] for s in SEATS if s["name"] == name))
+                "Seat probe %s: %s tunnel DOWN -- %s sshd session(s) live "
+                "for %s on xps-1 (need %d for the forward), so the "
+                "seat-control forward is down. Seat owner: re-establish "
+                "the forward; I will post on recovery."
+                % (now_ct, name, r.get("tunnel_sessions"),
+                   next(s["user"] for s in SEATS if s["name"] == name),
+                   next(s.get("tunnel_min_sessions", 1) for s in SEATS if s["name"] == name))
             )
-        elif p.get("tunnel_down") and not r["tunnel_down"] and r["tunnel"] is True:
+            recovering = False
+        elif (p.get("tunnel_down") or recovering) and r["tunnel"] is True and tunnel_ups >= 2:
             post_bot_talk(
                 "Seat probe %s: %s tunnel RECOVERED (sshd session back)."
                 % (now_ct, name)
             )
+            recovering = False
+        elif (p.get("tunnel_down") or recovering) and r["tunnel"] is True:
+            recovering = True
+        if not r["tunnel"]:
+            recovering = False
+        new_state[name]["tunnel_ups"] = tunnel_ups
+        new_state[name]["tunnel_recovering"] = recovering
 
     with open(STATE_FILE, "w") as f:
         json.dump(new_state, f, indent=1)
