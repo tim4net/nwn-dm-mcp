@@ -15,7 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from nwn_dm_mcp.protocol import build_cheat_runscript  # noqa: E402
+from nwn_dm_mcp.protocol import (build_cheat_runscript,  # noqa: E402
+                               build_dm_setvar_int)
 
 
 def _body(raw):
@@ -46,7 +47,26 @@ def main():
     r = build_cheat_runscript("")
     assert _body(r) == struct.pack("<I", 0) + struct.pack("<I", 0)
     print("test_cheat_runscript: ok")
+    test_setvar()
     return 0
+
+
+def test_setvar():
+    # DM SetVar INT (31, 0x86): BYTE 0 + OBJECTID + CExoString
+    # name + INT value. Module object is 0.
+    r = build_dm_setvar_int(0, "RGX_ARC1_LEVEE_DONE", 0)
+    assert r[:3] == b"p\x1f\x86", r.hex()
+    assert _body(r) == (b"\x00" + struct.pack("<I", 0)
+                        + struct.pack("<I", len("RGX_ARC1_LEVEE_DONE"))
+                        + b"RGX_ARC1_LEVEE_DONE"
+                        + struct.pack("<i", 0)), r.hex()
+    # Non-zero value + non-module target ride in the same slots.
+    r = build_dm_setvar_int(0x7ffffff8, "RGX_ARC1_LEVEE2_DONE", 1)
+    assert _body(r) == (b"\x00" + struct.pack("<I", 0x7ffffff8)
+                        + struct.pack("<I", len("RGX_ARC1_LEVEE2_DONE"))
+                        + b"RGX_ARC1_LEVEE2_DONE"
+                        + struct.pack("<i", 1)), r.hex()
+    print("test_dm_setvar: ok")
 
 
 if __name__ == "__main__":

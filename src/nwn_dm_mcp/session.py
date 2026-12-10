@@ -34,7 +34,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_cheat_runscript,
-                       build_dm_chat, build_frame,
+                       build_dm_chat, build_dm_setvar_int,
+                       build_frame,
                        build_frame_multi,
                        build_input_cast_spell,
                        build_input_change_door_state,
@@ -1456,6 +1457,19 @@ class DMSession:
                     f"{self.state}")
         self._raw_queue.put(
             build_cheat_runscript(script, target_object_id))
+
+    def set_var_int(self, target_object_id: int, name: str,
+                    value: int):
+        """Set a local int on an object from the DM seat (wire
+        (31, 0x86) SetVar, INT form — COMMANDS.md §2). Same
+        raw-queue send path as run_script; no reply frame."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot set a variable while session is "
+                    f"{self.state}")
+        self._raw_queue.put(
+            build_dm_setvar_int(target_object_id, name, value))
 
     def disconnect(self):
         with self._state_lock:

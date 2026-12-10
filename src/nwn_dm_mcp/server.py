@@ -461,6 +461,31 @@ def tool_dm_runscript(args):
         f"the Full-Moon Watch trigger from firing.")
 
 
+def tool_dm_setvar(args):
+    name = (args.get("name") or "").strip()
+    if not name:
+        raise ToolError("dm_setvar needs a non-empty 'name' "
+                        "(the local variable name)")
+    try:
+        target = int(args.get("target") or 0)
+        value = int(args.get("value") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("dm_setvar 'target' and 'value' must be "
+                        "integers (target defaults to 0, the "
+                        "module object)")
+    try:
+        CTX.session.set_var_int(target, name, value)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM SetVar INT (31, 0x86) queued on the DM session: "
+        f"'{name}' = {value} on object 0x{target:08x}. There is "
+        f"no reply frame: verify by the effect (a trigger firing, "
+        f"a journal stage). First use: zeroing the stale Nov 28 "
+        f"levee flags (RGX_ARC1_LEVEE_DONE / LEVEE2_DONE) on the "
+        f"module object so the Full-Moon Watch trigger fires.")
+
+
 def _tool_chat(session, label, args):
     st = session.status()
     try:
@@ -2327,6 +2352,25 @@ TOOLS = [
             "required": ["script"],
         },
         "handler": tool_dm_runscript,
+    },
+    {
+        "name": "dm_setvar",
+        "description": "Set a local int on an object from the DM "
+                       "seat (wire message 31/0x86 SetVar, INT "
+                       "form, COMMANDS.md §2). 'target' is the "
+                       "object id (default 0, the module object); "
+                       "'name' is the local variable name; "
+                       "'value' is the int to set. The message "
+                       "is queued on the live DM session and "
+                       "sent on the next hold-loop tick. There "
+                       "is no reply frame: verify by the effect.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target": {"type": "integer"},
+                           "name": _STR, "value": {"type": "integer"}},
+            "required": ["name"],
+        },
+        "handler": tool_dm_setvar,
     },
     {
         "name": "dm_perception",

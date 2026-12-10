@@ -278,6 +278,25 @@ def build_cheat_runscript(script: str, target_object_id: int = 0) -> bytes:
                          + struct.pack("<I", target_object_id))
 
 
+def build_dm_setvar_int(target_object_id: int, name: str,
+                        value: int) -> bytes:
+    """DM SetVar, INT form (31, 0x86) — the DM client's primary
+    family (COMMANDS.md §2): BYTE type (0 = INT), OBJECTID,
+    CExoString name, INT value. Sets a local int on the target
+    object; the module object is 0. This is the fallback when
+    the cheat family (15, x) does not execute: clearing a stale
+    Arc 1 flag is setting its module local int to 0, which is
+    exactly what Arc1ClearFlag does in memory (the DB mirror
+    is only rewritten when the flag is set again, which the
+    trigger itself does when it fires)."""
+    n = name.encode()
+    return build_message(0x1F, 0x86,
+                         bytes([0])
+                         + struct.pack("<I", target_object_id)
+                         + struct.pack("<I", len(n)) + n
+                         + struct.pack("<i", value))
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full
