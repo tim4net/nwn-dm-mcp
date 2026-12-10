@@ -33,7 +33,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
-                       build_chat_tell, build_dm_chat, build_frame,
+                       build_chat_tell, build_cheat_runscript,
+                       build_dm_chat, build_frame,
                        build_frame_multi,
                        build_input_cast_spell,
                        build_input_change_door_state,
@@ -1439,6 +1440,22 @@ class DMSession:
                     f"cannot send chat while session is "
                     f"{self.state}")
         self._chat_queue.put(text)
+
+    def run_script(self, script: str, target_object_id: int = 0):
+        """Run a module script from the DM seat (wire (15, 0x08)
+        Cheat_RunScript — the dm_runscript console path,
+        COMMANDS.md §4). The message rides the raw queue like
+        every other outbound wire message, so frame-id
+        sequencing stays single-threaded in the hold loop.
+        There is no reply frame: verify by the script's effect
+        (its own DMVOICE line, a DB row, a journal stage)."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot run a script while session is "
+                    f"{self.state}")
+        self._raw_queue.put(
+            build_cheat_runscript(script, target_object_id))
 
     def disconnect(self):
         with self._state_lock:

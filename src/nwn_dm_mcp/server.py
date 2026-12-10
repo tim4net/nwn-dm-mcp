@@ -436,6 +436,31 @@ def tool_say(args):
         "(PLAYER.md, Chat).")
 
 
+def tool_dm_runscript(args):
+    script = (args.get("script") or "").strip()
+    if not script:
+        raise ToolError("dm_runscript needs a non-empty 'script' "
+                        "(a module script resref, e.g. "
+                        "rgx_a1_clrarc)")
+    try:
+        target = int(args.get("target") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("dm_runscript 'target' must be an integer "
+                        "object id (default 0, the module object)")
+    try:
+        CTX.session.run_script(script, target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Cheat_RunScript (15, 0x08) queued on the DM session for "
+        f"script '{script}' (target object 0x{target:08x}). "
+        f"There is no reply frame: verify by the script's effect "
+        f"(its DMVOICE line in the spike log, a DB row, a journal "
+        f"stage). First use: rgx_a1_clrarc, the Arc 1 flag-clear "
+        f"utility, against the stale Nov 28 levee flags that kept "
+        f"the Full-Moon Watch trigger from firing.")
+
+
 def _tool_chat(session, label, args):
     st = session.status()
     try:
@@ -2280,6 +2305,28 @@ TOOLS = [
             "required": ["target_tag"],
         },
         "handler": tool_inspect,
+    },
+    {
+        "name": "dm_runscript",
+        "description": "Run a module script from the DM seat "
+                       "(wire message 15/0x08 Cheat_RunScript, "
+                       "the dm_runscript console path, "
+                       "COMMANDS.md §4). 'script' is a module "
+                       "script resref; 'target' is the script's "
+                       "OBJECT_SELF as an integer object id "
+                       "(default 0, the module object). The "
+                       "message is queued on the live DM "
+                       "session and sent on the next hold-loop "
+                       "tick. There is no reply frame: verify "
+                       "by the script's effect (its DMVOICE "
+                       "line, a DB row, a journal stage).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"script": _STR,
+                           "target": {"type": "integer"}},
+            "required": ["script"],
+        },
+        "handler": tool_dm_runscript,
     },
     {
         "name": "dm_perception",

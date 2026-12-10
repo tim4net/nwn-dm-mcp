@@ -263,6 +263,21 @@ def build_dm_chat(text: str) -> bytes:
                          struct.pack("<I", len(t)) + t + b"\x00")
 
 
+def build_cheat_runscript(script: str, target_object_id: int = 0) -> bytes:
+    """Cheat_RunScript (15, 0x08) — the DM console dm_runscript
+    path (COMMANDS.md §4): CExoString script + OBJECTID target.
+    The target is the script's OBJECT_SELF; the module object is
+    0, and module scripts that only use GetModule() (e.g. the
+    Arc 1 flag-clear utility rgx_a1_clrarc) do not depend on it.
+    A server may gate the cheat family independently of DM
+    login, so the send is verified by its effect, not by an
+    ack — there is no reply frame."""
+    s = script.encode()
+    return build_message(0x0F, 0x08,
+                         struct.pack("<I", len(s)) + s
+                         + struct.pack("<I", target_object_id))
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full
