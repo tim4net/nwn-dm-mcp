@@ -1802,6 +1802,111 @@ def tool_player_store(args):
             "live) - witness gold/inventory.")
     return _text("\n".join(lines))
 
+
+def tool_player_inventory(args):
+    action = args.get("action") or "equip"
+    actions = ("equip", "drop", "unequip",
+               "repository_move", "learn_scroll",
+               "toggle", "itemuse", "use_item",
+               "gui_open", "gui_close", "gui_panel")
+    if action not in actions:
+        raise ToolError("'action' must be " +
+                        " / ".join(actions) +
+                        f" (got {action!r})")
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        if action in ("gui_open", "gui_close", "gui_panel"):
+            owner = args.get("owner_id")
+            owner = (0x7F000000 if owner is None
+                     else int(owner))
+            if action == "gui_panel":
+                CTX.player.gui_inventory(
+                    panel=int(args.get("panel") or 0),
+                    flag=bool(args.get("flag")))
+                return _text(
+                    "GuiInventory panel sent (wire 13/2, "
+                    f"panel {int(args.get('panel') or 0)}; "
+                    "census #42, desk-pinned). Contents "
+                    "ride the undecoded (5, 1) repository "
+                    "update.")
+            CTX.player.gui_inventory(
+                open_=action == "gui_open", owner_id=owner)
+            return _text(
+                f"GuiInventory {action[4:]} sent (wire "
+                f"13/1, owner 0x{owner:08x}; census #42, "
+                "desk-pinned). Contents ride the "
+                "undecoded (5, 1) repository update - "
+                "this surfaces GUI state, not items.")
+        item = _loot_oid(args, "item_id",
+                         "player_inventory")
+        if action == "toggle":
+            swap = args.get("swap_id")
+            CTX.player.inventory_toggle(
+                item, None if swap is None else int(swap))
+            return _text(
+                f"Equip/unequip toggle sent (wire 12/11, "
+                f"item 0x{item:08x}; census #42, "
+                "desk-pinned, not yet live-verified). "
+                "No direct reply is pinned - witness "
+                "equip/unequip replies or the .bic.")
+        if action == "itemuse":
+            CTX.player.inventory_itemuse(item)
+            return _text(
+                f"Itemuse script sent (wire 12/12, item "
+                f"0x{item:08x}: RunScript itemuse; "
+                "census #42, desk-pinned). Witness the "
+                "script effect.")
+        if action == "use_item":
+            target = args.get("target_id")
+            pos = args.get("position")
+            CTX.player.use_item(
+                item,
+                int(args.get("property_index") or 0),
+                args.get("subproperty"),
+                None if target is None else int(target),
+                tuple(pos) if pos else None)
+            return _text(
+                f"UseItem sent (wire 6/9, item "
+                f"0x{item:08x}, property "
+                f"{int(args.get('property_index') or 0)}; "
+                "census #42, desk-pinned, not yet "
+                "live-verified). The handler discards "
+                "the target oid as read - witness the "
+                "effect (HP/charges/.bic), not a reply.")
+        kw = {}
+        for key in ("slot", "x", "y", "z", "creature_id",
+                    "repository_id"):
+            if args.get(key) is not None:
+                kw[key] = (float(args[key])
+                           if action == "drop"
+                           and key in ("x", "y", "z")
+                           else int(args[key]))
+        if action == "repository_move" \
+                and "repository_id" not in kw:
+            raise ToolError(
+                "repository_move needs 'repository_id'")
+        res = CTX.player.inventory_witnessed(
+            action, item, timeout=timeout, **kw)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [f"Inventory {action} sent (item "
+             f"0x{item:08x}; census #42, desk-pinned, "
+             "not yet live-verified)."]
+    if res["witnessed"]:
+        lines.append(
+            f"Reply (12, {res.get('minor')}) naming the "
+            f"item arrived in {res['elapsed_s']} s: "
+            f"{res['reply']}. A cancel minor is a "
+            "witnessed refusal - confirm the state "
+            "change in the inventory/.bic.")
+    else:
+        lines.append(
+            f"No mirrored reply within {timeout:g} s. "
+            "That is not proof of failure - witness "
+            "the inventory/.bic.")
+    return _text("\n".join(lines))
+
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2765,6 +2870,61 @@ TOOLS = [
             },
         },
         "handler": tool_player_store,
+    },
+    {
+        "name": "player_inventory",
+        "description": "Inventory verbs on the player "
+                       "session (census #42, desk-pinned, "
+                       "not yet live-verified): 'action' "
+                       "equip (12/1 item_id+slot, "
+                       "creature_id default self) / "
+                       "drop (12/3 item_id+x/y/z) / "
+                       "unequip (12/7 item_id+grid x/y) / "
+                       "repository_move (12/9 item_id+"
+                       "repository_id+grid x/y) / "
+                       "learn_scroll (12/13) - these "
+                       "watch for the mirrored reply or "
+                       "cancel naming the item; toggle "
+                       "(12/11 item_id, optional swap_id) "
+                       "equip/unequip toggle; itemuse "
+                       "(12/12 RunScript itemuse); "
+                       "use_item (6/9 item_id+"
+                       "property_index, optional "
+                       "subproperty/target_id/position - "
+                       "potion/scroll/wand use, handler "
+                       "discards target oid as read); "
+                       "gui_open/gui_close (13/1 owner_id) "
+                       "/ gui_panel (13/2 panel). "
+                       "Inventory contents still ride the "
+                       "undecoded (5, 1) repository "
+                       "update - verbs act on item oids "
+                       "the caller already knows. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": _STR,
+                "item_id": {"type": "integer"},
+                "creature_id": {"type": "integer"},
+                "repository_id": {"type": "integer"},
+                "swap_id": {"type": "integer"},
+                "owner_id": {"type": "integer"},
+                "target_id": {"type": "integer"},
+                "slot": {"type": "integer"},
+                "panel": {"type": "integer"},
+                "property_index": {"type": "integer"},
+                "subproperty": {"type": "integer"},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "z": {"type": "number"},
+                "position": {"type": "array",
+                             "items": {"type": "number"}},
+                "flag": {"type": "boolean"},
+                "timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_inventory,
     },
     {
         "name": "player_rest",
