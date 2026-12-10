@@ -1,0 +1,97 @@
+diff --git a/src/nwn_dm_mcp/protocol.py b/src/nwn_dm_mcp/protocol.py
+index d860527..a6918f2 100644
+--- a/src/nwn_dm_mcp/protocol.py
++++ b/src/nwn_dm_mcp/protocol.py
+@@ -872,7 +872,7 @@ def parse_play_module_character(payload: bytes):
+ #
+ # Anything not understood stops the walk: the records
+ # decoded so far stand, the rest is reported as an
+-# unparsed_tail record (record_type + capped raw hex) -
++# unparsed_tail record (record_type + FULL raw hex) -
+ # a witness that drops its failures is worth nothing
+ # (same rule as the chat parser). This is the #39 spawn
+ # discriminator: the parser knows only 'U' (0x55) Update
+@@ -902,8 +902,14 @@ def parse_object_update(payload: bytes):
+          "target": (x, y) | None}
+         {"kind": "player_update", "object_id", "wire_oid"}
+         {"kind": "unparsed_tail", "record_type", "tail_len",
+-         "tail_hex"}  (walk stopped early; tail_hex capped
+-         at 128 bytes, tail_len is the true length)
++         "tail_hex", "strings"}  (walk stopped early;
++         tail_hex is the FULL tail, uncapped - the
++         2026-12-10 store-open repository tail was 1366
++         bytes and the old 128-byte cap destroyed the
++         very fixture needed to decode it; strings are
++         the printable ASCII runs >= 4 chars with their
++         byte offsets, so item names surface even before
++         the record layout is pinned)
+ 
+     object_id is the roster-form id (high bit cleared);
+     wire_oid is the id as it arrived. Returns None for
+@@ -923,10 +929,25 @@ def parse_object_update(payload: bytes):
+ 
+     def tail(at):
+         raw = body[at:end]
++        strings = []
++        run_start = None
++        for i, b in enumerate(raw + b"\x00"):
++            if 0x20 <= b < 0x7F:
++                if run_start is None:
++                    run_start = i
++            else:
++                if run_start is not None \
++                        and i - run_start >= 4:
++                    strings.append({
++                        "offset": run_start,
++                        "text": raw[run_start:i].decode(
++                            "ascii")})
++                run_start = None
+         return {"kind": "unparsed_tail",
+                 "record_type": raw[0] if raw else None,
+                 "tail_len": len(raw),
+-                "tail_hex": raw[:128].hex()}
++                "tail_hex": raw.hex(),
++                "strings": strings}
+ 
+     # Leading (oid, 0x8000) area-object pairs.
+     while pos + 6 <= end:
+diff --git a/src/nwn_dm_mcp/server.py b/src/nwn_dm_mcp/server.py
+index adf5dda..00f454e 100644
+--- a/src/nwn_dm_mcp/server.py
++++ b/src/nwn_dm_mcp/server.py
+@@ -574,6 +574,12 @@ def _unparsed_tail_lines(snap):
+             f"{f'0x{rt:02x}' if rt is not None else '?'} "
+             f"len {e['tail_len']} {e['age_s']} s ago: "
+             f"{e['tail_hex']}")
++        strs = e.get("strings") or []
++        if strs:
++            lines.append(
++                "  strings: " + "; ".join(
++                    f"@{x['offset']} {x['text']!r}"
++                    for x in strs))
+     return lines
+ 
+ 
+diff --git a/src/nwn_dm_mcp/session.py b/src/nwn_dm_mcp/session.py
+index 27ece59..4c7bcf5 100644
+--- a/src/nwn_dm_mcp/session.py
++++ b/src/nwn_dm_mcp/session.py
+@@ -1227,7 +1227,9 @@ class DMSession:
+                                 "received_at": now,
+                                 "record_type": rt,
+                                 "tail_len": rec["tail_len"],
+-                                "tail_hex": rec["tail_hex"]})
++                                "tail_hex": rec["tail_hex"],
++                                "strings": rec.get(
++                                    "strings", [])})
+                         continue
+                     if rec["kind"] == "area_object":
+                         oid = rec["object_id"]
+@@ -1422,6 +1424,7 @@ class DMSession:
+                 "record_type": e["record_type"],
+                 "tail_len": e["tail_len"],
+                 "tail_hex": e["tail_hex"],
++                "strings": e.get("strings", []),
+                 "age_s": round(now - e["received_at"], 1)}
+                 for e in self.object_stream_unparsed_samples]
+         return {
