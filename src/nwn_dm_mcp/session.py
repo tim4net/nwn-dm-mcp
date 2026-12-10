@@ -460,6 +460,10 @@ class DMSession:
         # = the server never sent it (replication gate).
         self.object_stream_unparsed = {}
         self.object_stream_unparsed_samples = deque(maxlen=10)
+        # Latest decoded (5, 1) repository contents
+        # (store/container open): {"received_at", "items"}
+        # with item oids from parse_repository_items.
+        self.repository_items = None
         # Recent (5, 1) UpdateObject records carrying a
         # mask-0x40 group, kept as witness events for the
         # interaction verbs: {received_at, object_id, mask,
@@ -564,6 +568,10 @@ class DMSession:
         # = the server never sent it (replication gate).
         self.object_stream_unparsed = {}
         self.object_stream_unparsed_samples = deque(maxlen=10)
+        # Latest decoded (5, 1) repository contents
+        # (store/container open): {"received_at", "items"}
+        # with item oids from parse_repository_items.
+        self.repository_items = None
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
         self._area_loaded_sent = False
@@ -1217,6 +1225,11 @@ class DMSession:
                 if not records:
                     continue
                 for rec in records:
+                    if rec["kind"] == "repository_items":
+                        self.repository_items = {
+                            "received_at": now,
+                            "items": rec["items"]}
+                        continue
                     if rec["kind"] == "unparsed_tail":
                         rt = rec["record_type"]
                         self.object_stream_unparsed[rt] = \
@@ -1456,7 +1469,15 @@ class DMSession:
                            self._module_loaded_sent,
                        "unparsed_tails_5_1": unparsed,
                        "unparsed_tail_samples":
-                           unparsed_samples},
+                           unparsed_samples,
+                       "repository_items": (
+                           {"age_s": round(
+                               now - self.repository_items[
+                                   "received_at"], 1),
+                            "items": self.repository_items[
+                                "items"]}
+                           if self.repository_items
+                           else None)},
         }
 
     def roster_snapshot(self) -> list:

@@ -1464,3 +1464,35 @@ glimmer seat, re-fire #46/#47 against the live
 fixtures, and decode the captured 0x47 record
 against known chest/store contents. No oid is
 guessed or fired from a heuristic.
+
+## Repository GMA decode pass (2026-12-10 ~16:35 CT): item oids surface in perception
+
+The PR #49 capture build deployed to the glimmer seat
+and the #46/#47 re-fire captured the full store-open
+tail (type 0x47, 1366 bytes). Hand decode: header
+`GMP` + u16 0x0004, then 20 `GMA` item records -
+grid x/y at +3/+4, item oid u32 LE at +5 with the
+high bit set, base-item type at +9 (17 helm, 56
+large shield, 16 armor), custom name inline later in
+the record. Buy fired from the hand-decoded oid 8512
+(Dwarven War Helm, grid 2,0) and was witnessed twice
+in server text; sell stayed unwitnessed (bought
+copy's inventory oid not surfaced) and the #46 chest
+streamed no repository record at all - container
+contents surfacing remains open.
+
+Shipped (stacked on #49): `parse_repository_items`
+decodes GMA records in `parse_object_update`; the
+record kind is `repository_items` (raw tail retained
+alongside), the session keeps the latest contents in
+the perception snapshot (`stream.repository_items`),
+and both perception tools render item oid/name/grid/
+base_item lines. Fixture test embeds the live
+1366-byte capture and asserts all 20 oids plus the
+helm/garb/shield ground truth; suite 38/38, revert
+proof (new test fails on the pre-decode parser).
+Honest limits: records are located by 'GMA'
+signature with oid sanity checks, not a pinned
+record-length walk; the GMP u16 and per-record
+trailing fields are undecoded; chest contents and
+inventory oids still do not surface.
