@@ -1172,6 +1172,86 @@ def build_input_change_door_state(object_id: int,
                          + b"\x00")
 
 
+# ------------------------------------------------------------ loot / container
+#
+# Census #41 desk leg (INTERACT.md, loot pass): the majors
+# come from the HandlePlayerToServerMessage jump table
+# (@0x677f90, table 0xb4d8e0, major <= 0x37) - Inventory
+# 12, GuiInventory 13, GuiContainer 25, validated against
+# the known Input 6 / Dialog 20 / Chat 9 / DM 31 entries.
+# HandlePlayerToServerGuiContainerMessage @0x659cb0 takes
+# minors 1/2/3 only: 1 reads OBJECTID (placeable/item ->
+# CNWSPlayerContainerGUI::SetOpen(player, oid); anything
+# else -> SetOpen(player, OBJECT_INVALID), the close
+# form), 2/3 read nothing (SetNextPage/SetPreviousPage).
+# HandlePlayerToServerInventoryMessage @0x65db80 minor
+# table (0xb4d600): 5 is the pickup - OBJECTID item,
+# OBJECTID container/repository, BYTE x, BYTE y ->
+# CNWSCreature::AddPickUpItemActions(item, container,
+# x, y) (first oid proven the item: AddPickUpItemActions
+# @0x4532b0 resolves it via GetItemByGameObjectID).
+# Replies mirror the minors: container status (25, 1)
+# and pickup (12, 5), each OBJECTID + WriteBOOL
+# (SendServerToPlayerGuiContainerObject_Status @0x5bc8e0,
+# SendServerToPlayerInventory_Pickup @0x5b7ad0). The
+# BOOL rides the fragment byte: 3 leading zero bits +
+# the BOOL = bitpos 4 in the top 3 bits, BOOL at mask
+# 0x10 (fragment model, INTERACT.md pass 22). What the
+# BOOL means (open state / success) is NOT pinned - the
+# parsers report it as flag, raw kept. Container
+# CONTENTS are not in either reply; they ride the
+# repository update in the (5, 1) stream
+# (WriteRepositoryUpdate), still undecoded - opening a
+# container surfaces its status, not its items, until
+# that record is read. Nothing here is live-verified.
+
+def build_gui_container_open(object_id: int) -> bytes:
+    """GuiContainer open/close (25, 1): OBJECTID only.
+    A placeable/item oid opens its container GUI
+    server-side; OBJECT_INVALID (or a non-container)
+    closes it. Length-fielded, trailing zero byte."""
+    return build_message(0x19, 0x01,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
+def build_gui_container_page(next_page: bool = True) -> bytes:
+    """GuiContainer page turn (25, 2 next / 25, 3
+    previous): empty body, trailing zero byte."""
+    return build_message(0x19, 0x02 if next_page else 0x03,
+                         b"\x00")
+
+
+def build_inventory_pickup(item_id: int,
+                           container_id: int = OBJECT_INVALID,
+                           x: int = 0, y: int = 0) -> bytes:
+    """Inventory pickup (12, 5): OBJECTID item, OBJECTID
+    container/repository (OBJECT_INVALID for a ground
+    item - unproven), BYTE x, BYTE y (destination grid
+    position in the player's inventory). Queues
+    AddPickUpItemActions server-side: the creature
+    walks to the item and takes it. Length-fielded,
+    trailing zero byte."""
+    return build_message(
+        0x0C, 0x05,
+        struct.pack("<II", item_id & 0xFFFFFFFF,
+                    container_id & 0xFFFFFFFF)
+        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+
+
+def parse_oid_flag_reply(body: bytes):
+    """Parse an OBJECTID + WriteBOOL reply body - the
+    (25, 1) container-status and (12, 5) pickup forms.
+    Returns {object_id, flag, fragment, raw} or None
+    when too short. flag is the fragment BOOL at mask
+    0x10; its meaning is unpinned (see section note)."""
+    if len(body) < 5:
+        return None
+    return {"object_id": int.from_bytes(body[0:4], "little"),
+            "flag": bool(body[4] & 0x10),
+            "fragment": body[4], "raw": body.hex()}
+
+
 # ---------------------------------------------------------------- dialog
 #
 # The dialog lane (INTERACT.md passes 16-19): the conversation
