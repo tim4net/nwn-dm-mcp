@@ -326,6 +326,15 @@ def build_dm_goto(target_object_id: int) -> bytes:
     return build_dm_targeted(0x22, target_object_id)
 
 
+def build_dm_select(target_object_id: int) -> bytes:
+    """DM Select object (31, 0x28) — chooser selection
+    (COMMANDS.md §2a). Hypothesis (2026-12-10 finale):
+    targeted verbs heal/kill/goto showed no effect fired
+    bare; the chooser flow selects first, so selection may
+    be a server-side prerequisite."""
+    return build_dm_targeted(0x28, target_object_id)
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full

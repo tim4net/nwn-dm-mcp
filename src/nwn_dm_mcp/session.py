@@ -35,6 +35,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_cheat_runscript,
                        build_dm_chat, build_dm_goto,
+                       build_dm_select,
                        build_dm_heal, build_dm_kill,
                        build_dm_setvar_int,
                        build_frame,
@@ -1509,6 +1510,17 @@ class DMSession:
                     f"cannot goto while session is "
                     f"{self.state}")
         self._raw_queue.put(build_dm_goto(target_object_id))
+
+    def select(self, target_object_id: int):
+        """DM Select object (31, 0x28) — chooser selection
+        before a targeted verb (COMMANDS.md §2a). Same
+        raw-queue send path as goto; no reply frame."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot select while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_select(target_object_id))
 
     def disconnect(self):
         with self._state_lock:

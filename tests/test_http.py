@@ -113,7 +113,7 @@ def main():
             "dm_roster", "dm_say", "dm_chat", "dm_jump", "dm_spawn",
             "dm_freeze", "dm_inspect", "dm_perception",
             "dm_runscript", "dm_setvar", "dm_heal", "dm_kill",
-            "dm_goto",
+            "dm_goto", "dm_select",
             "player_connect", "player_disconnect", "player_status",
             "player_say", "player_chat", "player_invite",
             "player_accept", "player_shout", "player_tell", "player_perception",

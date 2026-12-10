@@ -540,6 +540,18 @@ def tool_dm_goto(args):
         f"(2026-12-10 finale).")
 
 
+def tool_dm_select(args):
+    target = _dm_target_oid(args, "dm_select")
+    try:
+        CTX.session.select(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Select (31, 0x28) queued on the DM session "
+        f"for object 0x{target:08x}. Chooser selection "
+        f"before a targeted verb; no reply frame.")
+
+
 def _tool_chat(session, label, args):
     st = session.status()
     try:
@@ -2472,6 +2484,20 @@ TOOLS = [
             "required": ["target"],
         },
         "handler": tool_dm_goto,
+    },
+    {
+        "name": "dm_select",
+        "description": "DM Select object (wire message "
+                       "31/0x28, COMMANDS.md §2a): chooser "
+                       "selection before a targeted verb "
+                       "(heal/kill/goto). 'target' is the "
+                       "integer object id. No reply frame.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target": {"type": "integer"}},
+            "required": ["target"],
+        },
+        "handler": tool_dm_select,
     },
     {
         "name": "dm_perception",
