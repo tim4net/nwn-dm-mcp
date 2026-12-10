@@ -184,6 +184,16 @@ def main():
     if not INSPECT_ONLY:
         if not g or g["area_tag"] != SQUARE:
             gates.append("glimmer not in square: %s" % g)
+        elif g["updated_at"]:
+            # Seeded rows keep their old stamp; a live seat ticks.
+            # DB stamps are UTC.
+            import calendar
+            stamp = calendar.timegm(time.strptime(
+                g["updated_at"], "%Y-%m-%d %H:%M:%S"))
+            age = time.time() - stamp
+            log("glimmer row age %.0f s" % age)
+            if age > 180:
+                gates.append("glimmer row stale %.0f s (not in-world)" % age)
         e = locs0["eltharion"]
         if e and e["area_tag"] == SQUARE:
             gates.append("eltharion IN square (must stay out)")
