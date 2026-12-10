@@ -16,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from nwn_dm_mcp.protocol import (build_cheat_runscript,  # noqa: E402
+                               build_dm_heal, build_dm_kill,
                                build_dm_setvar_int)
 
 
@@ -48,7 +49,20 @@ def main():
     assert _body(r) == struct.pack("<I", 0) + struct.pack("<I", 0)
     print("test_cheat_runscript: ok")
     test_setvar()
+    test_heal_kill()
     return 0
+
+
+def test_heal_kill():
+    # DM targeted verbs (31, 0x20 Heal / 0x21 Kill): payload is
+    # the OBJECTID only (COMMANDS.md §2a).
+    r = build_dm_heal(0x7ffffffe)
+    assert r[:3] == b"p\x1f\x20", r.hex()
+    assert _body(r) == struct.pack("<I", 0x7ffffffe), r.hex()
+    r = build_dm_kill(0x11223344)
+    assert r[:3] == b"p\x1f\x21", r.hex()
+    assert _body(r) == struct.pack("<I", 0x11223344), r.hex()
+    print("test_dm_heal_kill: ok")
 
 
 def test_setvar():

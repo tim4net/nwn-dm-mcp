@@ -486,6 +486,45 @@ def tool_dm_setvar(args):
         f"module object so the Full-Moon Watch trigger fires.")
 
 
+def _dm_target_oid(args, tool):
+    try:
+        target = int(args.get("target"))
+    except (TypeError, ValueError):
+        raise ToolError(f"{tool} needs 'target' as an integer "
+                        f"object id (from dm_roster / "
+                        f"dm_perception)")
+    return target
+
+
+def tool_dm_heal(args):
+    target = _dm_target_oid(args, "dm_heal")
+    try:
+        CTX.session.heal(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Heal (31, 0x20) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by the target's HP report. First use: "
+        f"stabilizing Eltharion, down bleeding at the Arc 1 "
+        f"finale trigger (2026-12-10).")
+
+
+def tool_dm_kill(args):
+    target = _dm_target_oid(args, "dm_kill")
+    try:
+        CTX.session.kill(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Kill (31, 0x21) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by the death line / journal stage. First "
+        f"use: hand-clearing the Arc 1 finale rougarou when "
+        f"neither tester seat has an attack verb "
+        f"(2026-12-10).")
+
+
 def _tool_chat(session, label, args):
     st = session.status()
     try:
@@ -2371,6 +2410,37 @@ TOOLS = [
             "required": ["name"],
         },
         "handler": tool_dm_setvar,
+    },
+    {
+        "name": "dm_heal",
+        "description": "DM Heal (wire message 31/0x20, "
+                       "COMMANDS.md §2a targeted verbs) on "
+                       "one object: 'target' is the integer "
+                       "object id (from dm_roster / "
+                       "dm_perception). Queued on the live "
+                       "DM session; no reply frame, verify "
+                       "by the target's HP report.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target": {"type": "integer"}},
+            "required": ["target"],
+        },
+        "handler": tool_dm_heal,
+    },
+    {
+        "name": "dm_kill",
+        "description": "DM Kill (wire message 31/0x21, "
+                       "COMMANDS.md §2a targeted verbs) on "
+                       "one object: 'target' is the integer "
+                       "object id. Queued on the live DM "
+                       "session; no reply frame, verify by "
+                       "the death line / journal stage.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"target": {"type": "integer"}},
+            "required": ["target"],
+        },
+        "handler": tool_dm_kill,
     },
     {
         "name": "dm_perception",

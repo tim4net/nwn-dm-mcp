@@ -34,7 +34,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_cheat_runscript,
-                       build_dm_chat, build_dm_setvar_int,
+                       build_dm_chat, build_dm_heal,
+                       build_dm_kill, build_dm_setvar_int,
                        build_frame,
                        build_frame_multi,
                        build_input_cast_spell,
@@ -1470,6 +1471,30 @@ class DMSession:
                     f"{self.state}")
         self._raw_queue.put(
             build_dm_setvar_int(target_object_id, name, value))
+
+    def heal(self, target_object_id: int):
+        """DM Heal (31, 0x20) on one object — COMMANDS.md
+        §2a targeted verbs, OBJECTID-only payload. Same
+        raw-queue send path as set_var_int; no reply frame,
+        verify by the target's HP report."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot heal while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_heal(target_object_id))
+
+    def kill(self, target_object_id: int):
+        """DM Kill (31, 0x21) on one object — COMMANDS.md
+        §2a targeted verbs, OBJECTID-only payload. Same
+        raw-queue send path as set_var_int; no reply frame,
+        verify by the death line / journal stage."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot kill while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_kill(target_object_id))
 
     def disconnect(self):
         with self._state_lock:

@@ -297,6 +297,27 @@ def build_dm_setvar_int(target_object_id: int, name: str,
                          + struct.pack("<i", value))
 
 
+def build_dm_targeted(minor: int, target_object_id: int) -> bytes:
+    """DM targeted verb (31, minor) — the generic
+    SendPlayerToServerDungeonMaster(minor, oid) helper
+    (COMMANDS.md §2a): payload is the OBJECTID only.
+    Heal is minor 0x20, Kill is minor 0x21. Same family as
+    the live-proven SetVar (31, 0x86); no reply frame, verify
+    by effect (HP restored / death line / journal stage)."""
+    return build_message(0x1F, minor,
+                         struct.pack("<I", target_object_id))
+
+
+def build_dm_heal(target_object_id: int) -> bytes:
+    """DM Heal (31, 0x20) on one object (COMMANDS.md §2a)."""
+    return build_dm_targeted(0x20, target_object_id)
+
+
+def build_dm_kill(target_object_id: int) -> bytes:
+    """DM Kill (31, 0x21) on one object (COMMANDS.md §2a)."""
+    return build_dm_targeted(0x21, target_object_id)
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full
