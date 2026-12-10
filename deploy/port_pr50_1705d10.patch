@@ -1,0 +1,341 @@
+diff --git a/src/nwn_dm_mcp/protocol.py b/src/nwn_dm_mcp/protocol.py
+index a6918f2..82e3cea 100644
+--- a/src/nwn_dm_mcp/protocol.py
++++ b/src/nwn_dm_mcp/protocol.py
+@@ -890,6 +890,74 @@ def _obj_word_pos(body, pos):
+     return (x / 100.0, y / 100.0)
+ 
+ 
++def parse_repository_items(raw: bytes):
++    """Decode a (5, 1) repository tail (record type 0x47
++    'G'): the container/store contents record captured
++    live 2026-12-10 on store open (1366 bytes, Fixture
++    Store). Layout pinned against that capture and the
++    buy it enabled (Dwarven War Helm oid 8512, server
++    text witnessed):
++
++        'GMP' + u16 (0x0004 in the capture; unpinned)
++        then 'GMA' item records, variable length:
++          +3 grid x (BYTE), +4 grid y (BYTE)
++          +5 item oid u32 LE, high bit set on the wire
++             (roster form = raw & 0x7fffffff)
++          +9 base-item type (BYTE; 17 helm, 14, 56 large
++             shield, 16 armor in the capture)
++          custom name inline later in the record when
++          present (first printable run >= 4 chars)
++
++    Records are located by their 'GMA' signature; each
++    record's slice runs to the next signature (or the
++    tail's end). Returns a list of
++    {"object_id", "wire_oid", "grid": [x, y],
++     "base_item", "name": str | None}, or None when the
++    tail is not a repository record. A 'GMA' byte run
++    inside item data could false-positive; the oid/grid
++    sanity checks (high bit set, oid nonzero, record at
++    least 10 bytes) are the guard, and the capture's 20
++    records all pass them."""
++    if len(raw) < 5 or raw[:3] != b"GMP":
++        return None
++    starts = []
++    at = raw.find(b"GMA", 5)
++    while at >= 0:
++        starts.append(at)
++        at = raw.find(b"GMA", at + 3)
++    items = []
++    for i, start in enumerate(starts):
++        stop = starts[i + 1] if i + 1 < len(starts) \
++            else len(raw)
++        rec = raw[start:stop]
++        if len(rec) < 10:
++            continue
++        (wire_oid,) = struct.unpack_from("<I", rec, 5)
++        if not wire_oid & 0x80000000 \
++                or not wire_oid & 0x7FFFFFFF:
++            continue
++        name = None
++        run_start = None
++        for j in range(10, len(rec) + 1):
++            b = rec[j] if j < len(rec) else 0
++            if 0x20 <= b < 0x7F:
++                if run_start is None:
++                    run_start = j
++            else:
++                if run_start is not None \
++                        and j - run_start >= 4:
++                    name = rec[run_start:j].decode("ascii")
++                    break
++                run_start = None
++        items.append({
++            "object_id": wire_oid & 0x7FFFFFFF,
++            "wire_oid": wire_oid,
++            "grid": [rec[3], rec[4]],
++            "base_item": rec[9],
++            "name": name})
++    return items or None
++
++
+ def parse_object_update(payload: bytes):
+     """Parse one server -> client game-object update
+     message (P 05 01), given with its 7-byte message
+@@ -901,6 +969,10 @@ def parse_object_update(payload: bytes):
+          "mask", "position": (x, y) | None,
+          "target": (x, y) | None}
+         {"kind": "player_update", "object_id", "wire_oid"}
++        {"kind": "repository_items", "record_type",
++         "tail_len", "tail_hex", "strings", "items"}
++         (0x47 'GMP'/'GMA' contents record, decoded by
++         parse_repository_items; raw tail retained)
+         {"kind": "unparsed_tail", "record_type", "tail_len",
+          "tail_hex", "strings"}  (walk stopped early;
+          tail_hex is the FULL tail, uncapped - the
+@@ -943,6 +1015,17 @@ def tail(at):
+                         "text": raw[run_start:i].decode(
+                             "ascii")})
+                 run_start = None
++        items = parse_repository_items(raw)
++        if items is not None:
++            # Repository contents (store/container open):
++            # item oids surface decoded; the raw tail is
++            # retained alongside as the fixture.
++            return {"kind": "repository_items",
++                    "record_type": raw[0],
++                    "tail_len": len(raw),
++                    "tail_hex": raw.hex(),
++                    "strings": strings,
++                    "items": items}
+         return {"kind": "unparsed_tail",
+                 "record_type": raw[0] if raw else None,
+                 "tail_len": len(raw),
+diff --git a/src/nwn_dm_mcp/server.py b/src/nwn_dm_mcp/server.py
+index 00f454e..e1176c1 100644
+--- a/src/nwn_dm_mcp/server.py
++++ b/src/nwn_dm_mcp/server.py
+@@ -582,6 +582,23 @@ def _unparsed_tail_lines(snap):
+                     for x in strs))
+     return lines
+ 
++def _repository_items_lines(snap):
++    """Decoded (5, 1) repository contents (store/container
++    open): item oids surface directly for buy/sell/pickup
++    verbs - no hex archaeology per open."""
++    repo = snap["stream"].get("repository_items")
++    if not repo or not repo.get("items"):
++        return []
++    lines = [f"Repository items ({len(repo['items'])}, "
++             f"{repo['age_s']} s ago):"]
++    for it in repo["items"]:
++        name = f" {it['name']!r}" if it.get("name") else ""
++        lines.append(
++            f"- item {it['object_id']}{name} "
++            f"grid {tuple(it['grid'])} "
++            f"base_item {it['base_item']}")
++    return lines
++
+ 
+ def tool_dm_perception(args):
+     """The DM session's perception: the same snapshot
+@@ -674,6 +691,7 @@ def tool_dm_perception(args):
+         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+         f"module_loaded_sent="
+         f"{snap['stream'].get('module_loaded_sent')}.")
++    lines.extend(_repository_items_lines(snap))
+     lines.extend(_unparsed_tail_lines(snap))
+     lines.append(
+         "Witness note: server texts are the (18, 0x0b) "
+@@ -1447,6 +1465,7 @@ def tool_player_perception(args):
+         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+         f"module_loaded_sent="
+         f"{snap['stream'].get('module_loaded_sent')}.")
++    lines.extend(_repository_items_lines(snap))
+     lines.extend(_unparsed_tail_lines(snap))
+     lines.extend(_perception_area_directory_lines())
+     return _text("\n".join(lines))
+diff --git a/src/nwn_dm_mcp/session.py b/src/nwn_dm_mcp/session.py
+index 4c7bcf5..ea08887 100644
+--- a/src/nwn_dm_mcp/session.py
++++ b/src/nwn_dm_mcp/session.py
+@@ -460,6 +460,10 @@ def __init__(self):
+         # = the server never sent it (replication gate).
+         self.object_stream_unparsed = {}
+         self.object_stream_unparsed_samples = deque(maxlen=10)
++        # Latest decoded (5, 1) repository contents
++        # (store/container open): {"received_at", "items"}
++        # with item oids from parse_repository_items.
++        self.repository_items = None
+         # Recent (5, 1) UpdateObject records carrying a
+         # mask-0x40 group, kept as witness events for the
+         # interaction verbs: {received_at, object_id, mask,
+@@ -564,6 +568,10 @@ def connect(self, host: str, port: int, account: str,
+         # = the server never sent it (replication gate).
+         self.object_stream_unparsed = {}
+         self.object_stream_unparsed_samples = deque(maxlen=10)
++        # Latest decoded (5, 1) repository contents
++        # (store/container open): {"received_at", "items"}
++        # with item oids from parse_repository_items.
++        self.repository_items = None
+         self.object_update_events = deque(maxlen=100)
+         self.stream_ticks = 0
+         self._area_loaded_sent = False
+@@ -1217,6 +1225,11 @@ def _record_object_stream(self, payload: bytes):
+                 if not records:
+                     continue
+                 for rec in records:
++                    if rec["kind"] == "repository_items":
++                        self.repository_items = {
++                            "received_at": now,
++                            "items": rec["items"]}
++                        continue
+                     if rec["kind"] == "unparsed_tail":
+                         rt = rec["record_type"]
+                         self.object_stream_unparsed[rt] = \
+@@ -1456,7 +1469,15 @@ def perception_snapshot(self) -> dict:
+                            self._module_loaded_sent,
+                        "unparsed_tails_5_1": unparsed,
+                        "unparsed_tail_samples":
+-                           unparsed_samples},
++                           unparsed_samples,
++                       "repository_items": (
++                           {"age_s": round(
++                               now - self.repository_items[
++                                   "received_at"], 1),
++                            "items": self.repository_items[
++                                "items"]}
++                           if self.repository_items
++                           else None)},
+         }
+ 
+     def roster_snapshot(self) -> list:
+diff --git a/tests/test_repository_items.py b/tests/test_repository_items.py
+new file mode 100644
+index 0000000..686958a
+--- /dev/null
++++ b/tests/test_repository_items.py
+@@ -0,0 +1,128 @@
++#!/usr/bin/env python3
++"""Repository GMA item decode test: the fixture is the
++live 2026-12-10 store-open (5, 1) tail (type 0x47,
++1366 bytes, Fixture Store on pack fd4068a8), captured
++whole by the PR #49 capture build. Ground truth: the
++buy fired from the hand-decoded oid 8512 (grid 2,0)
++was witnessed twice in server text ("Glimmer
++Beausoleil has bought Dwarven War Helm from Fixture
++Store"), and the hand decode listed 20 items with oids
++8484, 8506-8508, 8511-8513, 8519-8526, 8531-8535.
++
++Run: python3 tests/test_repository_items.py
++"""
++import os
++import sys
++
++sys.path.insert(0, os.path.join(
++    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
++    "src"))
++
++from nwn_dm_mcp.protocol import (  # noqa: E402
++    parse_object_update, parse_repository_items)
++from nwn_dm_mcp.session import PlayerSession  # noqa: E402
++
++STORE_TAIL = bytes.fromhex(
++    "474d500400474d410000412100801100000021002d2d170e2323000000000000"
++    "0000fc760001030000000100000000000000000000000000ff00000000000000"
++    "00474d4102004021008011000000170000000000230000000000000000001000"
++    "00004477617276656e205761722048656c6d0300000001000000000000000000"
++    "00000000ff0000000000000000474d410400572100801100000009000107130f"
++    "0008000000000000000031320000110000000100000000000000000000000000"
++    "ff0000000000000000474d410600562100801100000005000107171700080000"
++    "00000000000032320000110000000100000000000000000000000000ff000000"
++    "0000000000474d41080055210080110000000b0001070b0b1b1b000000000000"
++    "000033320000110000000100000000000000000000000000ff00000000000000"
++    "00474d4100025421008011000000020001073232000800000000000000003032"
++    "0000110000000100000000000000000000000000ff0000000000000000474d41"
++    "02025321008011000000010015071310020200000000000000002f3200001100"
++    "00000100000000000000000000000000ff0000000000000000474d4104024921"
++    "00800e00000039000000000000000000b3000000090000000100000000000000"
++    "000000000000ff0000000000000000474d410602482100800e0000000b000000"
++    "000000000000b3000000090000000100000000000000000000000000ff000000"
++    "0000000000474d410802472100800e0000000d000000000000000000b3000000"
++    "090000000100000000000000000000000000ff0000000000000000474d410004"
++    "3c2100800e0000000d000000000000000000b300000009000000010000000000"
++    "0000000000000000ff0000000000000000474d4102044e210080380000008d00"
++    "00000000000000000c0000004c6172676520536869656c641400000001000000"
++    "00000000000000000000ff0000000000000000474d4104044d21008038000000"
++    "750000000000000000000c0000004c6172676520536869656c64140000000100"
++    "000000000000000000000000ff0000000000000000474d4106044c2100803800"
++    "0000710000000000000000000c0000004c6172676520536869656c6414000000"
++    "0100000000000000000000000000ff0000000000000000474d4108044b210080"
++    "38000000670000000000000000000c0000004c6172676520536869656c641400"
++    "00000100000000000000000000000000ff0000000000000000474d4100064a21"
++    "008038000000460000000000000000000e060000140000000100000000000000"
++    "000000000000ff0000000000000000474d4102073b210080380000006f000000"
++    "0000000000000e060000140000000100000000000000000000000000ff000000"
++    "0000000000474d4104073a210080380000004c0000000000000000000e060000"
++    "140000000100000000000000000000000000ff0000000000000000474d410607"
++    "24210080380000000b0000000000000000000e06000014000000010000000000"
++    "0000000000000000ff0000000000000000474d4108073f210080100000000400"
++    "04000400040004000400100032000b007d000400040004000400000000000100"
++    "010000000f0e03030000ffffffffffffffffffffffffffffffffffffffffffff"
++    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
++    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
++    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff00000000"
++    "00000000000011000000416476656e7475726572277320476172620100000001"
++    "00000000000000000000000000ff0000000000000000")
++
++
++def msg(body):
++    total = 6 + len(body) + 1  # mlen excludes dir byte
++    return (bytes([0x50, 0x05, 0x01])
++            + total.to_bytes(4, "little") + body + b"\x00")
++
++
++def main():
++    assert len(STORE_TAIL) == 1366
++    items = parse_repository_items(STORE_TAIL)
++    assert items is not None and len(items) == 20, items
++    assert sorted(it["object_id"] for it in items) == [
++        8484, 8506, 8507, 8508, 8511, 8512, 8513,
++        8519, 8520, 8521, 8522, 8523, 8524, 8525,
++        8526, 8531, 8532, 8533, 8534, 8535], items
++    helm = next(it for it in items
++                if it["object_id"] == 8512)
++    assert helm["grid"] == [2, 0], helm
++    assert helm["base_item"] == 17, helm
++    assert helm["name"] == "Dwarven War Helm", helm
++    assert helm["wire_oid"] == 8512 | 0x80000000, helm
++    garb = next(it for it in items
++                if it["object_id"] == 8511)
++    assert garb["grid"] == [8, 7], garb
++    assert garb["name"] == "Adventurer's Garb", garb
++    shields = [it for it in items
++               if it["name"] == "Large Shield"]
++    assert sorted(it["object_id"] for it in shields) == [
++        8523, 8524, 8525, 8526], shields
++
++    # Through the (5, 1) walk: a repository_items record,
++    # raw tail retained, no unparsed_tail census entry.
++    recs = parse_object_update(msg(STORE_TAIL))
++    assert len(recs) == 1, recs
++    assert recs[0]["kind"] == "repository_items", recs
++    assert recs[0]["tail_hex"] == STORE_TAIL.hex(), recs
++    assert len(recs[0]["items"]) == 20, recs
++
++    # Session snapshot surfaces the items for the verbs.
++    s = PlayerSession()
++    s._handle_data_payload(msg(STORE_TAIL))
++    snap = s.perception_snapshot()
++    repo = snap["stream"]["repository_items"]
++    assert repo is not None and len(repo["items"]) == 20, snap
++    assert snap["stream"]["unparsed_tails_5_1"] == {}, snap
++
++    # Non-repository tails stay unparsed; a GMP header
++    # with no sane GMA record decodes to None, not items.
++    assert parse_repository_items(b"\x47" + b"\x00" * 50) \
++        is None
++    assert parse_repository_items(
++        b"GMP\x04\x00GMA" + b"\x00" * 20) is None
++
++    print("test_repository_items: PASS")
++    return 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
