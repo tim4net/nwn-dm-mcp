@@ -38,6 +38,9 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_cast_spell,
                        build_input_change_door_state,
                        build_input_examine,
+                       build_gui_container_open,
+                       build_gui_container_page,
+                       build_inventory_pickup,
                        build_input_memorize_spell,
                        build_input_rest,
                        build_input_use_object,
@@ -54,6 +57,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_character_list, parse_chat_message,
                        parse_client_area,
                        parse_feedback_message, parse_frame,
+                       parse_oid_flag_reply,
                        parse_object_update,
                        parse_play_module_character)
 
@@ -1792,6 +1796,10 @@ class PlayerSession(DMSession):
         # EXAMINE_REPLY_KINDS); the body is the fixture
         # source for the reply layouts (INTERACT.md).
         self.examine_replies = []
+        # Loot-family replies (census #41): (25, 1)
+        # container status + (12, 5) pickup, dicts
+        # {major, minor, parsed, body, at}.
+        self.loot_events = []
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -1811,6 +1819,7 @@ class PlayerSession(DMSession):
         self.login_replies = []
         self.levelup_events = []
         self.examine_replies = []
+        self.loot_events = []
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -2009,6 +2018,76 @@ class PlayerSession(DMSession):
         self._raw_queue.put(
             build_input_change_door_state(object_id, animation))
 
+    # ------------------------------------------------------------ loot
+
+    def _loot_witnessed(self, major, minor, object_id,
+                        send, timeout):
+        self._check_in_world("loot")
+        t0 = time.time()
+        send()
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            events = [e for e in self.loot_events
+                      if e["at"] >= t0
+                      and (e["major"], e["minor"])
+                      == (major, minor)]
+            for e in events:
+                parsed = e["parsed"] or {}
+                if parsed.get("object_id") in (
+                        object_id & 0xFFFFFFFF,
+                        object_id & 0x7FFFFFFF):
+                    return {"witnessed": True,
+                            "reply": parsed,
+                            "elapsed_s": round(
+                                time.time() - t0, 1)}
+            if time.time() >= deadline:
+                return {"witnessed": False, "reply": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1),
+                        "other_replies": [
+                            e["parsed"] for e in events]}
+            time.sleep(0.1)
+
+    def container_open_witnessed(self, object_id: int,
+                                 timeout: float = 4.0) -> dict:
+        """Open (or, with OBJECT_INVALID, close) a
+        container GUI (wire (25, 1); census #41) and
+        watch for the (25, 1) status reply naming it.
+        The reply carries no contents - those ride the
+        undecoded repository update in the (5, 1)
+        stream. No reply is not proof of failure."""
+        return self._loot_witnessed(
+            0x19, 0x01, object_id,
+            lambda: self._raw_queue.put(
+                build_gui_container_open(object_id)),
+            timeout)
+
+    def container_page(self, next_page: bool = True):
+        """Turn the open container's page (wire
+        (25, 2)/(25, 3)). No direct reply pinned."""
+        self._check_in_world("turn a container page")
+        self._raw_queue.put(
+            build_gui_container_page(next_page))
+
+    def pickup_witnessed(self, item_id: int,
+                         container_id: int = OBJECT_INVALID,
+                         x: int = 0, y: int = 0,
+                         timeout: float = 8.0) -> dict:
+        """Take an item (wire (12, 5); census #41):
+        queues AddPickUpItemActions - the creature
+        walks to the item and loots it into grid
+        (x, y). Watches for the (12, 5) reply naming
+        the item; the walk makes this slower than a
+        queue witness, hence the longer default. No
+        reply is not proof of failure - witness the
+        inventory/.bic."""
+        return self._loot_witnessed(
+            0x0C, 0x05, item_id,
+            lambda: self._raw_queue.put(
+                build_inventory_pickup(
+                    item_id, container_id, x, y)),
+            timeout)
+
     # ------------------------------------------------------------ cast + rest
 
     def rest(self):
@@ -2205,6 +2284,22 @@ class PlayerSession(DMSession):
                     "body": payload[off + 7:off + total],
                     "at": time.time()})
 
+    def _record_loot(self, payload: bytes):
+        """Record the loot-family replies: (25, 1)
+        container status and (12, 5) pickup, each
+        OBJECTID + fragment BOOL (protocol.
+        parse_oid_flag_reply), for the witnessed
+        container/pickup methods to judge."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or (maj, mino) not in ((0x19, 0x01),
+                                               (0x0C, 0x05)):
+                continue
+            body = payload[off + 7:off + total]
+            self.loot_events.append({
+                "major": maj, "minor": mino,
+                "parsed": parse_oid_flag_reply(body),
+                "body": body, "at": time.time()})
+
     def _record_login_replies(self, payload: bytes):
         """Record the login family's verdict messages:
         (02, 05) Confirm, (02, 06) Deny, (02, 12)
@@ -2228,6 +2323,7 @@ class PlayerSession(DMSession):
         self._record_object_stream(payload)
         self._record_levelup(payload)
         self._record_examine_replies(payload)
+        self._record_loot(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
