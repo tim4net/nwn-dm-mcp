@@ -1227,7 +1227,9 @@ class DMSession:
                                 "received_at": now,
                                 "record_type": rt,
                                 "tail_len": rec["tail_len"],
-                                "tail_hex": rec["tail_hex"]})
+                                "tail_hex": rec["tail_hex"],
+                                "strings": rec.get(
+                                    "strings", [])})
                         continue
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
@@ -1422,6 +1424,7 @@ class DMSession:
                 "record_type": e["record_type"],
                 "tail_len": e["tail_len"],
                 "tail_hex": e["tail_hex"],
+                "strings": e.get("strings", []),
                 "age_s": round(now - e["received_at"], 1)}
                 for e in self.object_stream_unparsed_samples]
         return {
