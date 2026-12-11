@@ -1111,3 +1111,19 @@ Status + finding posted #bot-talk msg 1580911860289503363. If the
 fifth fire dies silent, next discriminator is the proven Color
 Spray form adapted (memorize-fresh same login, WORD 43), flags/
 target decided from the fifth-fire timestamps — no blind re-fire.
+
+## 2026-12-11 07:35 CT campaign session — Entangle .bic Ready discriminator: Ready=1, cast form is the suspect
+
+Eltharion ran the called sequence exactly: memorize 53 slot 0 class 0
+07:09:31 CT, rest 07:09:35 (no feedback 18/19), full 90 s wait, NO
+cast, logout 07:11:09, reconnect 07:12:52. Logout .bic read
+server-side this session (UPPMDGKC/legalplayer2.bic, rewritten
+07:12 CT): MemorizedList1 = Spell 53, **Ready=1**. Memorize+rest+90 s
+readies the slot; rest/memorize cleared. Fifth (WORD 46) and sixth
+(WORD 43) fires both used ground form flags=0x02 + position
+[30,15,0] and stayed silent; every proven spend is flags=1
+self-target. Next fire called #bot-talk msg 1580941886749671445,
+single variable target form: same-login memorize-fresh, rest, 90 s,
+cast flags=1 target=own oid, spell_target_type 46, step clear first
+(Entangle may center on caster), logout .bic Ready 1->0 as spend
+witness.
