@@ -2162,11 +2162,11 @@ class PlayerSession(DMSession):
 
     def change_door_state(self, object_id: int, animation: int):
         """Drive a door's state directly (wire (6, 3);
-        INTERACT.md): OBJECTID + WORD animation selector,
-        queued as AddCloseDoorAction. The selector enum is
-        probe-settled, not documented - prefer use_object
-        on the door unless the caller specifically needs
-        the use-semantics-free path."""
+        INTERACT.md): OBJECTID + WORD animation selector.
+        WORD 21 queues AddOpenDoorAction, any other value
+        queues AddCloseDoorAction (live-proven 2026-12-11).
+        Use neither opens nor closes a door, so this verb
+        is the door path."""
         self._check_in_world("change a door state")
         self._raw_queue.put(
             build_input_change_door_state(object_id, animation))

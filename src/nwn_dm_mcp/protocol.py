@@ -1429,10 +1429,13 @@ def build_input_use_object(object_id: int,
 def build_input_change_door_state(object_id: int,
                                   animation: int) -> bytes:
     """ChangeDoorState (6, 3): OBJECTID + WORD animation
-    selector; the handler queues AddCloseDoorAction with
-    that selector. Which WORD values mean open vs close
-    is not in the registry - probe-settled (INTERACT.md).
-    Length-fielded with the trailing zero byte."""
+    selector. WORD 21 (0x15) queues AddOpenDoorAction;
+    every other value queues AddCloseDoorAction (handler
+    cmp $0x15, pinned desk-side and live-proven 2026-12-11:
+    WORD 21 opened merchants door 0x1989, bridge inspect
+    open:0 -> open:1; 0/1/2/3/204/205/206 close-or-nothing,
+    Use neither opens nor closes). Length-fielded with the
+    trailing zero byte."""
     return build_message(0x06, 0x03,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + struct.pack("<H", animation & 0xFFFF)
