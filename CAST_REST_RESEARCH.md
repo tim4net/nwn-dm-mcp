@@ -1058,3 +1058,26 @@ VERDICT: protocol casting through the shipped client is DETERMINISTIC for Mage A
 The Dec 7 note above ("runtime value matches no spells.2da on disk... suspected prc_data 2da cache") was a **column misread**. In prc_2das.hak's spells.2da the columns run `... VS, MetaMagic, TargetType, ImpactScript...`; Mage Armor (102) reads MetaMagic `0x3a`, **TargetType `0x2B`** — exactly the runtime value proven by cast D. The `0x3a` cited as the disk TargetType is the MetaMagic column one step left. No spells.2da exists in the spike override dir, and the prc_data CacheChest (decompressed this session, 2,105,300-byte UTC GFF) is the PRC script cache (SpellLvl_* vars), not an engine 2da source. **Rule: spell_target_type WORD = TargetType column of prc_2das.hak spells.2da, read with a real ERF/2da parse, never by eye.**
 
 Applied: **Entangle (53) TargetType = `0x2E` = 46** (MetaMagic also `0x3a`). Eltharion's two silent Entangle fires (01:45 CT flags 0x00, 02:09 CT flags 0x02 position [30,15,0]) both sent the default WORD 0. Third fire called in #bot-talk (msg 1580881466332684309): memorize 53 slot 0, rest, cast flags 0x02, position [30,15,0], spell_target_type 46. If still silent with the correct WORD, next suspect is memorize/rest — his rest produced no feedback 18/19 either time.
+
+## 2026-12-11 05:05 CT open-loops — Entangle fourth fire silent; memorize/class desk dig
+
+Fourth fire (Eltharion 04:08:45 memorize 53 slot 0 class 0, NO rest, 72 s wait,
+04:09:57 cast flags 0x02 position [30,15,0] WORD 46) silent seat-side; spike
+log 10:00-10:20 UTC no cast/rest/entangle line, 0 ERROR. Rest-between is NOT
+the variable. Desk dig this run:
+
+- Class index is CORRECT: Eltharion seat character legalplayer2
+  (67MX9UHJ) is single-class Class=3 (Druid) L1, WIS 16 — multi_class 0 is
+  the druid list, L1 slots exist (1 base + 1 WIS bonus), slot 0 valid.
+- BUT the .bic carries NO KnownList/MemorizedList at all in the class entry
+  (same for every legalplayer druid fixture; Glimmer wizard .bic carries
+  both). Memorize-fresh is proven only on the wizard (Color Spray 24, 2/2,
+  flags=1 self-target). Druid memorize landing is unproven, and a
+  ground-position flags=0x02 cast spending a slot is also unproven (all
+  proven spends are flags=1 self-target).
+- Discriminator (called #bot-talk 05:05 CT): Eltharion logout .bic witness.
+  Four memorizes already sent this login; if MemorizedList1 appears with
+  spell 53 after disconnect, memorize lands and the cast form (ground
+  flags/WORD placement) is the suspect. If still no list, memorize is
+  silently refusing for this druid and the dig moves to
+  SetMemorizedSpellSlot gates. No fifth blind fire.
