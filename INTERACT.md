@@ -187,16 +187,18 @@ There is no separate open verb. A door is a Use target
 (internal type 10, above): `AddUseObjectAction` on a
 door is the GUI's open path. The dedicated door verb is
 **ChangeDoorState (6, 0x03)**: handler case @0x666900
-reads OBJECTID + a WORD animation selector, checks
-overflow/underflow, and queues
-`CNWSObject::AddCloseDoorAction(target, animation)`
-@0x666965 after an `ActionManager` call. Which WORD
-values mean open vs close (vs the door's other
-animations) is unknown — the registry carries the field
-but not the enum. Use-on-door is therefore the primary
-route; ChangeDoorState is a refinement for when a seat
-must drive a door *without* the use semantics (no
-OnUsed, no click event).
+reads OBJECTID + a WORD selector, checks
+overflow/underflow, `ActionManager(2)`, then compares
+the WORD against **0x15 (21)** @0x666950: WORD 21
+branches to `CNWSObject::AddOpenDoorAction(target, 1)`
+@0x562880 (call @0x667643); every other value falls
+through to `AddCloseDoorAction(target, 1)` @0x562900
+(call @0x666965). The group-input handler
+(`HandlePlayerToServerGroupInputMessage`) has the
+identical `cmp $0x15` @0x65c4b8, flag 0. So the
+selector is not an animation enum at all: **21 opens,
+anything else closes** (pinned desk-side 2026-12-11;
+live WORD-21 fire called the same day).
 
 Measured 2026-12-11 (merchants door 0x1989, bridge
 inspect `open:`/`locked:` as the server-side witness):
@@ -208,8 +210,11 @@ and WORD 205 (`ANIMATION_DOOR_OPEN1` in the NWScript
 constants; Eltharion fire 13:53 CT from (35,21)) also
 left it `open:0` (row 475). So the NWScript animation
 constants are not the ChangeDoorState selector enum,
-at least not at 205. Still to sweep: 206, then 204
-semantics, then aged-seat Use on the closed door.
+at least not at 205. WORD 206 (row 476) and WORD 204
+(row 477) also left it closed, and aged-seat plain
+`player_use` on the closed door (14:16 CT, row 478)
+did not open it — Use neither opens nor closes from a
+protocol seat. The open selector is WORD 21 (above).
 Party verbs measured the same day: invite (14/9) +
 accept (14/11) + party_say (9/6) proven both
 directions cross-area; party leave (14/7, needs a
