@@ -121,7 +121,8 @@ def main():
             "player_pickup",
             "player_store", "player_inventory",
             "player_party_list", "player_party_leave",
-            "player_party_kick", "player_follow",
+            "player_party_kick", "player_party_say",
+            "player_follow",
             "player_unmemorize", "player_respawn",
         }, names
         code, resp = post(port, {
