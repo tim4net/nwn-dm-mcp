@@ -1555,3 +1555,55 @@ no live verification yet - deploy to the glimmer
 seat, gui_close -> gui_open + chest open, and the
 GRA/GCA oids should surface direct (sell/pickup
 close-out rides that).
+
+## Gui-open fragment pass (2026-12-11 ~01:52 CT, Arc 1 session): gui_open was sending CLOSE — fragment header ate the BOOL
+
+Desk-only (spike binary /tmp/nwserver.bin on xps-1,
+md5 0fa8c362, objdump; no seat taken). Why #51 live
+check proved M but GRA/GCA never surfaced, and chest
+Use + (25,1) gave no GCA / no (25,1) status:
+
+- ReadBOOL @0x3f93a0 = ReadUnsigned(1) -> ReadBits
+  @0x3f90e0 -> ReadBit @0x3f8ca0 at cursor 0x5c, mask
+  1<<(7-cursor). SetReadMessage @0x3f93d0 first reads
+  3 bits (ReadBYTE(3,1)) = the fragment bit-count
+  header (pass 22), so the cursor starts handler
+  reads at bit 3: first BOOL = mask 0x10, second
+  0x08, third 0x04. Top 3 bits of frag[0] are the
+  count B = 3 + BOOLs, never data.
+- Our builders put the first BOOL at mask 0x80.
+  gui_open sent 0x80 = count 4, BOOL bit3 = 0 ->
+  HandlePlayerToServerGuiInventoryMessage @0x659970
+  read open=false -> SetOpen(0,1). gui_close sent
+  0x00 = count 0, BOOL 0 -> also close. The inventory
+  GUI (player+0x98, open flag +8) was closed by the
+  first gui_close and never reopened;
+  WriteGameObjUpdate_MajorGUIPanels @0x5c63c0 gates
+  both inventory GUIs on +8 == 1, so GRA/GIA and the
+  container GCA (container GUI hangs off the
+  inventory GUI at +0x18; (25,1) @0x659cb0 SetOpen
+  sets its oid correctly) were all suppressed. Store
+  M rides MinorGUIPanels, hence M alone proved.
+- Correct fragment bytes: 1 BOOL true 0x90 / false
+  0x80 (matches the equip-reply fixture fragment
+  0x90 already in tests); 2 BOOLs count 5 (0xA0 base,
+  masks 0x10/0x08); 3 BOOLs count 6 (0xC0 base).
+  MessageReadUnderflow @0x3f9c70 only requires
+  cursor >= declared count, which is why the bogus
+  bytes never bailed — they silently read false.
+
+Shipped (stacked on #51): fragment_byte(bools)
+helper; gui_open/close/panel, inventory toggle
+has-swap, and use_item has-sub/target/position now
+encode through it (use_item all-set 0xE0 -> 0xDC;
+the old byte read all three BOOLs false). UseObject
+bit_byte forms (0x00/0x40/0x80) and WalkTo bool_bits
+are NOT changed: they are live-proven as sent and
+read as both-BOOLs-false — left_click/close_inventory
+semantics under the corrected masks (true left-click
+= 0xA8) are a separate live probe, recorded here,
+not silently flipped. Suite + revert proof in PR.
+Honest limits: no live verification yet — deploy to
+the glimmer seat, gui_close (0x80) -> gui_open
+(0x90) + chest (25,1), GRA/GCA should surface and
+sell/pickup close out.
