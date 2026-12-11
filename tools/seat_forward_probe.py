@@ -121,13 +121,17 @@ def row_age_secs(account):
     try:
         shutil.copy(DB_SRC, tmp)
         con = sqlite3.connect("file:%s?mode=ro" % tmp, uri=True)
+        # MAX, not fetchone: an account can carry several location rows
+        # (one per area/charname; glimmer held a Dec 4 Hall row beside
+        # her Square row on 2026-12-10), and an unordered fetchone
+        # returned the stale one -- a false zombie on a healthy seat.
         cur = con.execute(
-            "SELECT updated_at FROM arc1_player_location WHERE account = ?",
+            "SELECT MAX(updated_at) FROM arc1_player_location WHERE account = ?",
             (account,),
         )
         row = cur.fetchone()
         con.close()
-        if not row:
+        if not row or not row[0]:
             return None
         # updated_at is UTC "YYYY-MM-DD HH:MM:SS".
         import calendar
