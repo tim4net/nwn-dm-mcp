@@ -1081,3 +1081,11 @@ the variable. Desk dig this run:
   flags/WORD placement) is the suspect. If still no list, memorize is
   silently refusing for this druid and the dig moves to
   SetMemorizedSpellSlot gates. No fifth blind fire.
+
+Discriminator result (05:10 CT): Eltharion disconnected clean, logout .bic
+(UPPMDGKC/legalplayer2.bic — NOT the 67MX9UHJ copy read first; XP 4126 vs
+3026, class/WIS identical) shows MemorizedList1 count=1, Spell 53,
+Ready=0. Memorize LANDS for the druid; the slot never readied. Fourth fire
+had no rest (Ready=0 expected); fires 1-3 cast seconds after rest-send
+with no 18/19 witness. Prime: cast before rest completion re-readied the
+slot. Fifth fire called: memorize, rest, full 90 s wait, cast.
