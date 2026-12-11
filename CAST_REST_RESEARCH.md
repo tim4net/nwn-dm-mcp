@@ -1146,3 +1146,20 @@ flags=0x02 spends — every ground fire lacked a logout Ready read.
 Next discriminator: memorize, rest, 90 s, ground cast flags=0x02
 [30,15,0] WORD 46, logout Ready read. Ready=0 closes AoE cast
 form; Ready=1 pins ground form as the refusal.
+
+## 2026-12-11 10:40 CT open-loops — spell-like (6,0x23) root cause: innate SLA list gate
+
+Eltharion fired player_cast_spell_like spell_id 32 (potion Cure
+Light item-cast) 10:18:20 CT post-settle; logout .bic potion
+StackSize still 3, HP 8/10 — no execution. Desk dig on the spike
+binary copy (/tmp/nwserver.bin xps-1): handler (6,0x23) calls
+AddUseTalentOnObjectActions(0, spell_id, target, 0xfe, INVALID,
+-1, caster_level, 0) @0x666610; arg5 INVALID / arg6 -1 routes to
+AddCastSpellActions with arg2=0xfe @0x475480. In
+AddCastSpellActions, arg2==0xfe branches @0x462f4c to 0x463438:
+GetIsInSpellLikeAbilityList(spell_id); false jumps to silent
+return 0 @0x463053 — nothing queues. Item-granted cast spells
+are not in the creature innate SLA list, so (6,0x23) refuses
+pre-queue for potion/wand casts. Item cast must ride use_item
+(6,9); use_item/drop/walk remain the queued-action gap, next dig
+is the use_item handler validation by the same method.
