@@ -242,6 +242,37 @@ sits in invite registration / +0x7d0 state (or the
 party_list read lying), not the accept minor/framing;
 partyinspect pack c8ac5487 decides.
 
+Invite registration pinned 2026-12-11 15:40 CT
+(spike binary, xps-1) — **the accept window is
+30 s, and expiry explains every restore failure.**
+CNWSFaction::InviteMember @0x584fa0 (invitee oid,
+inviter oid): invitee SetInvitedToParty(1)
+(creature+0x7d4=1, world-time stamp +0x7d8/+0x7dc),
+invitee+0x7d0 = inviter oid, and the inviter's
+InvitationsOffered list (creature+0x7e0) gains the
+invitee oid with a world-time stamp. Reply gates
+re-read: inviter's offered list must contain the
+accepter AND accepter+0x7d0 == inviter oid.
+GetIsInInvitationsOffered @0x497e90 prunes the
+entry and returns 0 when its age exceeds 0x7530 =
+30,000 ms (age <= 30 s returns 1). Restore accepts
+landed ~33/47/53/88 s after their invites — all
+past 30 s, all pruned at the Reply check, accept
+returning 0 silently with no cleanup (invitee
++0x7d4 stays 1 until CleanInvitationLists). The
+13:40 party witness that closed had its accept
+inside the window. Procedure: invite and accept
+must land seconds apart (pre-arm the accept, fire
+on the invite post), well under 30 s; a tight
+round needs no partyinspect install first — the
+pack only decides if a sub-30 s accept still
+reads short. Invite gates re-read: either
+creature+0x7d4 nonzero refuses feedback 0x22;
+target GetNumInvited (target+0x7e0 offered-list
+count) nonzero refuses 0x23; ignored-list
+(+0x7e8, 60 s prune) and non-singleton target
+faction divert before InviteMember.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare
