@@ -1163,3 +1163,30 @@ are not in the creature innate SLA list, so (6,0x23) refuses
 pre-queue for potion/wand casts. Item cast must ride use_item
 (6,9); use_item/drop/walk remain the queued-action gap, next dig
 is the use_item handler validation by the same method.
+
+## 2026-12-11 11:05 CT campaign session — use_item (6,9) root cause: origin Vector queues a walk
+
+Rig fire (10:10 session) sent player_inventory use_item property 0
+with no target and no position; potion StackSize stayed 3. Desk dig
+on /tmp/nwserver.bin (xps-1): handler case @0x666fa0 reads item
+OBJECTID, BYTE property index, optional BYTE subproperty, optional
+target OBJECTID (read @0x6675c5 then discarded — UseItem always
+receives target=INVALID), optional Vector position defaulting to
+(0,0,0); overflow/underflow gate, ActionManager(1), then
+CNWSCreature::UseItem @0x474f20 (feedback 23 if it returns 0).
+UseItem gates: item resolves, ownership (item+0x3c0 vs creature+8),
+CanUseItem, GetActiveProperty(property) non-null, property type
+15 = cast-spell (0x37/0x46/0x50 are other verbs, else return 0).
+Type 15 calls AddItemCastSpellActions @0x452680, which resolves
+the spell via the property, ComputeSpellRange, and compares
+creature-to-Vector distance against range: in range queues
+item-cast actions (17/19/16/46 family); OUT of range @0x452dc0
+queues AddMoveToPointAction @0x452e21 FIRST with the cast behind
+it. No position = Vector (0,0,0), ~64 units from the Hall dais —
+the cast sat behind a walk protocol seats never drain. Not a
+validation refusal; same family as far-Use. Fix shape: send
+position = own feet (has-position BOOL); target_id is useless
+(handler discards it). Eltharion called 11:05 CT to fire the
+single-variable discriminator (potion, property 0, position own
+feet, logout .bic StackSize witness); Glimmer called to make the
+tool require/default position and warn target_id is discarded.
