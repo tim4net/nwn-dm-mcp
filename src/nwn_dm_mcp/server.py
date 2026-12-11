@@ -1985,6 +1985,37 @@ def tool_player_respawn(args):
     return _text("\n".join(lines))
 
 
+def tool_player_door_state(args):
+    try:
+        oid = int(args.get("object_id"))
+        animation = int(args.get("animation"))
+    except (TypeError, ValueError):
+        raise ToolError("player_door_state needs integer "
+                        "'object_id' (the door's game "
+                        "object id) and integer "
+                        "'animation' (the WORD selector; "
+                        "the open/close enum is "
+                        "probe-settled, INTERACT.md)")
+    if not 0 <= animation <= 0xFFFF:
+        raise ToolError("'animation' must fit a WORD "
+                        "(0..65535)")
+    try:
+        CTX.player.change_door_state(oid, animation)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "ChangeDoorState sent on the player session "
+        f"(wire message 6/03, door object 0x{oid:08x}, "
+        f"animation WORD {animation}). The handler "
+        "queues AddCloseDoorAction with that selector; "
+        "there is no reply frame and no queue witness. "
+        "Witness the door state server-side (bridge "
+        "inspect open:/locked:) or in the object "
+        "stream. Live evidence 2026-12-11: player_use "
+        "on an already-open door walks to it but does "
+        "not close it, so closing rides this verb.")
+
+
 def tool_player_cast(args):
     try:
         spell_id = int(args.get("spell_id"))
@@ -3086,6 +3117,37 @@ TOOLS = [
             },
         },
         "handler": tool_player_respawn,
+    },
+    {
+        "name": "player_door_state",
+        "description": "Drive a door's state directly "
+                       "from the player session (wire "
+                       "message 6/03, ChangeDoorState: "
+                       "OBJECTID + WORD animation "
+                       "selector, queued server-side "
+                       "as AddCloseDoorAction; issue "
+                       "#12). 'object_id' is the "
+                       "door's game object id; "
+                       "'animation' is the raw WORD "
+                       "selector (open/close enum "
+                       "probe-settled, INTERACT.md). "
+                       "player_use on an already-open "
+                       "door walks to it but does not "
+                       "close it (live 2026-12-11), so "
+                       "closing rides this verb. No "
+                       "reply frame; witness door "
+                       "state via bridge inspect "
+                       "open:/locked:. Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "animation": {"type": "integer"},
+            },
+            "required": ["object_id", "animation"],
+        },
+        "handler": tool_player_door_state,
     },
     {
         "name": "player_cast",

@@ -120,7 +120,7 @@ def main():
             "player_move", "player_level_up", "player_create",
             "player_use", "player_examine", "player_dialog",
             "player_dialog_reply", "player_rest",
-            "player_respawn",
+            "player_respawn", "player_door_state",
             "player_cast",
             "player_memorize",
         }, names
