@@ -2225,7 +2225,11 @@ def tool_player_invite(args):
         f"Party invitation queued on the player session "
         f"(wire message 14/9 to object 0x{oid:08x}, sent on "
         "the next hold-loop tick). The character joins when "
-        "it accepts (player_accept on its session).")
+        "it accepts (player_accept on its session) - the "
+        "accept window is 30 seconds from the invite "
+        "(server prunes InvitationsOffered older than "
+        "30,000 ms; pinned 2026-12-11), so pre-arm the "
+        "accept and fire it within seconds.")
 
 
 def tool_player_accept(args):
@@ -3288,6 +3292,10 @@ TOOLS = [
                        "14/9 carrying the invitee's game object "
                        "id; object ids come from the roster). "
                        "The character joins when it accepts. "
+                       "The accept window is 30 seconds from "
+                       "the invite (server prunes offers older "
+                       "than 30,000 ms; pinned 2026-12-11) - "
+                       "pre-arm the accept before inviting. "
                        "Requires the player session in-world.",
         "inputSchema": {
             "type": "object",
@@ -3301,6 +3309,10 @@ TOOLS = [
         "description": "Accept a party invitation on the "
                        "player session (wire message 14/11 "
                        "carrying the inviter's game object id). "
+                       "Must land within 30 seconds of the "
+                       "invite or the server has pruned the "
+                       "offer and the accept silently does "
+                       "nothing (pinned 2026-12-11). "
                        "Requires the player session in-world.",
         "inputSchema": {
             "type": "object",
@@ -3316,8 +3328,17 @@ TOOLS = [
                        "the server answers with the party "
                        "list, recorded in party_snapshot). "
                        "Waits up to 'timeout' seconds "
-                       "(default 4) for the reply. Requires "
-                       "the player session in-world.",
+                       "(default 4) for the reply. WARNING: "
+                       "the short-form reply is NOT a party-"
+                       "state witness - its last byte varies "
+                       "poll-to-poll with no state change "
+                       "(61/63/73/7e/7a/7b in one 108 s loop, "
+                       "2026-12-11), so never read it as "
+                       "formed/not-formed. Witnesses are the "
+                       "long form, player_party_say cross-"
+                       "delivery, and the partyinspect "
+                       "server read. Requires the player "
+                       "session in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {"timeout": {"type": "number"}},

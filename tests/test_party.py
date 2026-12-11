@@ -77,6 +77,24 @@ def main():
     # Tharivol had no party-send verb on their seats.
     names = {t["name"] for t in server.TOOLS}
     assert "player_party_say" in names, names
+
+    # Accept-window warning (2026-12-11): the server prunes
+    # party offers older than 30,000 ms, so every restore
+    # accept at 33/47/53/88 s silently expired. The invite
+    # and accept tool text must carry the 30-second window
+    # so the next crew pre-arms instead of relearning it.
+    desc = {t["name"]: t["description"] for t in server.TOOLS}
+    assert "30 seconds" in desc["player_invite"], desc
+    assert "30 seconds" in desc["player_accept"], desc
+
+    # Short party_list is not a witness (2026-12-11): the
+    # short-form body's last byte varied poll-to-poll
+    # (61/63/73/7e/7a/7b in 108 s) with no state change, so
+    # the tool text must say so and name the real witnesses.
+    assert "NOT a party-state witness" in \
+        desc["player_party_list"], desc
+    assert "player_party_say cross-delivery" in \
+        desc["player_party_list"], desc
     sess2 = PlayerSession()
     sess2.state = "in-world"
     saved = server.CTX.player
