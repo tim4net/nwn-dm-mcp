@@ -30,6 +30,7 @@ Tools:
                             player_examine, player_dialog,
                             player_dialog_reply,
                             player_rest, player_cast,
+                            player_cast_spell_like,
                             player_memorize
 
 Configuration is by tool argument or environment variable, never
@@ -2113,6 +2114,102 @@ def tool_player_cast(args):
     return _text("\n".join(lines))
 
 
+def tool_player_cast_spell_like(args):
+    try:
+        spell_id = int(args.get("spell_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_cast_spell_like needs "
+                        "integer 'spell_id' - the spell's "
+                        "rules id")
+    try:
+        caster_level = int(args.get("caster_level") or 0)
+        flags = int(args.get("flags") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("player_cast_spell_like numeric "
+                        "arguments must be integers: "
+                        "caster_level, flags")
+    target = args.get("target")
+    if target is not None:
+        try:
+            target = int(target)
+        except (TypeError, ValueError):
+            raise ToolError("player_cast_spell_like "
+                            "'target' must be an integer "
+                            "object id")
+    position = args.get("position")
+    if position is not None:
+        try:
+            position = tuple(float(v) for v in position)
+            if len(position) != 3:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ToolError("player_cast_spell_like "
+                            "'position' must be [x, y, z] "
+                            "numbers")
+    if flags & 0x01 and target is None:
+        raise ToolError("player_cast_spell_like flags "
+                        "HAS_TARGET (0x1) needs 'target' - "
+                        "the target's object id")
+    if flags & 0x02 and position is None:
+        raise ToolError("player_cast_spell_like flags "
+                        "HAS_POSITION (0x2) needs "
+                        "'position' - [x, y, z]")
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        settle = CTX.player.cast_spell_like_ability(
+            spell_id, caster_level, flags, target,
+            position)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    waited = (settle or {}).get("waited_s") or 0.0
+    age = (settle or {}).get("age_s")
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before:
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        f"Spell-like cast sent on the player session "
+        f"(wire message 6/23, spell {spell_id}, caster "
+        f"level {caster_level}, flags 0x{flags:02x}). "
+        f"Spec-pinned (CAST_REST_RESEARCH.md), NOT yet "
+        f"live-proven - this tool is the probe vehicle. "
+        f"This is the item/talent cast path; memorized "
+        f"spells ride player_cast (6/12)."]
+    if waited > 0:
+        age_txt = (f"{age:.1f} s after in-world entry"
+                   if age is not None else "after entry")
+        lines.append(
+            f"Post-login settle: waited {waited:.1f} s "
+            f"before sending, so the cast went out "
+            f"{age_txt} (same cast-family settle as "
+            f"player_cast).")
+    if seen:
+        lines.append(f"New server text within the watch "
+                     f"window: \"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "the send is queued regardless. Refusals on "
+            "this path are silent or feedback messages; "
+            "there is no deny frame, so no text is not "
+            "proof of failure. Witness the effect / "
+            "item charges / talent uses server-side or "
+            "in the saved .bic after logout.")
+    return _text("\n".join(lines))
+
+
 def tool_player_memorize(args):
     try:
         spell_id = int(args.get("spell_id"))
@@ -3206,6 +3303,50 @@ TOOLS = [
             "required": ["spell_id"],
         },
         "handler": tool_player_cast,
+    },
+    {
+        "name": "player_cast_spell_like",
+        "description": "Cast a spell-like ability from "
+                       "the player session's in-world "
+                       "character (wire message 6/23, "
+                       "CastSpellLikeAbility) - the item "
+                       "\"Cast Spell\" property / talent "
+                       "path, NOT the memorized-cast path "
+                       "(that is player_cast, 6/12). "
+                       "'spell_id' is the spell's rules "
+                       "id; 'caster_level' is the BYTE "
+                       "caster level the GUI sends for "
+                       "the talent/item; 'flags' selects "
+                       "the target form (0 = self, 0x1 = "
+                       "target object id in 'target', "
+                       "0x2 = ground position in "
+                       "'position'). Builder spec-pinned "
+                       "against the Input handler's read "
+                       "sequence (CAST_REST_RESEARCH.md); "
+                       "NOT yet live-proven - this tool "
+                       "is the probe vehicle. Same "
+                       "post-login settle as player_cast. "
+                       "Refusals are silent or feedback "
+                       "messages - no deny frame; witness "
+                       "the effect / item charges / "
+                       "talent uses server-side or in "
+                       "the saved .bic after logout. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_id": {"type": "integer"},
+                "caster_level": {"type": "integer"},
+                "flags": {"type": "integer"},
+                "target": {"type": "integer"},
+                "position": {"type": "array",
+                             "items": {"type": "number"}},
+                "timeout": {"type": "number"},
+            },
+            "required": ["spell_id", "caster_level"],
+        },
+        "handler": tool_player_cast_spell_like,
     },
     {
         "name": "player_memorize",

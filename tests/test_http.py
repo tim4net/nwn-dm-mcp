@@ -121,7 +121,7 @@ def main():
             "player_use", "player_examine", "player_dialog",
             "player_dialog_reply", "player_rest",
             "player_respawn", "player_door_state",
-            "player_cast",
+            "player_cast", "player_cast_spell_like",
             "player_memorize",
         }, names
         code, resp = post(port, {

@@ -41,6 +41,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_frame,
                        build_frame_multi,
                        build_input_cast_spell,
+                       build_input_cast_spell_like_ability,
                        build_input_change_door_state,
                        build_dialog_reply,
                        build_input_dialog,
@@ -2202,6 +2203,46 @@ class PlayerSession(DMSession):
         self._raw_queue.put(build_input_cast_spell(
             spell_id, multi_class, domain_level, meta_type,
             flags, target, position, spell_target_type))
+        return {"waited_s": round(waited, 1),
+                "age_s": round(age, 1) if age is not None
+                else None}
+
+    def cast_spell_like_ability(self, spell_id: int,
+                                caster_level: int,
+                                flags: int = 0,
+                                target: int = None,
+                                position: tuple = None) -> dict:
+        """Cast a spell-like ability (wire (6, 0x23);
+        CAST_REST_RESEARCH.md). The item "Cast Spell"
+        property / talent path, not the memorized-cast
+        path: DWORD spell_id, BYTE caster_level, BYTE
+        flags (0x1 HAS_TARGET + OBJECTID, 0x2
+        HAS_POSITION + Vector). Same post-login settle
+        as cast_spell (the threshold was bisected on
+        the cast family; an SLA fired inside it would
+        confound the first live probe). Returns the
+        same {"waited_s", "age_s"} report. Refusals
+        are silent or feedback messages - no deny
+        frame; witness the effect / item charges /
+        talent uses server-side or in the .bic."""
+        self._check_in_world("cast a spell-like ability")
+        anchor = self.in_world_at or self.connected_at
+        waited = 0.0
+        age = None
+        if anchor is not None:
+            now = time.time()
+            age = now - anchor
+            remaining = CAST_SETTLE_SECONDS - age
+            if remaining > 0:
+                waited = remaining
+                deadline = anchor + CAST_SETTLE_SECONDS
+                while time.time() < deadline:
+                    time.sleep(0.25)
+                age = time.time() - anchor
+        self._raw_queue.put(
+            build_input_cast_spell_like_ability(
+                spell_id, caster_level, flags, target,
+                position))
         return {"waited_s": round(waited, 1),
                 "age_s": round(age, 1) if age is not None
                 else None}

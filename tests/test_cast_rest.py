@@ -96,6 +96,28 @@ def main():
     assert s[:3] == b"p\x06\x23", s.hex()
     assert _body(s) == (struct.pack("<I", 0x42)
                         + bytes([5, 0]) + b"\x00"), s.hex()
+    # SLA target form: OBJECTID after the flags byte.
+    s = build_input_cast_spell_like_ability(
+        0x42, 5, CAST_FLAG_HAS_TARGET, target=0x11223344)
+    assert _body(s) == (struct.pack("<I", 0x42)
+                        + bytes([5, CAST_FLAG_HAS_TARGET])
+                        + struct.pack("<I", 0x11223344)
+                        + b"\x00"), s.hex()
+    # SLA ground form: Vector after the flags byte.
+    s = build_input_cast_spell_like_ability(
+        0x42, 5, CAST_FLAG_HAS_POSITION,
+        position=(1.0, 2.0, 3.0))
+    assert _body(s) == (struct.pack("<I", 0x42)
+                        + bytes([5, CAST_FLAG_HAS_POSITION])
+                        + struct.pack("<fff", 1.0, 2.0, 3.0)
+                        + b"\x00"), s.hex()
+    try:
+        build_input_cast_spell_like_ability(
+            0x42, 5, CAST_FLAG_HAS_TARGET)
+        raise AssertionError("SLA target flag without "
+                             "target accepted")
+    except ValueError:
+        pass
 
     # Memorize: BYTE class, DWORD spell, BYTE slot, BYTE
     # domain, BYTE meta.
@@ -112,7 +134,8 @@ def main():
     # Session methods: gated pre-world, queued in-world.
     s = PlayerSession()
     for call in (lambda: s.rest(),
-                 lambda: s.cast_spell(0x42, 0)):
+                 lambda: s.cast_spell(0x42, 0),
+                 lambda: s.cast_spell_like_ability(0x42, 5)):
         try:
             call()
         except Exception:
@@ -123,11 +146,18 @@ def main():
     s.rest()
     s.cast_spell(0x42, 1, flags=CAST_FLAG_HAS_TARGET,
                  target=0x11223344)
-    q = [s._raw_queue.get_nowait() for _ in range(2)]
+    settle = s.cast_spell_like_ability(
+        0x42, 5, flags=CAST_FLAG_HAS_POSITION,
+        position=(1.0, 2.0, 3.0))
+    assert settle == {"waited_s": 0.0, "age_s": None}, settle
+    q = [s._raw_queue.get_nowait() for _ in range(3)]
     assert q[0] == build_input_rest(), q[0].hex()
     assert q[1] == build_input_cast_spell(
         0x42, 1, flags=CAST_FLAG_HAS_TARGET,
         target=0x11223344), q[1].hex()
+    assert q[2] == build_input_cast_spell_like_ability(
+        0x42, 5, flags=CAST_FLAG_HAS_POSITION,
+        position=(1.0, 2.0, 3.0)), q[2].hex()
 
     print("test_cast_rest: ok")
 
