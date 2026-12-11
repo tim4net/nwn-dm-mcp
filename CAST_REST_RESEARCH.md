@@ -1089,3 +1089,25 @@ Ready=0. Memorize LANDS for the druid; the slot never readied. Fourth fire
 had no rest (Ready=0 expected); fires 1-3 cast seconds after rest-send
 with no 18/19 witness. Prime: cast before rest completion re-readied the
 slot. Fifth fire called: memorize, rest, full 90 s wait, cast.
+
+## 2026-12-11 05:35 CT campaign session — Entangle vs Color Spray row diff; WORD=TargetType NOT established
+
+spells.2da parsed from prc_2das.hak on xps-1 (ERF, header-verified
+columns). Entangle 53: TargetType 0x2E, Category 11, HostileSetting 1,
+Range L, Proj 1 (homing, vpr_los), Druid 1, Innate 1, CastAnim area.
+Color Spray 24: TargetType ALSO 0x2E, Category 11, HostileSetting 1,
+Range S, Proj 0, Wiz_Sorc 1. Mage Armor 102: TargetType 0x2B.
+
+Counterexample to the 03:35 rule: the proven memorize-first Color
+Spray spends (2/2, Dec 7 lane 1) sent spell_target_type 43 (0x2B),
+flags=1 self-target — a 0x2E spell spent with WORD 43, not 46, and
+not in ground-position form. WORD = TargetType column is therefore
+NOT established as the cast gate; it remains a candidate only.
+Entangle fifth fire (memorize, rest, 90 s wait, flags 0x02 [30,15,0]
+WORD 46) was called 05:12 CT, interrupted by Eltharion VM reboot
+05:19 CT, resumed 05:23 CT, no report by 05:38 CT; spike log
+11:20-11:38 UTC clean, 0 ERROR, no cast line (casts do not log).
+Status + finding posted #bot-talk msg 1580911860289503363. If the
+fifth fire dies silent, next discriminator is the proven Color
+Spray form adapted (memorize-fresh same login, WORD 43), flags/
+target decided from the fifth-fire timestamps — no blind re-fire.
