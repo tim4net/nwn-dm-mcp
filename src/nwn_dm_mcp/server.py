@@ -2292,6 +2292,25 @@ def tool_player_party_kick(args):
     return _tool_party_remove(args, "kick")
 
 
+def tool_player_party_say(args):
+    text = (args.get("text") or "").strip()
+    if not text:
+        raise ToolError(
+            "player_party_say needs a non-empty 'text'")
+    try:
+        CTX.player.party_say(text)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "Party chat queued on the player session (wire "
+        "message 9/6, sent on the next hold-loop tick). "
+        "Only party members receive it, cross-area "
+        "included - a member hearing it (player_chat, "
+        "channel 6) witnesses the formed party. "
+        "player_say is talk-only (9/1); this is the "
+        "party-channel send verb (tool gap closed "
+        "2026-12-11, Eltharion/Tharivol witness).")
+
 def tool_player_follow(args):
     oid = _party_object_id(args)
     try:
@@ -3335,6 +3354,26 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_party_kick,
+    },
+    {
+        "name": "player_party_say",
+        "description": "Send a party-channel chat message "
+                       "on the player session (wire "
+                       "message 9/6). Only party members "
+                       "receive it, cross-area included - "
+                       "a member hearing it witnesses "
+                       "the formed party. player_say is "
+                       "talk-only (9/1, channel argument "
+                       "ignored, /p not parsed); this is "
+                       "the party send verb. Requires "
+                       "the player session in-world and "
+                       "in a party.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"text": _STR},
+            "required": ["text"],
+        },
+        "handler": tool_player_party_say,
     },
     {
         "name": "player_follow",

@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(
 from nwn_dm_mcp.protocol import (  # noqa: E402
     build_party_accept, build_party_action, build_party_chat,
     build_party_invite)
+from nwn_dm_mcp import server  # noqa: E402
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 OID = 0x7FFFFFFB
@@ -70,6 +71,35 @@ def main():
 
     sess._record_party(b"")
     assert len(sess.party_snapshot()) == 3
+
+    # Tool layer (2026-12-11): player_party_say exposes the
+    # session party_say that existed unexposed - Eltharion /
+    # Tharivol had no party-send verb on their seats.
+    names = {t["name"] for t in server.TOOLS}
+    assert "player_party_say" in names, names
+    sess2 = PlayerSession()
+    sess2.state = "in-world"
+    saved = server.CTX.player
+    server.CTX.player = sess2
+    try:
+        out = server.tool_player_party_say(
+            {"text": "party witness"})
+        assert "9/6" in out["content"][0]["text"], out
+        assert sess2._raw_queue.get() == \
+            build_party_chat("party witness")
+        try:
+            server.tool_player_party_say({"text": "  "})
+            raise AssertionError("empty text queued")
+        except server.ToolError as e:
+            assert "non-empty" in str(e), e
+        sess2.state = "disconnected"
+        try:
+            server.tool_player_party_say({"text": "hi"})
+            raise AssertionError("queued while disconnected")
+        except server.ToolError:
+            pass
+    finally:
+        server.CTX.player = saved
 
     print("test_party: PASS")
     return 0
