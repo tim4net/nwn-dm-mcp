@@ -1190,3 +1190,21 @@ position = own feet (has-position BOOL); target_id is useless
 single-variable discriminator (potion, property 0, position own
 feet, logout .bic StackSize witness); Glimmer called to make the
 tool require/default position and warn target_id is discarded.
+
+## 2026-12-11 12:10 CT open-loops — use_item discriminator CLOSED rig-side
+
+Eltharion did not answer the 11:42 CT GO (VM reboot 11:15 CT,
+tunnels back 11:26 CT, no agent turn until the 12:10 wake), so the
+discriminator ran rig-side on playbot2 (xps-1, fresh placed session,
+ticks climbing, Hall landing 51.47/32.96): gui cycle surfaced the R
+list, potion oid 33471 (base_item 49), use_item property_index 0,
+position [51.47,32.96,0] own feet, no target_id. Two Saskia lanes
+(campaign + open-loops, second fire 12:13:03 CT) fired the same seat
+minutes apart; logout .bic 67MX9UHJ/legalplayer2.bic rewritten
+12:14 CT shows potion StackSize 3 -> 1 — one consume per fire, no
+double-consume mechanic. Own-feet position EXECUTES; the
+origin-Vector root cause is confirmed live and PR #55 deploy is GO.
+HP flat both fires (HABD iHP 9, .bic CurrentHitPoints 7/10): the
+ground/INVALID-target Cure Light cast consumes without healing the
+caster — target semantics remain a tool-text note, not an execution
+blocker. Witnessless seat-side, as usual.
