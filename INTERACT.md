@@ -1426,7 +1426,20 @@ Message @0x65db80, major 12, minor jump table 0xb4d600
   ANOMALY: handler reads the target OBJECTID then
   overwrites it with OBJECT_INVALID (@0x6675c5 ->
   @0x667013) before UseItem - targeted use arrives
-  targetless as read; recorded, not worked around.
+  targetless; target_id is discarded, always.
+  ROOT CAUSE pinned 2026-12-11 (Saskia, desk): no
+  position = Vector (0,0,0); CNWSCreature::UseItem
+  @0x474f20 -> AddItemCastSpellActions @0x452680
+  range-checks creature->Vector, out of range queues
+  AddMoveToPointAction @0x452e21 ahead of the cast -
+  the potion sat behind a walk to the origin protocol
+  seats never drain. Fix: position=own feet always -
+  builder requires it, session defaults to own
+  perceived position (object-stream own entry, else
+  (4,1) area landing) and refuses with neither; drop
+  (12,3) x/y likewise required/defaulted (was origin);
+  cast/SLA target/position without their flag raise
+  instead of silently dropping.
 
 Shipped: builders for all above, parse_inventory_
 equip_reply, session inventory_witnessed (success or

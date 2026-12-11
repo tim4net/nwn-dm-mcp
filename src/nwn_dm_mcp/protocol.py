@@ -1684,9 +1684,15 @@ def parse_store_open(body: bytes):
 # fragment byte masks 0x10/0x08/0x04 in read order.
 # Anomaly: the handler reads the target OBJECTID and
 # then overwrites it with OBJECT_INVALID before the
-# UseItem call (@0x6675c5 -> @0x667013) - as read, a
-# targeted use arrives targetless; recorded, not
-# worked around. Inventory CONTENTS still ride the
+# UseItem call (@0x6675c5 -> @0x667013) - a targeted
+# use arrives targetless. ROOT CAUSE pinned
+# 2026-12-11 (Saskia): no position = Vector (0,0,0);
+# UseItem @0x474f20 -> AddItemCastSpellActions
+# @0x452680 range-checks creature->Vector and queues
+# AddMoveToPointAction ahead of the cast when out of
+# range - the potion sat behind a walk to the origin.
+# Fix shape: position = own feet, always (builder
+# requires it, session defaults it). CONTENTS ride the
 # undecoded (5, 1) repository update - these verbs act
 # on item oids the caller already knows; listing the
 # inventory remains blocked on that record (shared
@@ -1705,11 +1711,15 @@ def build_inventory_equip(item_id: int, slot: int,
         + struct.pack("<I", slot & 0xFFFFFFFF) + b"\x00")
 
 
-def build_inventory_drop(item_id: int, x: float = 0.0,
-                         y: float = 0.0,
+def build_inventory_drop(item_id: int, x: float,
+                         y: float,
                          z: float = 0.0) -> bytes:
     """Inventory drop (12, 3): OBJECTID item, 3 FLOAT
-    drop position. Length-fielded, trailing zero."""
+    drop position. x/y are REQUIRED - the old (0, 0)
+    default dropped at the area origin, the same
+    origin-Vector trap as use_item (below); the session
+    defaults them to the seat's own perceived position.
+    Length-fielded, trailing zero."""
     return build_message(
         0x0C, 0x03,
         struct.pack("<I", item_id & 0xFFFFFFFF)
@@ -1810,24 +1820,47 @@ def build_input_use_item(item_id: int, property_index: int = 0,
     """UseItem (6, 9): OBJECTID item, BYTE property
     index, BOOL has-subproperty [BYTE], BOOL has-target
     [OBJECTID], BOOL has-position [3 FLOAT]; BOOLs ride
-    the trailing bit byte masks 0x80/0x40/0x20. Note
-    the handler discards the target oid (section note)
-    - targeted forms are sent as the client sends them,
-    witness the effect, not the target."""
+    the trailing bit byte masks 0x80/0x40/0x20.
+
+    position is REQUIRED (own feet for a self-use):
+    root cause pinned 2026-12-11 (Saskia, desk) - with
+    no position the handler @0x666fa0 defaults the
+    Vector to (0, 0, 0), CNWSCreature::UseItem
+    @0x474f20 passes it to AddItemCastSpellActions
+    @0x452680, the creature->Vector distance exceeds
+    the item spell's range, and AddMoveToPointAction
+    @0x452e21 queues AHEAD of the cast - a walk protocol
+    seats never drain, so the potion never fires.
+    Sending position=own feet keeps it in range.
+
+    WARNING: target_id is read by the handler then
+    DISCARDED (@0x6675c5 -> @0x667013; UseItem always
+    gets target=INVALID) - it is sent only because the
+    client sends it; witness the effect, not the
+    target."""
+    if position is None:
+        raise ValueError(
+            "use_item position is required (own feet, "
+            "[x, y, z]): omitting it defaults the handler "
+            "Vector to (0, 0, 0) and queues the item cast "
+            "behind a walk to the origin that never drains")
+    position = tuple(float(v) for v in position)
+    if len(position) != 3:
+        raise ValueError(
+            "use_item position must be [x, y, z]")
     body = (struct.pack("<I", item_id & 0xFFFFFFFF)
             + bytes([property_index & 0xFF]))
     if subproperty is not None:
         body += bytes([subproperty & 0xFF])
     if target_id is not None:
         body += struct.pack("<I", target_id & 0xFFFFFFFF)
-    if position is not None:
-        body += struct.pack("<fff", *position)
+    body += struct.pack("<fff", *position)
     return build_message(
         0x06, 0x09,
         body + bytes([fragment_byte(
             [subproperty is not None,
              target_id is not None,
-             position is not None])]))
+             True])]))
 
 
 def parse_inventory_equip_reply(body: bytes):
@@ -2111,7 +2144,20 @@ def build_input_cast_spell(spell_id: int, multi_class: int,
     overflow/underflow gate). A flags=0 self-cast
     still reads the WORD - start at 0. Refusals are
     silent or feedback messages; there is no deny
-    frame, so witnesses must not wait for one."""
+    frame, so witnesses must not wait for one.
+    target/position supplied WITHOUT their flag raise:
+    they would be silently dropped off the wire, the
+    same silent-default family as the use_item origin
+    Vector (2026-12-11 audit)."""
+    if target is not None and not flags & CAST_FLAG_HAS_TARGET:
+        raise ValueError(
+            "cast target given without HAS_TARGET flag "
+            "(0x1) - it would be silently dropped")
+    if position is not None \
+            and not flags & CAST_FLAG_HAS_POSITION:
+        raise ValueError(
+            "cast position given without HAS_POSITION "
+            "flag (0x2) - it would be silently dropped")
     body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
             + bytes([multi_class & 0xFF, domain_level & 0xFF,
                      meta_type & 0xFF, flags & 0xFF]))
@@ -2135,7 +2181,18 @@ def build_input_cast_spell_like_ability(
     BYTE caster_level, BYTE flags (same bits as cast),
     [OBJECTID], [Vector]. The item "Cast Spell"
     property / spell-like path - wand-and-potion
-    parity later, not the memorized-cast path."""
+    parity later, not the memorized-cast path.
+    target/position without their flag raise, as in
+    build_input_cast_spell."""
+    if target is not None and not flags & CAST_FLAG_HAS_TARGET:
+        raise ValueError(
+            "SLA target given without HAS_TARGET flag "
+            "(0x1) - it would be silently dropped")
+    if position is not None \
+            and not flags & CAST_FLAG_HAS_POSITION:
+        raise ValueError(
+            "SLA position given without HAS_POSITION "
+            "flag (0x2) - it would be silently dropped")
     body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
             + bytes([caster_level & 0xFF, flags & 0xFF]))
     if flags & CAST_FLAG_HAS_TARGET:

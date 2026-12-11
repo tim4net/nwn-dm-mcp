@@ -91,6 +91,25 @@ def main():
     except ValueError:
         pass
 
+    # target/position WITHOUT their flag raise (silently
+    # dropped otherwise - use_item origin-Vector family,
+    # 2026-12-11 audit), cast and SLA alike.
+    for bad in (
+            lambda: build_input_cast_spell(
+                0x42, 0, 0, 0, 0, target=0x11223344),
+            lambda: build_input_cast_spell(
+                0x42, 0, 0, 0, 0, position=(1.0, 2.0, 3.0)),
+            lambda: build_input_cast_spell_like_ability(
+                0x42, 5, 0, target=0x11223344),
+            lambda: build_input_cast_spell_like_ability(
+                0x42, 5, 0, position=(1.0, 2.0, 3.0))):
+        try:
+            bad()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("flagless target/position")
+
     # Spell-like ability: DWORD + caster level + flags.
     s = build_input_cast_spell_like_ability(0x42, 5)
     assert s[:3] == b"p\x06\x23", s.hex()
