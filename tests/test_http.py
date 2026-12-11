@@ -120,6 +120,9 @@ def main():
             "player_memorize", "player_container",
             "player_pickup",
             "player_store", "player_inventory",
+            "player_party_list", "player_party_leave",
+            "player_party_kick", "player_follow",
+            "player_unmemorize", "player_respawn",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
