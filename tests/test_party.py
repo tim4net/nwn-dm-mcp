@@ -77,6 +77,15 @@ def main():
     # Tharivol had no party-send verb on their seats.
     names = {t["name"] for t in server.TOOLS}
     assert "player_party_say" in names, names
+
+    # Accept-window warning (2026-12-11): the server prunes
+    # party offers older than 30,000 ms, so every restore
+    # accept at 33/47/53/88 s silently expired. The invite
+    # and accept tool text must carry the 30-second window
+    # so the next crew pre-arms instead of relearning it.
+    desc = {t["name"]: t["description"] for t in server.TOOLS}
+    assert "30 seconds" in desc["player_invite"], desc
+    assert "30 seconds" in desc["player_accept"], desc
     sess2 = PlayerSession()
     sess2.state = "in-world"
     saved = server.CTX.player
