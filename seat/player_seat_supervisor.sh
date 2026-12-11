@@ -52,17 +52,52 @@ log() {
   echo "$line" >>"$LOG"
 }
 
-seat_in_world() {
+seat_status() {
   python3 "$DM_REMOTE" --config "$CONFIG" call player_status \
-    2>/dev/null | grep -q "phase: in-world"
+    2>/dev/null
 }
+
+seat_in_world() {
+  seat_status | grep -q "phase: in-world"
+}
+
+# Zombie detection (Dec 10, 2026): after a spike restart the
+# DM seats claimed phase in-world for hours on half-open
+# sessions -- phase alone is client-side state and never
+# notices the server went away. A live in-world seat keeps
+# receiving frames; if frames_in has not advanced for
+# STALL_LIMIT consecutive checks, the session is a zombie:
+# disconnect it so the loop below reconnects fresh.
+STALL_LIMIT=5
+prev_frames=""
+stall_count=0
 
 log "player seat supervisor starting (target port $PORT, config $CONFIG)"
 while true; do
-  if seat_in_world; then
+  status_text="$(seat_status)"
+  if echo "$status_text" | grep -q "phase: in-world"; then
+    frames="$(echo "$status_text" \
+      | sed -n 's/.*Frames in\/out: \([0-9]*\)\/.*/\1/p')"
+    if [ -n "$frames" ] && [ "$frames" = "$prev_frames" ]; then
+      stall_count=$((stall_count + 1))
+    else
+      stall_count=0
+    fi
+    prev_frames="$frames"
+    if [ "$stall_count" -ge "$STALL_LIMIT" ]; then
+      log "player seat zombie: phase in-world but frames_in stuck at $frames for $stall_count checks; disconnecting to force reconnect"
+      python3 "$DM_REMOTE" --config "$CONFIG" call player_disconnect \
+        >>"$LOG" 2>&1
+      stall_count=0
+      prev_frames=""
+      sleep 10
+      continue
+    fi
     sleep "$CHECK_EVERY"
     continue
   fi
+  stall_count=0
+  prev_frames=""
   log "player seat not in-world; attempting player_connect on port $PORT"
   python3 "$DM_REMOTE" --config "$CONFIG" call player_connect \
     --args "$CONNECT_ARGS" >>"$LOG" 2>&1
