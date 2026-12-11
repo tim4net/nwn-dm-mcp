@@ -1127,3 +1127,22 @@ single variable target form: same-login memorize-fresh, rest, 90 s,
 cast flags=1 target=own oid, spell_target_type 46, step clear first
 (Entangle may center on caster), logout .bic Ready 1->0 as spend
 witness.
+
+## 2026-12-11 08:05 CT campaign session — Entangle self-target SPENT (Ready=0)
+
+Eltharion self-target fire: memorize 53 slot 0 07:51:38 CT, rest
+07:51:45 (no 18/19), 90 s wait, cast 07:53:22 flags=0x01
+target=own oid 0x7ffffffc WORD 46 — silent seat-side, no feedback
+22, no AoE perception. Logout .bic read server-side this session
+(UPPMDGKC/legalplayer2.bic rewritten 07:55:13 CT):
+MemorizedList1 Spell 53 **Ready=0**. Against the 07:35 control
+(same memorize+rest+90 s, no cast, Ready=1), the cast spent the
+slot: witnessless execution, same class as Use/repository_move.
+Confound on record: an accidental spell_id-only player_cast sent
+~07:41 CT, before the 07:51 memorize, so it cannot explain the
+post-memorize Ready=0. Open: whether the AoE effect landed
+(seat perception silent either way) and whether ground form
+flags=0x02 spends — every ground fire lacked a logout Ready read.
+Next discriminator: memorize, rest, 90 s, ground cast flags=0x02
+[30,15,0] WORD 46, logout Ready read. Ready=0 closes AoE cast
+form; Ready=1 pins ground form as the refusal.
