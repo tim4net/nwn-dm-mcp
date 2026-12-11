@@ -273,6 +273,23 @@ count) nonzero refuses 0x23; ignored-list
 (+0x7e8, 60 s prune) and non-singleton target
 faction divert before InviteMember.
 
+Invite cleanup pinned 2026-12-11 16:10 CT (spike
+binary, xps-1): CNWSCreature::CleanInvitationLists
+@0x498280 has two callers — SpawnInHeartbeatPerception
+@0x47a750 calls it with arg 0 (periodic heartbeat),
+RemovePCFromWorld @0x5ff550 calls it with arg 1
+(force). Arg 0 prunes InvitationsOffered entries
+older than 30,000 ms, calls SetInvitedToParty(0) on
+the invitee (clearing creature+0x7d4), deletes the
+entry, and sends the invitee feedback 0x2b (43) with
+the inviter oid — so feedback 43 seat-side is the
+expiry witness. Ignored list (+0x7e8) prunes at
+60,000 ms in the same pass. Consequence: an expired
+invite does NOT leave +0x7d4 stuck past the inviter's
+next heartbeat clean, so the next invite does not
+refuse 0x22 on stale state; no manual clear or
+reconnect is needed between tight rounds.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare
