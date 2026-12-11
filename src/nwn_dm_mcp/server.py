@@ -1950,6 +1950,13 @@ def tool_player_inventory(args):
                     "the handler - UseItem always runs "
                     "targetless." if target is not None
                     else "")
+            warn += (" Target semantics (live 2026-12-11): "
+                     "own-feet position executes the item "
+                     "cast, but the ground/INVALID-target "
+                     "cast does not heal the caster - a "
+                     "Cure Light potion consumed this way "
+                     "left HP flat, so do not expect a "
+                     "self-heal from targetless use.")
             return _text(
                 f"UseItem sent (wire 6/9, item "
                 f"0x{item:08x}, property "
@@ -3089,7 +3096,13 @@ TOOLS = [
                        "behind a walk to (0,0,0); "
                        "WARNING target_id is DISCARDED "
                        "by the handler, use runs "
-                       "targetless); "
+                       "targetless - live 2026-12-11 "
+                       "own-feet position executed a "
+                       "Cure Light potion (stack -1 per "
+                       "fire) but HP stayed flat: the "
+                       "ground/INVALID-target cast does "
+                       "not heal the caster, no "
+                       "self-heal from targetless use); "
                        "gui_open/gui_close (13/1 owner_id) "
                        "/ gui_panel (13/2 panel). "
                        "Inventory contents still ride the "

@@ -1440,6 +1440,13 @@ Message @0x65db80, major 12, minor jump table 0xb4d600
   (12,3) x/y likewise required/defaulted (was origin);
   cast/SLA target/position without their flag raise
   instead of silently dropping.
+  LIVE VERDICT 2026-12-11 (Saskia, rig playbot2, two
+  fires item 33471 property 0 position own feet
+  [51.47,32.96,0]): each fire consumed one potion
+  (StackSize 3->1 across both), HP flat both times -
+  own-feet position executes, but the
+  ground/INVALID-target Cure Light does not heal the
+  caster. Targetless use is not a self-heal route.
 
 Shipped: builders for all above, parse_inventory_
 equip_reply, session inventory_witnessed (success or
