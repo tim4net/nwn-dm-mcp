@@ -3328,8 +3328,17 @@ TOOLS = [
                        "the server answers with the party "
                        "list, recorded in party_snapshot). "
                        "Waits up to 'timeout' seconds "
-                       "(default 4) for the reply. Requires "
-                       "the player session in-world.",
+                       "(default 4) for the reply. WARNING: "
+                       "the short-form reply is NOT a party-"
+                       "state witness - its last byte varies "
+                       "poll-to-poll with no state change "
+                       "(61/63/73/7e/7a/7b in one 108 s loop, "
+                       "2026-12-11), so never read it as "
+                       "formed/not-formed. Witnesses are the "
+                       "long form, player_party_say cross-"
+                       "delivery, and the partyinspect "
+                       "server read. Requires the player "
+                       "session in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {"timeout": {"type": "number"}},
