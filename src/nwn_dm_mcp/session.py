@@ -1369,6 +1369,38 @@ class DMSession:
                 return e["object_id"]
         return None
 
+    def _own_perceived_position(self):
+        """Best own-feet position this seat can perceive,
+        as ((x, y, z), source) or None. Sources, freshest
+        first: the (5, 1) object-stream entry for our own
+        oid (event-driven - where we were when it last
+        changed), else the latest (4, 1) ClientArea
+        landing position (stale if we have since moved,
+        still in-area and in spell range of ourselves
+        only if we have not walked far - callers report
+        the source so the operator can judge). An exact
+        (0, 0, 0) reads as unknown: it is the handler's
+        origin default, never a trustworthy own-feet."""
+        own_oid = self._own_object_id()
+        with self._state_lock:
+            entry = (self.object_stream.get(own_oid)
+                     if own_oid is not None else None)
+            pos = entry.get("position") if entry else None
+            area = (dict(self.current_area)
+                    if self.current_area else None)
+        if pos:
+            xyz = (float(pos[0]), float(pos[1]),
+                   float(pos[2]) if len(pos) > 2 else 0.0)
+            if xyz != (0.0, 0.0, 0.0):
+                return xyz, "object_stream"
+        if area and area.get("position"):
+            p = area["position"]
+            xyz = (float(p[0]), float(p[1]),
+                   float(p[2]) if len(p) > 2 else 0.0)
+            if xyz != (0.0, 0.0, 0.0):
+                return xyz, "area_landing"
+        return None
+
     def perception_snapshot(self) -> dict:
         """What this session can currently perceive of the
         world, assembled from everything the wire actually
@@ -2277,7 +2309,23 @@ class PlayerSession(DMSession):
         learn_scroll (12, 14). creature_id= defaults to
         OBJECT_INVALID (self). A cancel reply is a
         witnessed refusal, not a success - check minor.
-        No reply is not proof of failure."""
+        No reply is not proof of failure. drop x/y
+        default to the seat's own perceived position
+        (never the origin - see build_inventory_drop);
+        with neither given nor perceived it raises
+        SessionError instead of sending."""
+        if action == "drop" and ("x" not in kw
+                                  or "y" not in kw):
+            perceived = self._own_perceived_position()
+            if perceived is None:
+                raise SessionError(
+                    "drop needs x/y (drop position): no own "
+                    "perceived position to default to, and "
+                    "the origin default is banned")
+            (px, py, pz), _src = perceived
+            kw.setdefault("x", px)
+            kw.setdefault("y", py)
+            kw.setdefault("z", pz)
         forms = {
             "equip": ((0x01, 0x02), lambda: build_inventory_equip(
                 item_id, kw.get("slot", 0),
@@ -2326,16 +2374,40 @@ class PlayerSession(DMSession):
     def use_item(self, item_id: int, property_index: int = 0,
                  subproperty: int = None,
                  target_id: int = None,
-                 position: tuple = None):
+                 position: tuple = None) -> dict:
         """UseItem (wire (6, 9); census #42): potion /
-        scroll / wand property use. The handler discards
-        the target oid as read (INTERACT.md inventory
-        pass) - witness the effect. No direct reply
-        pinned."""
+        scroll / wand property use. position defaults to
+        the seat's own perceived position (own feet);
+        with neither given nor perceived it raises
+        SessionError instead of sending the origin-
+        Vector shape that queues the cast behind a walk
+        (root cause 2026-12-11, build_input_use_item).
+        WARNING: the handler DISCARDS target_id - UseItem
+        always runs targetless; witness the effect.
+        Returns {position, position_source,
+        target_discarded} for the tool to report."""
         self._check_in_world("use an item")
+        source = "explicit"
+        if position is None:
+            perceived = self._own_perceived_position()
+            if perceived is None:
+                raise SessionError(
+                    "use_item needs position=[x, y, z] "
+                    "(own feet): no own perceived "
+                    "position to default to, and omitting "
+                    "it queues the item cast behind a "
+                    "walk to the origin (0, 0, 0)")
+            position, source = perceived
+        position = tuple(float(v) for v in position)
+        if len(position) != 3:
+            raise SessionError(
+                "use_item position must be [x, y, z]")
         self._raw_queue.put(build_input_use_item(
             item_id, property_index, subproperty,
             target_id, position))
+        return {"position": list(position),
+                "position_source": source,
+                "target_discarded": target_id is not None}
 
     def gui_inventory(self, open_: bool = True,
                       owner_id: int = OBJECT_INVALID,

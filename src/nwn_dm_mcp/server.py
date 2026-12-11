@@ -1925,19 +1925,47 @@ def tool_player_inventory(args):
         if action == "use_item":
             target = args.get("target_id")
             pos = args.get("position")
-            CTX.player.use_item(
+            if pos is not None:
+                try:
+                    pos = tuple(float(v) for v in pos)
+                    if len(pos) != 3:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    raise ToolError(
+                        "use_item 'position' must be "
+                        "[x, y, z] numbers (own feet); "
+                        "omit it to default to the seat's "
+                        "own perceived position")
+            sent = CTX.player.use_item(
                 item,
                 int(args.get("property_index") or 0),
                 args.get("subproperty"),
                 None if target is None else int(target),
-                tuple(pos) if pos else None)
+                pos) or {}
+            where = ""
+            if sent.get("position") is not None:
+                where = (f" Position {sent['position']} "
+                         f"({sent.get('position_source')}).")
+            warn = (" WARNING: target_id is DISCARDED by "
+                    "the handler - UseItem always runs "
+                    "targetless." if target is not None
+                    else "")
+            warn += (" Target semantics (live 2026-12-11): "
+                     "own-feet position executes the item "
+                     "cast, but the ground/INVALID-target "
+                     "cast does not heal the caster - a "
+                     "Cure Light potion consumed this way "
+                     "left HP flat, so do not expect a "
+                     "self-heal from targetless use.")
             return _text(
                 f"UseItem sent (wire 6/9, item "
                 f"0x{item:08x}, property "
                 f"{int(args.get('property_index') or 0)}; "
-                "census #42, desk-pinned, not yet "
-                "live-verified). The handler discards "
-                "the target oid as read - witness the "
+                "census #42). Position is always sent: "
+                "omitting it defaulted the handler Vector "
+                "to (0, 0, 0) and queued the item cast "
+                "behind a walk to the origin (root cause "
+                f"2026-12-11).{where}{warn} Witness the "
                 "effect (HP/charges/.bic), not a reply.")
         kw = {}
         for key in ("slot", "x", "y", "z", "creature_id",
@@ -3046,7 +3074,9 @@ TOOLS = [
                        "not yet live-verified): 'action' "
                        "equip (12/1 item_id+slot, "
                        "creature_id default self) / "
-                       "drop (12/3 item_id+x/y/z) / "
+                       "drop (12/3 item_id, x/y/z default "
+                       "own perceived position, never "
+                       "origin) / "
                        "unequip (12/7 item_id+grid x/y) / "
                        "repository_move (12/9 item_id+"
                        "repository_id+grid x/y) / "
@@ -3058,9 +3088,21 @@ TOOLS = [
                        "(12/12 RunScript itemuse); "
                        "use_item (6/9 item_id+"
                        "property_index, optional "
-                       "subproperty/target_id/position - "
-                       "potion/scroll/wand use, handler "
-                       "discards target oid as read); "
+                       "subproperty; position [x,y,z] "
+                       "own feet - defaults to own "
+                       "perceived position and is "
+                       "REQUIRED when none is perceived, "
+                       "omitting it queued the cast "
+                       "behind a walk to (0,0,0); "
+                       "WARNING target_id is DISCARDED "
+                       "by the handler, use runs "
+                       "targetless - live 2026-12-11 "
+                       "own-feet position executed a "
+                       "Cure Light potion (stack -1 per "
+                       "fire) but HP stayed flat: the "
+                       "ground/INVALID-target cast does "
+                       "not heal the caster, no "
+                       "self-heal from targetless use); "
                        "gui_open/gui_close (13/1 owner_id) "
                        "/ gui_panel (13/2 panel). "
                        "Inventory contents still ride the "
