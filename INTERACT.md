@@ -1496,3 +1496,62 @@ signature with oid sanity checks, not a pinned
 record-length walk; the GMP u16 and per-record
 trailing fields are undecoded; chest contents and
 inventory oids still do not surface.
+
+## Repository tag-scan pass (2026-12-10 ~22:00 CT, Arc 1 session): inventory/container contents were parser-blind, not unsent
+
+Desk-only (spike binary copy /tmp/nwserver.bin on
+xps-1, md5 0fa8c362, objdump/nm; no seat taken -
+oak gibberlings were live in the Square). Why the
+store surfaced contents (PR #50) but chest (#46),
+inventory gui_open (#48) and sell never did:
+
+- Repository GUI records are 'G' + tag + op. Tag:
+  'C' container, 'R' inventory repository, 'I'
+  equipped slots (lowercase c/r/i = another
+  creature's GUI), 'M' store. Op: 'A' add, 'D'
+  delete, 'U' update, 'M' move, 'P' panel/page.
+  Writers: WriteGameObjUpdate_MajorGUIPanels_
+  Inventory @0x5a7410 (tags C/R/I on its stack),
+  WriteRepositoryUpdate @0x5a5560 (G<tag>A layout =
+  the GMA layout PR #50 pinned: grid x/y, oid,
+  base-item; G<tag>D oid; G<tag>U oid + 2 DWORD;
+  G<tag>M grid + oid), WriteStoreInventoryUpdate
+  @0x5a5ab0 (tag 'M' hardcoded). GIA slot add is
+  slot-mask DWORD + oid; GID is slot-mask only.
+- MajorGUIPanels @0x5c63c0 writes PlayerUpdate
+  FIRST, then the inventory panels (own GUI
+  player+0x98, other player+0xa0, each gated on
+  GUI+8 == 1 open) in the same (5, 1). The parser
+  stopped its walk at 0x49 and discarded the rest,
+  and parse_repository_items only knew the GMP/GMA
+  store form - so GRA/GCA/GIA records were doubly
+  invisible. The store rides MinorGUIPanels in its
+  own message, which is why it alone worked.
+- Contents are diff-streamed against the GUI's
+  last-update snapshot (ComputeRepositoryUpdate
+  Required / LUO lists); SetOpen(0) clears the LUO
+  (ClearSlots/ClearRepository/ClearContainer), so
+  gui_close -> gui_open forces a full re-send.
+  GuiInventory (13,1) handler @0x659970: owner ==
+  own oid or 0x7f000000 -> own GUI (player+0x98),
+  else other-creature GUI (player+0xa0) + SetOwner.
+
+Shipped (stacked on #50): parse_repository_items
+scans a tail for G<tag><op> records (A/D/U/M, tag
+in CRIMcrim) with oid/grid sanity guards;
+parse_object_update scans the remainder after a
+PlayerUpdate for repository records
+(after_player_update flag) instead of discarding
+it; session keeps contents per tag with A/D/M ops
+applied (store open no longer overwrites inventory
+oids); perception renders per tag. Suite 38/38,
+revert proof (pre-fix parser drops the bundled
+records - the exact live symptom). Honest limits:
+signature scan, not a length walk - a G<tag><op>
+run inside appearance data could false-positive
+past the sanity guards; PlayerUpdate body length
+still unpinned, so the post-0x49 scan is heuristic;
+no live verification yet - deploy to the glimmer
+seat, gui_close -> gui_open + chest open, and the
+GRA/GCA oids should surface direct (sell/pickup
+close-out rides that).

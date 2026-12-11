@@ -9,6 +9,16 @@ Beausoleil has bought Dwarven War Helm from Fixture
 Store"), and the hand decode listed 20 items with oids
 8484, 8506-8508, 8511-8513, 8519-8526, 8531-8535.
 
+Also pins the 2026-12-10 tag-scan leg: inventory
+(GRA), container (GCA) and equipped-slot (GIA)
+records decode with the store (GMA) layout, records
+bundled after a PlayerUpdate in the same (5, 1)
+surface, and the session keeps contents per tag
+with delete/move ops applied. Synthetic records
+follow the writer layouts desk-read from the spike
+binary (WriteGameObjUpdate_MajorGUIPanels_Inventory
+@0x5a7410, WriteRepositoryUpdate @0x5a5560).
+
 Run: python3 tests/test_repository_items.py
 """
 import os
@@ -119,6 +129,61 @@ def main():
         is None
     assert parse_repository_items(
         b"GMP\x04\x00GMA" + b"\x00" * 20) is None
+
+    # Tag scan: GRA inventory add + GCA container add
+    # + GIA slot add, bundled after a PlayerUpdate
+    # record in one (5, 1) - the MajorGUIPanels order
+    # that hid inventory/container contents.
+    def add(tag, x, y, oid, base, name=b""):
+        return (b"G" + tag + b"A" + bytes([x, y])
+                + (oid | 0x80000000).to_bytes(4, "little")
+                + bytes([base]) + b"\x00\x00" + name
+                + b"\x00" * 8)
+
+    inv = add(b"R", 1, 2, 9001, 17, b"Inventory Helm")
+    chest = add(b"C", 0, 0, 9002, 49, b"Chest Potion")
+    slot = (b"GIA" + (1 << 0).to_bytes(4, "little")
+            + (9003 | 0x80000000).to_bytes(4, "little")
+            + b"\x00" * 8)
+    player_update = (b"\x49"
+                     + (0x7FFFFFF0).to_bytes(4, "little")
+                     + b"\x00" * 12)
+    recs = parse_object_update(msg(
+        player_update + b"GRP\x00" + inv + chest + slot))
+    kinds = [r["kind"] for r in recs]
+    assert kinds == ["player_update",
+                     "repository_items"], recs
+    assert recs[1]["after_player_update"] is True, recs
+    by_tag = {it["tag"]: it for it in recs[1]["items"]}
+    assert by_tag["R"]["object_id"] == 9001, by_tag
+    assert by_tag["R"]["grid"] == [1, 2], by_tag
+    assert by_tag["R"]["name"] == "Inventory Helm", by_tag
+    assert by_tag["C"]["object_id"] == 9002, by_tag
+    assert by_tag["I"]["object_id"] == 9003, by_tag
+    assert by_tag["I"]["slot_mask"] == 1, by_tag
+
+    # Session keeps contents per tag; a GRD delete and
+    # a GRM move apply to the inventory tag only, and
+    # the store tag survives alongside.
+    s2 = PlayerSession()
+    s2._handle_data_payload(msg(STORE_TAIL))
+    s2._handle_data_payload(msg(
+        player_update + inv + chest))
+    delete = (b"GRD"
+              + (9001 | 0x80000000).to_bytes(4, "little"))
+    s2._handle_data_payload(msg(delete))
+    snap2 = s2.perception_snapshot()
+    tags = snap2["stream"]["repository_items_by_tag"]
+    assert tags["R"]["items"] == [], tags
+    assert [it["object_id"]
+            for it in tags["C"]["items"]] == [9002], tags
+    assert len(tags["M"]["items"]) == 20, tags
+
+    # A 'GRA' byte run with an insane oid (no high
+    # bit / PC-range roster form) is not an item.
+    assert parse_repository_items(
+        b"GRA\x01\x02" + (9001).to_bytes(4, "little")
+        + b"\x11" + b"\x00" * 8) is None
 
     print("test_repository_items: PASS")
     return 0
