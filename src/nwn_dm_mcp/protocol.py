@@ -250,6 +250,27 @@ def build_message(major: int, minor: int, body: bytes) -> bytes:
             + struct.pack("<I", 2 + 4 + len(body)) + body)
 
 
+def fragment_byte(bools) -> int:
+    """Encode ReadBOOL fields as the trailing CNWMessage
+    fragment byte (INTERACT.md pass 22 + gui-open pass):
+    the top 3 bits are the fragment bit count B = 3 +
+    len(bools) (CreateWriteMessage's 3 leading zero
+    bits), and the BOOLs follow MSB-first from mask
+    0x10. One BOOL: true = 0x90, false = 0x80. The
+    pre-fix builders put the first BOOL at mask 0x80,
+    which the reader takes as bit-count header -- so a
+    "true" 0x80 read back as BOOL false (gui_open
+    closed the GUI). At most 5 BOOLs fit one byte."""
+    bools = list(bools)
+    if len(bools) > 5:
+        raise ValueError("fragment_byte holds <= 5 BOOLs")
+    byte = ((3 + len(bools)) % 8) << 5
+    for i, b in enumerate(bools):
+        if b:
+            byte |= 0x10 >> i
+    return byte
+
+
 def build_dm_chat(text: str) -> bytes:
     """DM chat message (9, 14)
     (CNWCMessage::SendPlayerToServerChat_DungeonMaster), in the
@@ -1614,7 +1635,7 @@ def parse_store_open(body: bytes):
 # carry OBJECTID + WriteBOOL (parse_oid_flag_reply;
 # learn-scroll's BOOL is written 0, not the result).
 # GuiInventory (13, x) @0x659970: 1 = BOOL open +
-# OBJECTID owner (bit byte mask 0x80) ->
+# OBJECTID owner (fragment byte: open 0x90) ->
 # CNWSPlayerInventoryGUI::SetOpen/SetOwner; 2 = BYTE
 # panel + BOOL -> SetPanel; reply SelectPanel (13, 2)
 # is one BYTE. Use-item proper is Input (6, 9)
@@ -1622,7 +1643,7 @@ def parse_store_open(body: bytes):
 # has-subproperty [BYTE subproperty], BOOL has-target
 # [OBJECTID target], BOOL has-position [3 FLOAT] ->
 # CNWSCreature::UseItem; the three BOOLs ride the
-# trailing bit byte masks 0x80/0x40/0x20 in read order.
+# fragment byte masks 0x10/0x08/0x04 in read order.
 # Anomaly: the handler reads the target OBJECTID and
 # then overwrites it with OBJECT_INVALID before the
 # UseItem call (@0x6675c5 -> @0x667013) - as read, a
@@ -1688,15 +1709,15 @@ def build_inventory_repository_move(object_id: int,
 def build_inventory_toggle(item_id: int,
                            swap_id: int = None) -> bytes:
     """Equip/unequip toggle (12, 11): OBJECTID item,
-    BOOL has-swap (trailing bit byte mask 0x80),
+    BOOL has-swap (fragment byte, see fragment_byte),
     [OBJECTID swap item]. Server equips an inventory
     item or unequips a slotted one."""
     body = struct.pack("<I", item_id & 0xFFFFFFFF)
-    bit = 0x00
     if swap_id is not None:
         body += struct.pack("<I", swap_id & 0xFFFFFFFF)
-        bit = 0x80
-    return build_message(0x0C, 0x0B, body + bytes([bit]))
+    return build_message(
+        0x0C, 0x0B,
+        body + bytes([fragment_byte([swap_id is not None])]))
 
 
 def build_inventory_itemuse(item_id: int) -> bytes:
@@ -1719,20 +1740,22 @@ def build_gui_inventory_open(open_: bool = True,
                              owner_id: int = OBJECT_INVALID
                              ) -> bytes:
     """GuiInventory open/close (13, 1): BOOL open
-    (trailing bit byte mask 0x80), OBJECTID owner."""
+    (fragment byte: open 0x90, close 0x80 -- the
+    pre-fix 0x80/0x00 both read as close, which is
+    why GRA/GCA never surfaced), OBJECTID owner."""
     return build_message(
         0x0D, 0x01,
         struct.pack("<I", owner_id & 0xFFFFFFFF)
-        + bytes([0x80 if open_ else 0x00]))
+        + bytes([fragment_byte([open_])]))
 
 
 def build_gui_inventory_panel(panel: int,
                               flag: bool = False) -> bytes:
     """GuiInventory panel (13, 2): BYTE panel, BOOL
-    (trailing bit byte mask 0x80) -> SetPanel."""
+    (fragment byte) -> SetPanel."""
     return build_message(
         0x0D, 0x02,
-        bytes([panel & 0xFF, 0x80 if flag else 0x00]))
+        bytes([panel & 0xFF, fragment_byte([flag])]))
 
 
 def build_input_use_item(item_id: int, property_index: int = 0,
@@ -1748,17 +1771,18 @@ def build_input_use_item(item_id: int, property_index: int = 0,
     witness the effect, not the target."""
     body = (struct.pack("<I", item_id & 0xFFFFFFFF)
             + bytes([property_index & 0xFF]))
-    bit = 0x00
     if subproperty is not None:
         body += bytes([subproperty & 0xFF])
-        bit |= 0x80
     if target_id is not None:
         body += struct.pack("<I", target_id & 0xFFFFFFFF)
-        bit |= 0x40
     if position is not None:
         body += struct.pack("<fff", *position)
-        bit |= 0x20
-    return build_message(0x06, 0x09, body + bytes([bit]))
+    return build_message(
+        0x06, 0x09,
+        body + bytes([fragment_byte(
+            [subproperty is not None,
+             target_id is not None,
+             position is not None])]))
 
 
 def parse_inventory_equip_reply(body: bytes):

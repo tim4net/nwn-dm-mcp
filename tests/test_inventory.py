@@ -26,7 +26,8 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     build_inventory_drop, build_inventory_equip,
     build_inventory_itemuse, build_inventory_learn_scroll,
     build_inventory_repository_move, build_inventory_toggle,
-    build_inventory_unequip, parse_inventory_equip_reply,
+    build_inventory_unequip, fragment_byte,
+    parse_inventory_equip_reply,
     parse_oid_flag_reply)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
@@ -89,25 +90,34 @@ def main():
         ITEM, 0x1234, 1, 2).hex() == \
         "700c0911000000e952000034120000010200"
     assert build_inventory_toggle(ITEM).hex() == \
-        "700c0b0b000000e952000000"
+        "700c0b0b000000e952000080"
     assert build_inventory_toggle(ITEM, 0x1234).hex() == \
-        "700c0b0f000000e95200003412000080"
+        "700c0b0f000000e95200003412000090"
     assert build_inventory_itemuse(ITEM).hex() == \
         "700c0c0b000000e952000000"
     assert build_inventory_learn_scroll(ITEM).hex() == \
         "700c0d0b000000e952000000"
     assert build_gui_inventory_open().hex() == \
-        "700d010b0000000000007f80"
+        "700d010b0000000000007f90"
     assert build_gui_inventory_open(False).hex() == \
-        "700d010b0000000000007f00"
+        "700d010b0000000000007f80"
     assert build_gui_inventory_panel(2, True).hex() == \
-        "700d02080000000280"
+        "700d02080000000290"
     assert build_input_use_item(ITEM, 1).hex() == \
-        "7006090c000000e95200000100"
+        "7006090c000000e952000001c0"
     assert build_input_use_item(
         ITEM, 1, 2, 0x1234, (1.0, 2.0, 3.0)).hex() == \
         ("7006091d000000e9520000010234120000"
-         "0000803f0000004000004040e0")
+         "0000803f0000004000004040dc")
+
+    # ---- fragment byte (gui-open pass): top 3 bits are
+    # the bit count 3+n, BOOLs from mask 0x10. The old
+    # 0x80 gui_open read as BOOL false = close.
+    assert fragment_byte([True]) == 0x90
+    assert fragment_byte([False]) == 0x80
+    assert fragment_byte([False, True]) == 0xA8
+    assert fragment_byte([True, True, True]) == 0xDC
+    assert fragment_byte([]) == 0x60
 
     # ---- reply parsers
     body = struct.pack("<II", ITEM, 4) + bytes([0x90])
