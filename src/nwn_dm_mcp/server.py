@@ -2208,8 +2208,110 @@ def tool_player_accept(args):
         raise ToolError(str(e))
     return _text(
         f"Party accept queued on the player session (wire "
-        f"message 14/12, inviter object 0x{oid:08x}, sent on "
+        f"message 14/11, inviter object 0x{oid:08x}, sent on "
         "the next hold-loop tick).")
+
+
+def tool_player_party_list(args):
+    before = len(CTX.player.party_snapshot())
+    try:
+        CTX.player.party_list()
+    except SessionError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if len(CTX.player.party_snapshot()) > before:
+            break
+        time.sleep(0.25)
+    new = CTX.player.party_snapshot()[before:]
+    lines = ["Party-list request queued (wire message "
+             "14/2, sent on the next hold-loop tick)."]
+    if new:
+        for m in new:
+            lines.append(
+                f"Incoming party traffic: major "
+                f"{m['major']} minor {m['minor']} body "
+                f"{m['body']}")
+    else:
+        lines.append(
+            f"No party-list reply recorded within "
+            f"{timeout:g} s - the request is queued "
+            "regardless; check party_snapshot via "
+            "perception later.")
+    return _text("\n".join(lines))
+
+
+def _tool_party_remove(args, verb):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_remove(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party {verb} queued on the player session "
+        f"(wire message 14/7 AttemptRemove on object "
+        f"0x{oid:08x}, sent on the next hold-loop tick). "
+        "Desk-pinned from the handler table, not yet "
+        "live-fired; witness via player_party_list.")
+
+
+def tool_player_party_leave(args):
+    return _tool_party_remove(args, "leave")
+
+
+def tool_player_party_kick(args):
+    return _tool_party_remove(args, "kick")
+
+
+def tool_player_follow(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.follow(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Follow queued on the player session (wire "
+        f"message 6/27 FollowMe on object 0x{oid:08x}, "
+        "sent on the next hold-loop tick). Desk-pinned, "
+        "not yet live-verified; witness is own position "
+        "closing on the target.")
+
+
+def tool_player_unmemorize(args):
+    try:
+        spell_level = int(args.get("spell_level"))
+        spell_slot = int(args.get("spell_slot"))
+        multi_class = int(args.get("multi_class") or 0)
+    except (TypeError, ValueError):
+        raise ToolError(
+            "player_unmemorize needs integer 'spell_level' "
+            "and 'spell_slot' (0-based within the level); "
+            "'multi_class' defaults to 0")
+    try:
+        CTX.player.unmemorize_spell(
+            spell_level, spell_slot, multi_class)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Unmemorize sent on the player session (wire "
+        f"message 6/17, level {spell_level} slot "
+        f"{spell_slot}, class index {multi_class}). "
+        "Witness the saved .bic after logout (the entry "
+        "leaving the list), not on the wire.")
+
+
+def tool_player_respawn(args):
+    try:
+        CTX.player.respawn()
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "DeathRespawn queued on the player session "
+        "(wire message 37/1, empty body, sent on the "
+        "next hold-loop tick). Live-proven 2026-12-10; "
+        "witness is server-side (location row moves / "
+        "reconnect alive), no seat-side confirmation.")
 
 
 def _bridge_enqueue(action, fields):
@@ -3136,7 +3238,7 @@ TOOLS = [
     {
         "name": "player_accept",
         "description": "Accept a party invitation on the "
-                       "player session (wire message 14/12 "
+                       "player session (wire message 14/11 "
                        "carrying the inviter's game object id). "
                        "Requires the player session in-world.",
         "inputSchema": {
@@ -3145,6 +3247,98 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_accept,
+    },
+    {
+        "name": "player_party_list",
+        "description": "Request the party list on the "
+                       "player session (wire message 14/2; "
+                       "the server answers with the party "
+                       "list, recorded in party_snapshot). "
+                       "Waits up to 'timeout' seconds "
+                       "(default 4) for the reply. Requires "
+                       "the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"timeout": {"type": "number"}},
+        },
+        "handler": tool_player_party_list,
+    },
+    {
+        "name": "player_party_leave",
+        "description": "Leave the party on the player "
+                       "session (wire message 14/7 "
+                       "AttemptRemove on your OWN object "
+                       "id, from the roster). Desk-pinned, "
+                       "not yet live-fired. Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_party_leave,
+    },
+    {
+        "name": "player_party_kick",
+        "description": "Kick a member from the party on "
+                       "the player session (wire message "
+                       "14/7 AttemptRemove on the member's "
+                       "object id; leader rules are the "
+                       "server's). Desk-pinned, not yet "
+                       "live-fired. Requires the player "
+                       "session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_party_kick,
+    },
+    {
+        "name": "player_follow",
+        "description": "Follow a character on the player "
+                       "session (wire message 6/27 "
+                       "FollowMe carrying the target's "
+                       "object id). Desk-pinned, not yet "
+                       "live-verified. Requires the player "
+                       "session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_follow,
+    },
+    {
+        "name": "player_unmemorize",
+        "description": "Clear a memorized spellbook slot "
+                       "on the player session (wire "
+                       "message 6/17; spell_level + "
+                       "spell_slot, multi_class defaults "
+                       "0). Witness the saved .bic after "
+                       "logout. Requires the player "
+                       "session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_level": {"type": "integer"},
+                "spell_slot": {"type": "integer"},
+                "multi_class": {"type": "integer"},
+            },
+            "required": ["spell_level", "spell_slot"],
+        },
+        "handler": tool_player_unmemorize,
+    },
+    {
+        "name": "player_respawn",
+        "description": "Respawn a dead player session "
+                       "(wire message 37/1 DeathRespawn, "
+                       "empty body; live-proven "
+                       "2026-12-10 through HABD). Witness "
+                       "is server-side; no seat-side "
+                       "confirmation streams.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "handler": tool_player_respawn,
     },
 ]
 

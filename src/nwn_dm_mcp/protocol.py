@@ -425,6 +425,7 @@ def build_party_chat(text: str) -> bytes:
 # - see build_party_action for why both parts are required.
 
 PARTY_MINOR_LIST = 2
+PARTY_MINOR_REMOVE = 7
 PARTY_MINOR_INVITE = 9
 PARTY_MINOR_IGNORE = 10
 PARTY_MINOR_DECLINE = 12
@@ -476,8 +477,35 @@ def build_party_invite(object_id: int) -> bytes:
 
 def build_party_accept(object_id: int) -> bytes:
     """Accept a party invitation from the character with this
-    game object id (14, 12)."""
+    game object id (14, 11; 12 is decline)."""
     return build_party_action(PARTY_MINOR_ACCEPT, object_id)
+
+
+def build_party_list() -> bytes:
+    """Party-list request (14, 2). The server handler reads
+    no body and answers with SendServerToPlayerParty_List;
+    the oid field carries 0 (the client sender always writes
+    one OBJECTID, and the length/trailing-byte form is the
+    live-pinned party shape)."""
+    return build_party_action(PARTY_MINOR_LIST, 0)
+
+
+def build_party_remove(object_id: int) -> bytes:
+    """Remove attempt (14, 7): CNWSFaction::AttemptRemove on
+    the named character. Own oid = leave, another member's
+    oid = kick (leader-side rules are the server's). Desk-
+    pinned from the handler table; not yet live-fired."""
+    return build_party_action(PARTY_MINOR_REMOVE, object_id)
+
+
+def build_death_respawn() -> bytes:
+    """DeathRespawn (0x25, 0x01), empty body plus the
+    trailing zero byte inside the counted length. Its own
+    major, not the Input family. Live-proven 2026-12-10
+    (taptest3: dm_kill on the dais, frame from the dead
+    seat, location row to TheGatesofHades in <10 s,
+    reconnect alive); frame pinned 7025010700000000."""
+    return build_message(0x25, 0x01, b"\x00")
 
 
 # ------------------------------------------------------- chat receive

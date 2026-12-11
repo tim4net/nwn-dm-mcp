@@ -55,6 +55,9 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_store_identify,
                        build_store_panel, build_store_sell,
                        build_input_memorize_spell,
+                       build_input_follow,
+                       build_input_unmemorize_spell,
+                       build_death_respawn,
                        build_input_rest,
                        build_input_use_object,
                        build_input_walk_to, build_levelup_begin,
@@ -62,7 +65,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_login_load_character,
                        build_login_new_character,
                        build_party_accept, build_party_chat,
-                       build_party_invite,
+                       build_party_invite, build_party_list,
+                       build_party_remove,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        frame_checksum,
@@ -1968,6 +1972,42 @@ class PlayerSession(DMSession):
         self._check_in_world("accept a party invitation")
         self._raw_queue.put(build_party_accept(object_id))
 
+    def party_list(self):
+        """Request the party list (wire (14, 2)). The answer
+        (SendServerToPlayerParty_List) lands in the incoming
+        party recorder; read it via party_snapshot."""
+        self._check_in_world("request the party list")
+        self._raw_queue.put(build_party_list())
+
+    def party_remove(self, object_id: int):
+        """Remove attempt (wire (14, 7), AttemptRemove) on
+        the named character: own oid leaves, another
+        member's oid is a kick attempt. Desk-pinned, not
+        yet live-fired; witness via party list / chat."""
+        self._check_in_world("remove a party member")
+        self._raw_queue.put(build_party_remove(object_id))
+
+    def follow(self, object_id: int):
+        """FollowMe (wire (6, 27)) on the named character.
+        Builder desk-pinned (protocol.py); not yet
+        live-verified - witness is own position closing on
+        the target, not a reply frame."""
+        self._check_in_world("follow a character")
+        self._raw_queue.put(build_input_follow(object_id))
+
+    def respawn(self):
+        """DeathRespawn (wire (0x25, 0x01)) from a dead seat.
+        Live-proven 2026-12-10; witness is server-side
+        (location row / reconnect alive), the seat streams
+        no confirmation. No in-world check beyond a live
+        session: the dead seat is the intended caller."""
+        with self._state_lock:
+            if self.state == "disconnected":
+                raise SessionError(
+                    "cannot respawn while session is "
+                    "disconnected")
+        self._raw_queue.put(build_death_respawn())
+
     def party_say(self, text: str):
         """Send party chat (wire (9, 6)). Only party members
         receive it - a member's session recording the message
@@ -2385,6 +2425,18 @@ class PlayerSession(DMSession):
         self._raw_queue.put(build_input_memorize_spell(
             multi_class, spell_id, spell_slot, domain_level,
             meta_type))
+
+    def unmemorize_spell(self, spell_level: int,
+                         spell_slot: int,
+                         multi_class: int = 0):
+        """Unmemorize a spellbook slot (wire (6, 0x11);
+        CAST_REST_RESEARCH.md). Lands in
+        CNWSCreatureStats::ClearMemorizedSpellSlot. Witness
+        the saved .bic after logout (the entry leaving the
+        list), not on the wire."""
+        self._check_in_world("unmemorize a spell")
+        self._raw_queue.put(build_input_unmemorize_spell(
+            multi_class, spell_level, spell_slot))
 
     # ------------------------------------------------------------ movement
 
