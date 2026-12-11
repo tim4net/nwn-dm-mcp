@@ -223,6 +223,25 @@ target oid even for leave) proven by the party_list
 body collapsing from `01000000ffffffff61` (in party)
 to the short `0000000061`.
 
+Party handler pinned desk-side 2026-12-11 15:10 CT
+(spike binary, xps-1) after restore failed three
+rounds despite in-window accepts: HandlePlayerToServerParty
+@0x6689c0 rejects minors >13; jump table maps
+9=invite, 11=ReplyToInvitation(0)=ACCEPT (AddMember),
+12=Reply(1)=decline, 10=Reply(2)=ignore, 7=leave,
+2=list. So the minor-11 builder is correct. Accept
+gates in ReplyToInvitation @0x498060: inviter must be
+in the accepter's InvitationsOffered list AND
+creature+0x7d0 must equal the inviter oid (minor 11
+substitutes +0x7d0 when the wire oid is 0x7f000000).
+Invite gates: either creature+0x7d4 nonzero refuses
+(feedback 0x22), target GetNumInvited nonzero refuses
+(0x23), ignored-list and non-singleton-faction paths
+divert before InviteMember. Restore failure therefore
+sits in invite registration / +0x7d0 state (or the
+party_list read lying), not the accept minor/framing;
+partyinspect pack c8ac5487 decides.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare
