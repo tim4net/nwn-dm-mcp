@@ -46,6 +46,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_dialog,
                        build_input_examine,
                        build_input_memorize_spell,
+                       build_death_respawn,
                        build_input_rest,
                        build_input_use_object,
                        build_input_walk_to, build_levelup_begin,
@@ -2147,6 +2148,18 @@ class PlayerSession(DMSession):
         restored in the .bic after logout, not here."""
         self._check_in_world("rest")
         self._raw_queue.put(build_input_rest())
+
+    def respawn(self):
+        """Respawn after death (wire (0x25, 0x01)
+        DeathRespawn; issue #43). Empty body - the death
+        panel Respawn button. Only meaningful while dead:
+        the server fires OnPlayerRespawn (HABD: XP/GP
+        penalty, teleport to the respawn point). Witness
+        the location record moving / HP restored / the
+        (0x24, 0x02) panel teardown, not a reply frame -
+        there is none."""
+        self._check_in_world("respawn")
+        self._raw_queue.put(build_death_respawn())
 
     def cast_spell(self, spell_id: int, multi_class: int,
                    domain_level: int = 0, meta_type: int = 0,

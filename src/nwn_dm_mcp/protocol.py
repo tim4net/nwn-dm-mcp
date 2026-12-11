@@ -1511,6 +1511,25 @@ def build_input_rest() -> bytes:
     return build_message(0x06, 0x0D, b"\x00")
 
 
+def build_death_respawn() -> bytes:
+    """DeathRespawn (0x25, 0x01): empty body - the death
+    panel's Respawn button. Not an Input-family verb:
+    niv's published registry (nwn-message.py,
+    messages/death.py) carries it as its own major,
+    C2S, no fields; the panel itself is S2C (0x24, 0x01)
+    PopUpPlayerDeathPanel (respawn/wait-for-help BOOLs,
+    string ref + override) and its teardown (0x24, 0x02).
+    Length-fielded with the trailing zero byte, same
+    family form as rest. Server side this fires the
+    module OnPlayerRespawn script (here rgx_respawn ->
+    prc_onrespawn -> habd_onpcrespawn: 5% XP / 10% GP,
+    teleport to the respawn point). Added 2026-12-10
+    for issue #43 after the death-leg measurement showed
+    a protocol seat gets the death text but no respawn
+    prompt it can act on."""
+    return build_message(0x25, 0x01, b"\x00")
+
+
 def build_input_cast_spell(spell_id: int, multi_class: int,
                            domain_level: int = 0,
                            meta_type: int = 0, flags: int = 0,

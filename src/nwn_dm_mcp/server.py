@@ -1946,6 +1946,45 @@ def tool_player_rest(args):
     return _text("\n".join(lines))
 
 
+def tool_player_respawn(args):
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        CTX.player.respawn()
+    except SessionError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 5.0)
+    t0 = time.time()
+    fresh = []
+    while time.time() - t0 < timeout:
+        fresh = [t["text"] for t in
+                 CTX.player.perception_snapshot()
+                 ["server_texts"]
+                 if t["text"] not in before]
+        if fresh:
+            break
+        time.sleep(0.25)
+    lines = [
+        "Respawn sent on the player session (wire "
+        "message 25/01, DeathRespawn, empty body - the "
+        "death panel Respawn button). Only meaningful "
+        "while dead: the server fires OnPlayerRespawn "
+        "(HABD penalty + teleport to the respawn "
+        "point)."]
+    if fresh:
+        lines.append("New server text within the watch "
+                     "window:")
+        lines.extend(f"  {t}" for t in fresh[-5:])
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "not proof of failure (there is no reply "
+            "frame). Witness the location record / HP "
+            "instead.")
+    return _text("\n".join(lines))
+
+
 def tool_player_cast(args):
     try:
         spell_id = int(args.get("spell_id"))
@@ -3021,6 +3060,32 @@ TOOLS = [
             },
         },
         "handler": tool_player_rest,
+    },
+    {
+        "name": "player_respawn",
+        "description": "Respawn the player session's "
+                       "dead character (wire message "
+                       "25/01, DeathRespawn, empty body "
+                       "- the death panel Respawn "
+                       "button; issue #43). Only "
+                       "meaningful while dead: the "
+                       "server fires OnPlayerRespawn "
+                       "(HABD: 5% XP / 10% GP penalty, "
+                       "teleport to the respawn point). "
+                       "There is no reply frame; the "
+                       "tool watches briefly for new "
+                       "server text and reports it, and "
+                       "no text is not proof of "
+                       "failure - witness the location "
+                       "record / HP. Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_respawn,
     },
     {
         "name": "player_cast",
