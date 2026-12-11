@@ -93,10 +93,34 @@ def main():
     dup._pin_own_object_id()
     assert dup._own_object_id() == 0x7FFFFFE4, \
         hex(dup._own_object_id() or 0)
+    # A later same-name join must not steal the pin once
+    # the 60 s entry window has passed.
+    import time as _time
+    dup.in_world_at = _time.time() - 120
     dup.roster[0x7FFFFFD0] = {"object_id": 0x7FFFFFD0,
                               "name": "Tharivol Ironhelm",
                               "seen_at": 0}
     assert dup._own_object_id() == 0x7FFFFFE4
+    # Live catch 17:44 CT: entry confirmed before our own
+    # roster entry landed, first pin saw only the other
+    # seat; within the entry window the pin moves down
+    # when our (lower) entry arrives.
+    early = PlayerSession()
+    early.characters = [("Tharivol Ironhelm",
+                         "legalplayer3")]
+    early.selected_character = "legalplayer3"
+    early.in_world_at = _time.time()
+    early.roster = {
+        0x7FFFFFFA: {"object_id": 0x7FFFFFFA,
+                     "name": "Tharivol Ironhelm",
+                     "seen_at": 0},
+    }
+    early._pin_own_object_id()
+    assert early._own_object_id() == 0x7FFFFFFA
+    early.roster[0x7FFFFFE4] = {
+        "object_id": 0x7FFFFFE4,
+        "name": "Tharivol Ironhelm", "seen_at": 0}
+    assert early._own_object_id() == 0x7FFFFFE4
     assert dup.perception_snapshot()["own"]["object_id"] \
         == 0x7FFFFFE4
 

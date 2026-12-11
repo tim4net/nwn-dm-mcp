@@ -1245,8 +1245,18 @@ class DMSession:
         must not steal the pin. Name-only matching after
         the fact is ambiguous both ways (first-match gave
         the 2026-12-11 rig Tharivol's oid; last-match
-        gave Tharivol's seat the rig's)."""
-        if self._pinned_own_oid is not None:
+        gave Tharivol's seat the rig's).
+
+        Live catch 2026-12-11 17:44 CT: entry can confirm
+        before our own roster entry lands, so the first
+        pin saw only the same-named seat already in-world
+        and locked onto ITS oid. The pin may therefore
+        move DOWN to a lower same-name oid for 60 s after
+        entry (our entry arriving late in the push), then
+        locks for good."""
+        if self._pinned_own_oid is not None \
+                and self.in_world_at \
+                and time.time() - self.in_world_at > 60:
             return
         own_name = self._own_name()
         if not own_name:
@@ -1255,13 +1265,16 @@ class DMSession:
             matches = [e["object_id"]
                        for e in self.roster.values()
                        if e.get("name") == own_name]
-        if matches:
+        if matches and (self._pinned_own_oid is None
+                        or min(matches)
+                        < self._pinned_own_oid):
             self._pinned_own_oid = min(matches)
 
     def _own_object_id(self):
         """This seat's own game object id: the oid pinned
         at entry, else the lowest same-name roster oid
         (the join-order rule above), else None."""
+        self._pin_own_object_id()
         if self._pinned_own_oid is not None:
             return self._pinned_own_oid
         own_name = self._own_name()
