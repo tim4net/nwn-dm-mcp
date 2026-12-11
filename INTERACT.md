@@ -198,6 +198,25 @@ route; ChangeDoorState is a refinement for when a seat
 must drive a door *without* the use semantics (no
 OnUsed, no click event).
 
+Measured 2026-12-11 (merchants door 0x1989, bridge
+inspect `open:`/`locked:` as the server-side witness):
+WORD 0 **closes** an open door (`open:1 -> open:0`,
+inspect row 449). WORDs 1, 2, 3 do not reopen it
+(rows 450-452), a fresh-seat `player_use` adjacent to
+the closed door did not open it either (rows 454/455),
+and WORD 205 (`ANIMATION_DOOR_OPEN1` in the NWScript
+constants; Eltharion fire 13:53 CT from (35,21)) also
+left it `open:0` (row 475). So the NWScript animation
+constants are not the ChangeDoorState selector enum,
+at least not at 205. Still to sweep: 206, then 204
+semantics, then aged-seat Use on the closed door.
+Party verbs measured the same day: invite (14/9) +
+accept (14/11) + party_say (9/6) proven both
+directions cross-area; party leave (14/7, needs a
+target oid even for leave) proven by the party_list
+body collapsing from `01000000ffffffff61` (in party)
+to the short `0000000061`.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare
