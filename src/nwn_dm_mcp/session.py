@@ -465,6 +465,14 @@ class DMSession:
         self.event_config = None
         self.event_sink = None
         self.selected_character = None
+        # Own game object id, pinned at in-world entry (see
+        # _pin_own_object_id): name-matching the roster is
+        # ambiguous when two seats share a character name
+        # (2026-12-11: rig taptest3 and Tharivol both
+        # "Tharivol Ironhelm" -- the rig advertised
+        # Tharivol's oid as its own and the party accept
+        # died at the +0x7d0 inviter gate).
+        self._pinned_own_oid = None
         self._want_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -525,6 +533,7 @@ class DMSession:
         self.stream_ticks = 0
         self._area_loaded_sent = False
         self.selected_character = None
+        self._pinned_own_oid = None
         self._select_sent = False
         self._ifo_sent = False
         self._ifo_confirmed = False
@@ -918,6 +927,7 @@ class DMSession:
                 and self._world_traffic_at >= req))
         if not confirmed:
             return
+        self._pin_own_object_id()
         self.in_world_at = time.time()
         with self._state_lock:
             self.state = "in-world"
@@ -977,6 +987,11 @@ class DMSession:
             entry["seen_at"] = time.time()
             with self._state_lock:
                 self.roster[entry["object_id"]] = entry
+        # Entry may have been confirmed by world traffic
+        # before the roster push landed; pin on the first
+        # push after entry (no-op once pinned).
+        if self.state == "in-world":
+            self._pin_own_object_id()
         # A push for a character this seat had not recorded
         # is a join, emitted at frame time (events.py). The
         # join-time full set therefore reports everyone who
@@ -1211,24 +1226,50 @@ class DMSession:
         entries.sort(key=lambda e: -e["object_id"])
         return entries
 
-    def _own_object_id(self):
-        """This seat's own game object id from the roster
-        (the entry whose name matches the selected
-        character), or None when the roster does not name
-        us yet."""
-        own_name = None
+    def _own_name(self):
         for name, resref in self.characters:
             if self.selected_character \
                     and resref.lower() \
                     == self.selected_character.lower():
-                own_name = name
-                break
+                return name
+        return None
+
+    def _pin_own_object_id(self):
+        """Pin this seat's own oid at in-world entry.
+
+        PC object ids are assigned downward from
+        0x7fffffff in join order, so at OUR entry the
+        lowest roster oid carrying our character name is
+        us -- a same-named seat already in-world holds a
+        higher oid, and one joining later (lower still)
+        must not steal the pin. Name-only matching after
+        the fact is ambiguous both ways (first-match gave
+        the 2026-12-11 rig Tharivol's oid; last-match
+        gave Tharivol's seat the rig's)."""
+        if self._pinned_own_oid is not None:
+            return
+        own_name = self._own_name()
+        if not own_name:
+            return
+        with self._state_lock:
+            matches = [e["object_id"]
+                       for e in self.roster.values()
+                       if e.get("name") == own_name]
+        if matches:
+            self._pinned_own_oid = min(matches)
+
+    def _own_object_id(self):
+        """This seat's own game object id: the oid pinned
+        at entry, else the lowest same-name roster oid
+        (the join-order rule above), else None."""
+        if self._pinned_own_oid is not None:
+            return self._pinned_own_oid
+        own_name = self._own_name()
         if not own_name:
             return None
-        for e in self.roster.values():
-            if e["name"] == own_name:
-                return e["object_id"]
-        return None
+        matches = [e["object_id"] for e in self.roster.values()
+                   if e.get("name") == own_name]
+        return min(matches) if matches else None
 
     def perception_snapshot(self) -> dict:
         """What this session can currently perceive of the
@@ -1262,18 +1303,8 @@ class DMSession:
         phase owns those), a continuous position feed, and
         any own-position stream."""
         now = time.time()
-        own_name = None
-        for name, resref in self.characters:
-            if self.selected_character \
-                    and resref.lower() \
-                    == self.selected_character.lower():
-                own_name = name
-                break
-        own_oid = None
-        if own_name:
-            for e in self.roster.values():
-                if e["name"] == own_name:
-                    own_oid = e["object_id"]
+        own_name = self._own_name()
+        own_oid = self._own_object_id()
         heard = []
         with self._state_lock:
             chat_entries = [dict(e) for e in self.chat_log]

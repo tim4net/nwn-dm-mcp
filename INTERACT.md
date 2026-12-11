@@ -273,6 +273,29 @@ count) nonzero refuses 0x23; ignored-list
 (+0x7e8, 60 s prune) and non-singleton target
 faction divert before InviteMember.
 
+Tight-round correction 2026-12-11 17:10 CT: the
+automated round's accept fired the same second as the
+invite and still formed no party -- but the advertised
+inviter oid was WRONG. Rig taptest3 and Tharivol's seat
+share the character name "Tharivol Ironhelm";
+`_own_object_id` first-name-matched the roster and
+returned Tharivol's 0x7ffffffa, while the rig's true
+oid was 0x7fffffe4 (roster ages on Tharivol's feed:
+0x7ffffffa reported at his join ~12,552 s earlier,
+0x7fffffe4 reported 376 s earlier at the rig's join;
+the rig party_say echo body also carries speaker
+0x7fffffe4). Eltharion's accept named 0x7ffffffa, so
+ReplyToInvitation's creature+0x7d0 == inviter gate
+refused it silently -- expiry/latency were not the
+cause of THIS round. The mirror bug (last-name-match
+in perception) made Tharivol's own feed claim
+0x7fffffe4. Fix: own oid is pinned at in-world entry
+as the lowest same-name roster oid (PC oids descend
+in join order) and never re-derived by name; a later
+same-name join cannot steal it. Partyinspect is no
+longer the next discriminator for this failure -- one
+automated round with the pinned oid is.
+
 Invite cleanup pinned 2026-12-11 16:10 CT (spike
 binary, xps-1): CNWSCreature::CleanInvitationLists
 @0x498280 has two callers — SpawnInHeartbeatPerception

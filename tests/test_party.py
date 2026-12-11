@@ -71,6 +71,35 @@ def main():
     sess._record_party(b"")
     assert len(sess.party_snapshot()) == 3
 
+    # Own-oid pinning under duplicate character names
+    # (2026-12-11: rig taptest3 + Tharivol both
+    # "Tharivol Ironhelm"; first-name-match advertised
+    # Tharivol's 0x7ffffffa as the rig's own oid and the
+    # accept died at the inviter gate). PC oids descend
+    # in join order, so at entry the lowest same-name
+    # oid is us, and a later same-name join (lower
+    # still) must not steal it.
+    dup = PlayerSession()
+    dup.characters = [("Tharivol Ironhelm", "legalplayer3")]
+    dup.selected_character = "legalplayer3"
+    dup.roster = {
+        0x7FFFFFFA: {"object_id": 0x7FFFFFFA,
+                     "name": "Tharivol Ironhelm",
+                     "seen_at": 0},
+        0x7FFFFFE4: {"object_id": 0x7FFFFFE4,
+                     "name": "Tharivol Ironhelm",
+                     "seen_at": 0},
+    }
+    dup._pin_own_object_id()
+    assert dup._own_object_id() == 0x7FFFFFE4, \
+        hex(dup._own_object_id() or 0)
+    dup.roster[0x7FFFFFD0] = {"object_id": 0x7FFFFFD0,
+                              "name": "Tharivol Ironhelm",
+                              "seen_at": 0}
+    assert dup._own_object_id() == 0x7FFFFFE4
+    assert dup.perception_snapshot()["own"]["object_id"] \
+        == 0x7FFFFFE4
+
     print("test_party: PASS")
     return 0
 
