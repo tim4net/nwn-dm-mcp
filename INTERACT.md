@@ -197,8 +197,9 @@ through to `AddCloseDoorAction(target, 1)` @0x562900
 (`HandlePlayerToServerGroupInputMessage`) has the
 identical `cmp $0x15` @0x65c4b8, flag 0. So the
 selector is not an animation enum at all: **21 opens,
-anything else closes** (pinned desk-side 2026-12-11;
-live WORD-21 fire called the same day).
+anything else closes** (pinned desk-side 2026-12-11,
+live-proven same day: Eltharion WORD 21 fire 14:43 CT,
+bridge inspect row 480 `open:1 locked:0`).
 
 Measured 2026-12-11 (merchants door 0x1989, bridge
 inspect `open:`/`locked:` as the server-side witness):
