@@ -2160,7 +2160,10 @@ class PlayerSession(DMSession):
         """Take an item (wire (12, 5); census #41):
         queues AddPickUpItemActions - the creature
         walks to the item and loots it into grid
-        (x, y). Watches for the (12, 5) reply naming
+        (x, y). GROUND items only (possessor must be
+        OBJECT_INVALID); container take is
+        inventory_witnessed('repository_move', item,
+        repository_id=OBJECT_INVALID, x=, y=). Watches for the (12, 5) reply naming
         the item; the walk makes this slower than a
         queue witness, hence the longer default. No
         reply is not proof of failure - witness the

@@ -1465,12 +1465,16 @@ def build_inventory_pickup(item_id: int,
                            container_id: int = OBJECT_INVALID,
                            x: int = 0, y: int = 0) -> bytes:
     """Inventory pickup (12, 5): OBJECTID item, OBJECTID
-    container/repository (OBJECT_INVALID for a ground
-    item - unproven), BYTE x, BYTE y (destination grid
-    position in the player's inventory). Queues
+    container/repository, BYTE x, BYTE y (destination
+    grid position in the player's inventory). Queues
     AddPickUpItemActions server-side: the creature
-    walks to the item and takes it. Length-fielded,
-    trailing zero byte."""
+    walks to the item and takes it. GROUND ITEMS ONLY:
+    AIActionPickUpItem @0x4a783e requires the item
+    possessor (item+0x3c0) == OBJECT_INVALID, so an
+    item inside a container fails silently here -
+    container take is repository move (12, 9) with
+    repository OBJECT_INVALID (see below). Length-
+    fielded, trailing zero byte."""
     return build_message(
         0x0C, 0x05,
         struct.pack("<II", item_id & 0xFFFFFFFF,
@@ -1539,7 +1543,13 @@ def build_store_buy(item_id: int, x: int = 0, y: int = 0,
 
 def build_store_sell(item_id: int) -> bytes:
     """Store sell (7, 2): OBJECTID item only; the open
-    store is implicit. Length-fielded, trailing zero."""
+    store is implicit. Length-fielded, trailing zero.
+    Refusal feedbacks from RequestSell @0x469bf0:
+    251 = store will not buy this base item type
+    (GetIsRestrictedBuyItem), 250 = stolen item and
+    store does not buy stolen, 99/100/101 = item-flag
+    refusals. A 251 is the verb working, not a wire
+    failure - sell a type the store buys."""
     return build_message(
         0x07, 0x02,
         struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
@@ -1697,8 +1707,15 @@ def build_inventory_repository_move(object_id: int,
                                     x: int = 0,
                                     y: int = 0) -> bytes:
     """Repository move (12, 9): OBJECTID object,
-    OBJECTID repository, BYTE x, BYTE y grid.
-    Length-fielded, trailing zero byte."""
+    OBJECTID repository, BYTE x, BYTE y grid. The
+    repository oid is the DESTINATION owner:
+    OBJECT_INVALID = the player's own inventory
+    (AIActionRepositoryMove @0x4a4922), a container
+    oid = deposit there; the source repository is
+    resolved from the item's possessor. Container
+    take = (item, OBJECT_INVALID, x, y). Replies
+    (12, 9) move / (12, 10) cancel. Length-fielded,
+    trailing zero byte."""
     return build_message(
         0x0C, 0x09,
         struct.pack("<II", object_id & 0xFFFFFFFF,
