@@ -2583,6 +2583,99 @@ class PlayerSession(DMSession):
                 "samples": samples, "area_oid": area_oid,
                 "sends": state["sends"]}
 
+    def follow(self, object_id, area_oid=None,
+               timeout=120.0, stop_radius=2.0,
+               slice_s=10.0, max_target_age_s=30.0):
+        """Follow a perceived creature by driving at its
+        latest perceived position in slices.
+
+        There is no server follow-a-party-member verb
+        (desk pin 2026-12-11: the (6, 0x1B) associate
+        command gate refuses non-associates, so the
+        queued-action stall reading was wrong - nothing
+        ever queued). Follow therefore rides DriveControl:
+        read the target position from the (5, 1) object
+        stream, drive_to it, re-read, repeat until within
+        stop_radius of the freshest perceived position,
+        the target goes stale/lost, a drive slice gets
+        stuck, or timeout. The stream is event-driven, so
+        a stationary target position can be old yet true;
+        max_target_age_s bounds how old a position may be
+        before follow reports target-lost instead of
+        driving at a ghost. Returns outcome one of
+        arrived / stuck / target-lost / timeout /
+        unverifiable, plus slices and last positions."""
+        self._check_in_world("follow")
+        t0 = time.time()
+        slices = 0
+        last_target = None
+        last_end = None
+        while time.time() - t0 < timeout:
+            entry = None
+            for e in self.object_stream_snapshot():
+                if e.get("object_id") == object_id \
+                        and e.get("position"):
+                    entry = e
+                    break
+            if entry is None \
+                    or entry.get("age_s", 0) \
+                    > max_target_age_s:
+                return {"outcome": "target-lost",
+                        "object_id": object_id,
+                        "target": last_target,
+                        "end": last_end, "slices": slices,
+                        "elapsed_s":
+                            round(time.time() - t0, 1)}
+            tx, ty = entry["position"][0], \
+                entry["position"][1]
+            last_target = (tx, ty)
+            remaining = timeout - (time.time() - t0)
+            res = self.drive_to(
+                tx, ty, area_oid=area_oid,
+                timeout=min(slice_s, remaining),
+                arrive_radius=stop_radius)
+            slices += 1
+            last_end = res.get("end")
+            if res["outcome"] == "arrived":
+                # Arrived at the perceived spot; one fresh
+                # read decides whether the target is still
+                # there (arrived) or moved on (keep going).
+                fresh = None
+                for e in self.object_stream_snapshot():
+                    if e.get("object_id") == object_id \
+                            and e.get("position"):
+                        fresh = e
+                        break
+                if fresh is None or last_end is None \
+                        or _dist2d(
+                            last_end,
+                            (fresh["position"][0],
+                             fresh["position"][1],
+                             0.0)) <= stop_radius:
+                    return {"outcome": "arrived",
+                            "object_id": object_id,
+                            "target": last_target,
+                            "end": last_end,
+                            "slices": slices,
+                            "elapsed_s":
+                                round(time.time() - t0, 1)}
+                continue
+            if res["outcome"] in ("stuck",
+                                  "unverifiable"):
+                return {"outcome": res["outcome"],
+                        "object_id": object_id,
+                        "target": last_target,
+                        "end": last_end, "slices": slices,
+                        "elapsed_s":
+                            round(time.time() - t0, 1)}
+            # slice timeout: target may have moved; loop
+            # re-reads its position and drives again.
+        return {"outcome": "timeout",
+                "object_id": object_id,
+                "target": last_target, "end": last_end,
+                "slices": slices,
+                "elapsed_s": round(time.time() - t0, 1)}
+
     def _record_levelup(self, payload: bytes):
         """Record the server's level-up family messages
         (major 0x1D): the Begin reply (04), Confirmation

@@ -1672,6 +1672,40 @@ def tool_player_drive(args):
         "live-proven 2026-12-12, INTERACT.md).")
 
 
+def tool_player_follow(args):
+    try:
+        object_id = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_follow needs integer "
+                        "'object_id' (the roster/object "
+                        "stream id to follow)")
+    kwargs = {}
+    if args.get("area_oid") is not None:
+        try:
+            kwargs["area_oid"] = int(args["area_oid"])
+        except (TypeError, ValueError):
+            raise ToolError("player_follow 'area_oid' "
+                            "must be an integer")
+    for key in ("timeout", "stop_radius"):
+        if args.get(key) is not None:
+            kwargs[key] = float(args[key])
+    try:
+        res = CTX.player.follow(object_id, **kwargs)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Follow outcome: {res['outcome']} "
+        f"(target 0x{res['object_id']:x} last perceived "
+        f"at {res['target']}, end {res['end']}, "
+        f"{res['slices']} drive slices, "
+        f"{res['elapsed_s']} s). No server follow verb "
+        "exists (associate-command gate, desk pin "
+        "2026-12-11); this rides DriveControl slices "
+        "toward the (5,1) object-stream position. "
+        "target-lost means no fresh perceived position; "
+        "stuck means a drive slice stopped locomoting.")
+
+
 def tool_player_drive_abort(args):
     try:
         CTX.player.drive_abort()
@@ -3154,6 +3188,37 @@ TOOLS = [
             "properties": {},
         },
         "handler": tool_player_drive_abort,
+    },
+    {
+        "name": "player_follow",
+        "description": "Follow a perceived creature by "
+                       "driving at its latest (5,1) "
+                       "object-stream position in "
+                       "DriveControl slices until within "
+                       "'stop_radius' (default 2 m), the "
+                       "target position goes stale, a "
+                       "slice gets stuck, or 'timeout' "
+                       "(default 120 s). There is no "
+                       "server follow verb (associate-"
+                       "command gate refuses non-"
+                       "associates, desk pin 2026-12-11); "
+                       "this is the client-side loop over "
+                       "player_drive. 'object_id' is the "
+                       "roster/object-stream id; "
+                       "'area_oid' as in player_drive "
+                       "(deployed seats resolve it from "
+                       "the (4,1) header when omitted).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "area_oid": {"type": "integer"},
+                "timeout": {"type": "number"},
+                "stop_radius": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_follow,
     },
     {
         "name": "player_invite",
