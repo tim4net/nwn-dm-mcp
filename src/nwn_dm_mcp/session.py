@@ -428,6 +428,18 @@ class DMSession:
         self.frames_in = 0
         self.frames_out = 0
         self.chats_sent = 0
+        # Raw echo census (2026-12-12, PR #63 residual):
+        # frame-iteration counts some echoes (ticks=1) and
+        # misses others (ticks=0, answers stop at 2), so
+        # count the full EchoRequest signature
+        # 50 36 02 0b000000 in EVERY plaintext buffer
+        # before dispatch, plus a frame-type census.
+        # raw > stream_ticks = echo arrived in plaintext
+        # but was not walked (fragment/compressed frame
+        # or desync the tail scan misses); raw == 0 while
+        # the server sends = never arrived in plaintext.
+        self.raw_echo_signatures = 0
+        self.frame_type_census = {}
         # character-list / entry state (INWORLD.md): after the
         # flood the server sends the DM vault character list
         # (P 11 02); when it names a character the session
@@ -621,6 +633,8 @@ class DMSession:
         self.repository_items_by_tag = {}
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
+        self.raw_echo_signatures = 0
+        self.frame_type_census = {}
         self._area_loaded_sent = False
         # (4, 3) AreaLoaded answers sent this connection:
         # the scheduled entry answer plus one re-answer
@@ -840,9 +854,17 @@ class DMSession:
         them - never reached the recorders while perception
         from frame 1 stayed live."""
         control_seen = False
+        # Census BEFORE dispatch (see field note): the
+        # raw count must include buffers/frames dispatch
+        # never walks, or it cannot discriminate.
+        self.raw_echo_signatures += plain.count(
+            b"P\x36\x02\x0b\x00\x00\x00")
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
+            key = f"0x{ftype:02x}"
+            self.frame_type_census[key] = \
+                self.frame_type_census.get(key, 0) + 1
             # Cumulative ack bookkeeping: register
             # every frame id in the buffer (datagrams
             # batch frames; compressed traffic arrives
@@ -1794,6 +1816,10 @@ class DMSession:
                 "server_name": self.server_name,
                 "module": self.module,
                 "frames_in": self.frames_in,
+                "raw_echo_signatures":
+                    self.raw_echo_signatures,
+                "frame_type_census":
+                    dict(self.frame_type_census),
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
                 "chats_heard": len(self.chat_log),
