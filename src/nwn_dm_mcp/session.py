@@ -55,6 +55,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_store_identify,
                        build_store_panel, build_store_sell,
                        build_input_memorize_spell,
+                       build_input_abort_drive_control,
+                       build_input_drive_control,
                        build_input_follow,
                        build_input_unmemorize_spell,
                        build_death_respawn,
@@ -2575,6 +2577,17 @@ class PlayerSession(DMSession):
         start = sample()
         self._raw_queue.put(build_input_walk_to(
             area_oid, dest[0], dest[1], dest[2]))
+        return self._watch_movement(
+            dest, start, sample, timeout, arrive_radius,
+            poll_s, stuck_after)
+
+    def _watch_movement(self, dest, start, sample, timeout,
+                        arrive_radius, poll_s, stuck_after):
+        """Shared arrival watch for move_to / drive_to:
+        sample own position until arrived, stuck (no
+        movement for stuck_after while outside the
+        radius), timeout, or unverifiable (no sample
+        ever read)."""
         t0 = time.time()
         last_pos = start
         last_move_at = time.time()
@@ -2604,6 +2617,99 @@ class PlayerSession(DMSession):
                 "destination": dest, "end": last_pos,
                 "elapsed_s": round(time.time() - t0, 1),
                 "samples": samples}
+
+    def _current_area_oid(self):
+        """Latest area_object oid from the object stream,
+        or None. The entry sync carries one per area
+        entry, so latest seen_at is the current area;
+        older entries are areas already left."""
+        areas = [e for e in self.object_stream.values()
+                 if e.get("kind") == "area"]
+        if not areas:
+            return None, 0
+        latest = max(areas,
+                     key=lambda e: e.get("seen_at") or 0)
+        return latest["object_id"], len(areas)
+
+    def drive_to(self, x, y, area_oid=None, word=0,
+                 byte1=0, byte2=0, timeout=30.0,
+                 arrive_radius=1.0, position_provider=None,
+                 poll_s=2.0, stuck_after=6.0):
+        """DriveControl (6, 0x1D): queue action 51, which
+        AIActionDrive executes server-side (SetPosition
+        at walk/run rate, re-queues) - unlike WalkTo
+        (6, 1), whose queued MoveToPoint starves awaiting
+        client locomotion on a protocol seat (live-fired
+        stuck 2026-12-11; INTERACT.md WalkTo + DriveControl
+        pins). Handler gates: creature+0x8a4 == 0, the
+        OBJECTID must equal the creature's current area
+        oid, creature+0xec == 1 - a wrong area oid queues
+        NOTHING, silently, so area_oid resolves from the
+        latest area_object stream record when not given
+        and refuses to fire when none has been seen
+        (never guess an oid into a silent-drop gate).
+        word (12-bit) / byte1 / byte2 meanings are
+        unpinned; zeroed is the first live discriminator
+        and the default. Out-of-range values raise
+        instead of truncating. Same arrival watch and
+        result shape as move_to, plus area_oid /
+        area_source / word / byte1 / byte2 so the fire
+        is auditable seat-side. Not yet live-fired."""
+        self._check_in_world("drive")
+        for name, val, hi in (("word", word, 0xFFF),
+                              ("byte1", byte1, 0xFF),
+                              ("byte2", byte2, 0xFF)):
+            if not isinstance(val, int) \
+                    or not 0 <= val <= hi:
+                raise SessionError(
+                    f"drive {name} must be an int in "
+                    f"0..{hi} (got {val!r}); refusing to "
+                    "truncate into the wire field")
+        if area_oid is None:
+            area_oid, n_areas = self._current_area_oid()
+            if area_oid is None:
+                raise SessionError(
+                    "drive: no area_object record seen on "
+                    "this session, so the current area oid "
+                    "is unknown - pass area_oid explicitly. "
+                    "The DriveControl gate requires the "
+                    "exact current area oid; a wrong one "
+                    "queues nothing, silently.")
+            area_source = (
+                f"latest area_object record "
+                f"({n_areas} area(s) seen)")
+        else:
+            area_source = "explicit"
+        dest = (float(x), float(y), 0.0)
+
+        def sample():
+            if position_provider is not None:
+                p = position_provider()
+                return tuple(p) if p is not None else None
+            return self._echo_position(
+                f"pcpos-{int(time.time() * 1000) % 100000000}")
+
+        start = sample()
+        self._raw_queue.put(build_input_drive_control(
+            dest[0], dest[1], area_oid, word=word,
+            byte1=byte1, byte2=byte2))
+        res = self._watch_movement(
+            dest, start, sample, timeout, arrive_radius,
+            poll_s, stuck_after)
+        res.update({"area_oid": area_oid,
+                    "area_source": area_source,
+                    "word": word, "byte1": byte1,
+                    "byte2": byte2})
+        return res
+
+    def drive_abort(self):
+        """AbortDriveControl (6, 0x21): remove the queued
+        action-51 (Drive) node. Empty body; no reply
+        frame, so the witness is position stopping."""
+        self._check_in_world("abort drive")
+        self._raw_queue.put(
+            build_input_abort_drive_control())
+        return {"sent": True}
 
     def _record_levelup(self, payload: bytes):
         """Record the server's level-up family messages

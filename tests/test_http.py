@@ -124,6 +124,7 @@ def main():
             "player_party_kick", "player_party_say",
             "player_follow",
             "player_unmemorize", "player_respawn",
+            "player_drive", "player_drive_abort",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

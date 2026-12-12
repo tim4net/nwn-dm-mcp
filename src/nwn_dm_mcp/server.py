@@ -1625,6 +1625,55 @@ def tool_player_move(args):
         "(PLAYER.md, Movement).")
 
 
+def tool_player_drive(args):
+    try:
+        x = float(args.get("x"))
+        y = float(args.get("y"))
+    except (TypeError, ValueError):
+        raise ToolError("player_drive needs numeric 'x' "
+                        "and 'y'")
+    kwargs = {}
+    for name in ("area_oid", "word", "byte1", "byte2"):
+        if args.get(name) is not None:
+            try:
+                kwargs[name] = int(args[name])
+            except (TypeError, ValueError):
+                raise ToolError(
+                    f"player_drive '{name}' must be an "
+                    "integer")
+    if args.get("timeout") is not None:
+        kwargs["timeout"] = float(args["timeout"])
+    try:
+        res = CTX.player.drive_to(x, y, **kwargs)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Drive outcome: {res['outcome']} "
+        f"(from {res['from']}, destination "
+        f"{res['destination']}, end {res['end']}, "
+        f"{res['elapsed_s']} s, {res['samples']} position "
+        f"samples) via DriveControl (6/0x1D, action 51 "
+        f"executes server-side; area_oid "
+        f"0x{res['area_oid']:08x} from "
+        f"{res['area_source']}, word {res['word']}, "
+        f"byte1 {res['byte1']}, byte2 {res['byte2']}; "
+        "handler-pinned 2026-12-11, INTERACT.md). "
+        "'stuck' with a correct area oid points at the "
+        "creature+0xec / +0x8a4 gates, not the wire.")
+
+
+def tool_player_drive_abort(args):
+    try:
+        CTX.player.drive_abort()
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "AbortDriveControl sent (wire 6/0x21): the "
+        "queued action-51 Drive node is removed "
+        "server-side; no reply frame - the witness is "
+        "position stopping.")
+
+
 #: player_use bit forms: the two ReadBOOLs of (6, 0x0B)
 #: (close_inventory at mask 0x80, left_click at mask
 #: 0x40) in the combinations the 2026-12-06 probes
@@ -2940,6 +2989,64 @@ TOOLS = [
             "required": ["x", "y"],
         },
         "handler": tool_player_move,
+    },
+    {
+        "name": "player_drive",
+        "description": "Drive the player session's "
+                       "character to (x, y) in the "
+                       "current area via DriveControl "
+                       "(wire 6/0x1D): queues action 51, "
+                       "which the server executes itself "
+                       "(SetPosition at walk/run rate) - "
+                       "unlike wire WalkTo (player_move "
+                       "wire=true), whose MoveToPoint "
+                       "starves awaiting client "
+                       "locomotion on a protocol seat. "
+                       "The handler gate requires the "
+                       "exact current area oid; by "
+                       "default it resolves from the "
+                       "latest area_object stream "
+                       "record and refuses to fire if "
+                       "none has been seen (a wrong oid "
+                       "queues nothing, silently). Pass "
+                       "'area_oid' to override. 'word' "
+                       "(12-bit) / 'byte1' / 'byte2' "
+                       "meanings are unpinned; zeroed "
+                       "defaults are the first live "
+                       "discriminator. Watches position "
+                       "to arrived / stuck / timeout / "
+                       "unverifiable like player_move. "
+                       "Not yet live-fired "
+                       "(handler-pinned 2026-12-11, "
+                       "INTERACT.md).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "area_oid": {"type": "integer"},
+                "word": {"type": "integer"},
+                "byte1": {"type": "integer"},
+                "byte2": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["x", "y"],
+        },
+        "handler": tool_player_drive,
+    },
+    {
+        "name": "player_drive_abort",
+        "description": "Abort a DriveControl drive on "
+                       "the player session (wire "
+                       "6/0x21): removes the queued "
+                       "action-51 Drive node. No reply "
+                       "frame; witness is position "
+                       "stopping.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+        "handler": tool_player_drive_abort,
     },
     {
         "name": "player_use",

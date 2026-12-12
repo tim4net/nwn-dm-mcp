@@ -33,7 +33,8 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     build_input_follow,
     build_input_turn_on_spot,
     build_input_walk_to)
-from nwn_dm_mcp.session import PlayerSession  # noqa: E402
+from nwn_dm_mcp.session import (  # noqa: E402
+    PlayerSession, SessionError)
 
 
 def check_message(msg, major, minor):
@@ -131,6 +132,71 @@ def main():
     res = s3.move_to(9.0, 9.0, timeout=0.2, poll_s=0.02,
                      position_provider=lambda: None)
     assert res["outcome"] == "unverifiable", res
+
+    # drive_to: area oid resolves from the latest
+    # area_object record; zeroed word/bytes on the wire
+    s4 = PlayerSession()
+    s4.state = "in-world"
+    s4.object_stream = {
+        0x1111: {"object_id": 0x1111, "kind": "area",
+                 "seen_at": 100.0},
+        0x2222: {"object_id": 0x2222, "kind": "area",
+                 "seen_at": 200.0},
+        0x3333: {"object_id": 0x3333, "kind": "creature",
+                 "seen_at": 300.0},
+    }
+    path = iter([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0),
+                 (3.9, 0.0, 0.0)])
+    res = s4.drive_to(4.0, 0.0, timeout=10.0, poll_s=0.02,
+                      stuck_after=5.0,
+                      position_provider=lambda: next(
+                          path, None))
+    assert res["outcome"] == "arrived", res
+    assert res["area_oid"] == 0x2222, res
+    assert "latest area_object" in res["area_source"], res
+    sent = s4._raw_queue.get_nowait()
+    check_message(sent, 0x06, 0x1D)
+    body = sent[7:]
+    (area,) = struct.unpack_from("<I", body, 8)
+    assert area == 0x2222, hex(area)
+    assert body[12:] == b"\x00\x00\x00\x00", body.hex()
+
+    # drive_to: no area record -> refuse, nothing queued
+    # (a guessed oid would queue nothing server-side,
+    # silently)
+    s5 = PlayerSession()
+    s5.state = "in-world"
+    try:
+        s5.drive_to(4.0, 0.0, timeout=0.2, poll_s=0.02,
+                    position_provider=lambda: (0, 0, 0))
+        raise AssertionError("drive_to fired blind")
+    except SessionError as e:
+        assert "area_oid" in str(e), e
+    assert s5._raw_queue.empty()
+
+    # drive_to: explicit area oid + out-of-range word
+    # raises instead of truncating
+    s6 = PlayerSession()
+    s6.state = "in-world"
+    try:
+        s6.drive_to(4.0, 0.0, area_oid=0x2222, word=0x1000,
+                    position_provider=lambda: (0, 0, 0))
+        raise AssertionError("word truncated silently")
+    except SessionError as e:
+        assert "word" in str(e), e
+    assert s6._raw_queue.empty()
+    res = s6.drive_to(1.0, 0.0, area_oid=0x2222,
+                      timeout=0.2, poll_s=0.02,
+                      stuck_after=0.1,
+                      position_provider=lambda: (0.0, 0.0, 0.0))
+    assert res["area_source"] == "explicit", res
+    check_message(s6._raw_queue.get_nowait(), 0x06, 0x1D)
+
+    # drive_abort queues (6, 0x21)
+    s6.drive_abort()
+    sent = s6._raw_queue.get_nowait()
+    check_message(sent, 0x06, 0x21)
+    assert sent[7:] == b"\x00", sent.hex()
 
     print("test_movement: PASS")
     return 0
