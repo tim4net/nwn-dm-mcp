@@ -1254,6 +1254,12 @@ def tool_player_status(args):
                  f"{st['frames_out']}; chats sent: "
                  f"{st['chats_sent']}; chats heard: "
                  f"{st['chats_heard']} (player_chat)")
+    if st.get("raw_echo_signatures") is not None:
+        lines.append(
+            "Echo census: raw_signatures=%s "
+            "frame_types=%s"
+            % (st.get("raw_echo_signatures"),
+               st.get("frame_type_census")))
     if st.get("seat_events"):
         lines.append(_seat_events_line(st["seat_events"]))
     if st["last_error"]:
