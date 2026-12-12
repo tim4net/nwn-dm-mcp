@@ -56,6 +56,7 @@
 
 set pagination off
 set confirm off
+handle SIGUSR2 nostop noprint pass
 
 python
 import gdb
@@ -77,12 +78,12 @@ def _reg(name):
 
 
 def _state(ptr):
-    """player+0x50 as int32, or None if unreadable/implausible ptr."""
+    """player+0x50 as BYTE (cmpb in Update), or None if unreadable/implausible ptr."""
     if not ptr or ptr < 0x10000:
         return None
     try:
-        raw = gdb.selected_inferior().read_memory(ptr + STATE_OFF, 4)
-        return struct.unpack("<i", bytes(raw))[0]
+        raw = gdb.selected_inferior().read_memory(ptr + STATE_OFF, 1)
+        return bytes(raw)[0]
     except Exception:
         return None
 
@@ -146,10 +147,10 @@ class _AreaHandler(gdb.Breakpoint):
 
 
 class _Validate(gdb.Breakpoint):
-    """CNWSPlayer::ValidatePlayerLogin — member fn, rdi=player."""
+    """CServerExoApp::ValidatePlayerLogin(void*) rdi=this rsi=player."""
 
     def stop(self):
-        player = _reg("rdi")
+        player = _reg("rsi")
         entry = _state(player)
         _log("VALIDATE ENTRY player=%#x state=%s" % (player, entry))
         try:
@@ -209,10 +210,8 @@ _TARGETS = [
         "CNWSMessage::HandlePlayerToServerAreaMessage",
     ]),
     ("VALIDATE", _Validate, [
-        "_ZN10CNWSPlayer19ValidatePlayerLoginEv",
-        "_ZN10CNWSPlayer19ValidatePlayerLoginEi",
-        "_ZN10CNWSPlayer19ValidatePlayerLoginEh",
-        "CNWSPlayer::ValidatePlayerLogin",
+        "_ZN13CServerExoApp19ValidatePlayerLoginEPv",
+        "_ZN21CServerExoAppInternal19ValidatePlayerLoginEPv",
     ]),
     ("UPDATE", _Update, [
         "_ZN10CNWSPlayer6UpdateEv",
@@ -221,7 +220,7 @@ _TARGETS = [
         "CNWSPlayer::Update",
     ]),
     ("ECHO-SEND", _Echo, [
-        "_ZN11CNWSMessage36SendServerToPlayerDevice_EchoRequestEP10CNWSPlayer",
+        "_ZN11CNWSMessage36SendServerToPlayerDevice_EchoRequestEP10CNWSPlayerPKvj",
         "CNWSMessage::SendServerToPlayerDevice_EchoRequest",
     ]),
 ]
@@ -232,6 +231,9 @@ for _label, _cls, _specs in _TARGETS:
     for _spec in _specs:
         try:
             _bp = _cls(_spec)
+            if _bp.pending:
+                _bp.delete()
+                continue
             _bp.silent = True
             _done = _spec
             break
