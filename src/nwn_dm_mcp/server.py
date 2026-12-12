@@ -1257,9 +1257,10 @@ def tool_player_status(args):
     if st.get("raw_echo_signatures") is not None:
         lines.append(
             "Echo census: raw_signatures=%s "
-            "frame_types=%s"
+            "frame_types=%s z=%s"
             % (st.get("raw_echo_signatures"),
-               st.get("frame_type_census")))
+               st.get("frame_type_census"),
+               st.get("z_census")))
     if st.get("seat_events"):
         lines.append(_seat_events_line(st["seat_events"]))
     if st["last_error"]:

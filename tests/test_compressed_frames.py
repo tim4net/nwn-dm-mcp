@@ -257,11 +257,41 @@ def test_ack_tracker():
     assert list(_buffer_frame_ids(f1 + f2)) == [7, 8]
     print("test_compressed_frames ack tracker: PASS")
 
+def test_orphan_continuation_counted():
+    """Entry-limbo census 2026-12-12: limbo entries showed
+    0x08/0x48 frame types AFTER expansion - orphan
+    continuations whose segment start was missed or whose
+    id was not the next expected. The bundle never
+    inflates, so anything riding it (EchoRequest among
+    them) is invisible to plaintext counters. Orphans must
+    be counted in z_orphans, not dropped silently."""
+    sess = NWNSession.__new__(NWNSession)
+    # Minimal transport state _expand_compressed touches.
+    import collections
+    sess._zobj = zlib.decompressobj()
+    sess._zseg = None
+    sess._zsize = 0
+    sess._zfrags = 0
+    sess._zhdr = None
+    sess._zfid = 0
+    sess._znext = 0
+    sess._zseen = set()
+    sess._zseen_order = collections.deque()
+    sess.z_messages = 0
+    sess.z_errors = 0
+    sess.z_orphans = 0
+    orphan = make_frame(9, 0x48, 3, b"deflate-bytes")
+    out = sess._expand_compressed(orphan)
+    assert sess.z_orphans == 1, sess.z_orphans
+    assert out == orphan  # passes through verbatim
+    print("test_compressed_frames orphan census: PASS")
+
 
 def main():
     test_golden()
     test_synthetic()
     test_ack_tracker()
+    test_orphan_continuation_counted()
     print("test_compressed_frames: PASS")
     return 0
 
