@@ -2583,7 +2583,7 @@ class PlayerSession(DMSession):
                 "samples": samples, "area_oid": area_oid,
                 "sends": state["sends"]}
 
-    def follow(self, object_id, area_oid=None,
+    def follow_drive(self, object_id, area_oid=None,
                timeout=120.0, stop_radius=2.0,
                slice_s=10.0, max_target_age_s=30.0):
         """Follow a perceived creature by driving at its

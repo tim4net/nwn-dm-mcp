@@ -63,7 +63,7 @@ def main():
     s, calls = bare_session(
         [((10.0, 10.0, 0.0), 1.0)],
         [("arrived", (9.0, 10.0, 0.0))])
-    res = s.follow(OID, area_oid=0x1987)
+    res = s.follow_drive(OID, area_oid=0x1987)
     assert res["outcome"] == "arrived", res
     assert res["slices"] == 1 and calls[0][:2] == (10.0, 10.0)
 
@@ -75,7 +75,7 @@ def main():
          ((20.0, 10.0, 0.0), 0.5)],
         [("arrived", (10.0, 10.0, 0.0)),
          ("arrived", (19.0, 10.0, 0.0))])
-    res = s.follow(OID)
+    res = s.follow_drive(OID)
     assert res["outcome"] == "arrived", res
     assert res["slices"] == 2, res
     assert calls[1][:2] == (20.0, 10.0), calls
@@ -84,14 +84,14 @@ def main():
     s, calls = bare_session(
         [((10.0, 10.0, 0.0), 999.0)],
         [("arrived", (10.0, 10.0, 0.0))])
-    res = s.follow(OID)
+    res = s.follow_drive(OID)
     assert res["outcome"] == "target-lost", res
     assert calls == [], calls
 
     # absent target
     s, calls = bare_session(
         [(None, 0.0)], [("arrived", (0.0, 0.0, 0.0))])
-    res = s.follow(OID)
+    res = s.follow_drive(OID)
     assert res["outcome"] == "target-lost", res
     assert calls == [], calls
 
@@ -99,7 +99,7 @@ def main():
     s, calls = bare_session(
         [((10.0, 10.0, 0.0), 1.0)],
         [("stuck", (5.0, 5.0, 0.0))])
-    res = s.follow(OID)
+    res = s.follow_drive(OID)
     assert res["outcome"] == "stuck", res
     assert res["slices"] == 1, res
 

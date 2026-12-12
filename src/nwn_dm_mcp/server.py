@@ -1690,7 +1690,7 @@ def tool_player_follow(args):
         if args.get(key) is not None:
             kwargs[key] = float(args[key])
     try:
-        res = CTX.player.follow(object_id, **kwargs)
+        res = CTX.player.follow_drive(object_id, **kwargs)
     except SessionError as e:
         raise ToolError(str(e))
     return _text(
