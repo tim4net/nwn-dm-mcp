@@ -149,7 +149,28 @@ def patch_server(text):
     new = old + """        f"(4, 1) client-area messages="
         f"{snap['stream'].get('client_area_messages_4_1', 0)}, "
 """
-    return replace_count(text, old, new, "perception-text", 2)
+    text = replace_count(text, old, new, "perception-text", 2)
+    # PR #61 puts entry_timeline in the status dict only;
+    # tool_player_status never renders it, so no seat can
+    # read it. Render it (2026-12-12, Saskia).
+    text = replace_count(
+        text,
+        """                 f"{st['chats_heard']} (player_chat)")
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
+""",
+        """                 f"{st['chats_heard']} (player_chat)")
+    if st.get("entry_timeline") is not None:
+        lines.append(
+            "Entry timeline: ticks=%s first_tick_age_s=%s"
+            % (st.get("stream_ticks"),
+               st.get("first_stream_tick_age_s")))
+        for e in st["entry_timeline"]:
+            lines.append("  %s" % (e,))
+    if st.get("seat_events"):
+        lines.append(_seat_events_line(st["seat_events"]))
+""", "status-render", 1)
+    return text
 
 
 def main():
