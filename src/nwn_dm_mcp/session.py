@@ -40,8 +40,10 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_dm_setvar_int,
                        build_frame,
                        build_frame_multi,
+                       build_input_abort_drive_control,
                        build_input_cast_spell,
                        build_input_cast_spell_like_ability,
+                       build_input_drive_control,
                        build_input_change_door_state,
                        build_dialog_reply,
                        build_input_dialog,
@@ -2444,6 +2446,123 @@ class PlayerSession(DMSession):
                 "destination": dest, "end": last_pos,
                 "elapsed_s": round(time.time() - t0, 1),
                 "samples": samples}
+
+    def drive_abort(self):
+        """AbortDriveControl (6, 0x21): remove the queued
+        action-51 Drive node. No reply frame; the witness
+        is position stopping."""
+        self._check_in_world("abort drive")
+        self._raw_queue.put(
+            build_input_abort_drive_control())
+        return {"sent": True}
+
+    def drive_to(self, x, y, area_oid=None, timeout=60.0,
+                 arrive_radius=0.6, position_provider=None,
+                 poll_s=1.0, stuck_after=8.0,
+                 resend_s=0.25):
+        """DriveControl (6, 0x1D) locomotion to (x, y) in
+        the current area - LIVE-PROVEN 2026-12-12 on the
+        spike rig seat (Hall (52.93, 32.0) -> (51.45,
+        32.72) under tap; INTERACT.md DriveControl pin).
+
+        Wire semantics (client RE + tap): the FLOAT pair
+        is a DIRECTION vector, not a destination; the
+        WORD(12) is heading in degrees x10; byte2=1 is
+        the drive-engaged flag (byte2=0 queues and
+        executes action 51 but does not locomote;
+        byte1=1 adds a strafe/turn component - keep 0).
+        The handler gate requires the OBJECTID to equal
+        the creature's current area oid exactly
+        (area+0x140, a small server oid - the perception
+        stream's area records are NOT wire oids), plus
+        creature+0x8a4 == 0 and +0xec == 1. A wrong oid
+        queues NOTHING, silently, so area_oid is
+        required until the parser learns the real area
+        oid from the entry sync; never guess one.
+
+        Sends stream at ~4 Hz (the real client's
+        UpdateDriveMode cadence) with direction/heading
+        recomputed from the latest sampled position,
+        until arrival, stuck, or timeout; AbortDrive
+        Control is always sent at the end. Returns the
+        move_to result shape plus area_oid / sends."""
+        self._check_in_world("drive")
+        if area_oid is None:
+            raise SessionError(
+                "drive: area_oid is required - the "
+                "DriveControl gate needs the exact current "
+                "area oid (small server oid, area+0x140); "
+                "perception area records are not wire oids "
+                "and a wrong oid queues nothing silently")
+        import math
+        dest = (float(x), float(y), 0.0)
+
+        def sample():
+            if position_provider is not None:
+                p = position_provider()
+                return tuple(p) if p is not None else None
+            return self._echo_position(
+                f"pcpos-{int(time.time() * 1000) % 100000000}")
+
+        start = sample()
+        state = {"pos": start, "stop": False, "sends": 0}
+
+        def sender():
+            while not state["stop"]:
+                pos = state["pos"] or start or (0.0, 0.0, 0.0)
+                dx = dest[0] - pos[0]
+                dy = dest[1] - pos[1]
+                norm = math.hypot(dx, dy)
+                if norm > 1e-6:
+                    heading = int(round(
+                        math.degrees(math.atan2(dy, dx))
+                        * 10)) % 3600
+                    self._raw_queue.put(
+                        build_input_drive_control(
+                            dx / norm, dy / norm, area_oid,
+                            word=heading, byte1=0, byte2=1))
+                    state["sends"] += 1
+                time.sleep(resend_s)
+
+        thread = threading.Thread(target=sender, daemon=True)
+        thread.start()
+        t0 = time.time()
+        last_pos = start
+        last_move_at = time.time()
+        samples = 0
+        got_any = start is not None
+        outcome = None
+        try:
+            while time.time() - t0 < timeout:
+                time.sleep(poll_s)
+                pos = sample()
+                if pos is None:
+                    continue
+                got_any = True
+                samples += 1
+                state["pos"] = pos
+                if last_pos is None \
+                        or _dist2d(pos, last_pos) > 0.05:
+                    last_pos = pos
+                    last_move_at = time.time()
+                if _dist2d(pos, dest) <= arrive_radius:
+                    outcome = "arrived"
+                    break
+                if time.time() - last_move_at >= stuck_after:
+                    outcome = "stuck"
+                    break
+        finally:
+            state["stop"] = True
+            thread.join(timeout=2.0)
+            self._raw_queue.put(
+                build_input_abort_drive_control())
+        if outcome is None:
+            outcome = "timeout" if got_any else "unverifiable"
+        return {"outcome": outcome, "from": start,
+                "destination": dest, "end": last_pos,
+                "elapsed_s": round(time.time() - t0, 1),
+                "samples": samples, "area_oid": area_oid,
+                "sends": state["sends"]}
 
     def _record_levelup(self, payload: bytes):
         """Record the server's level-up family messages

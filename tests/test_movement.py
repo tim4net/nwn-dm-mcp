@@ -29,7 +29,8 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     build_input_follow,
     build_input_turn_on_spot,
     build_input_walk_to)
-from nwn_dm_mcp.session import PlayerSession  # noqa: E402
+from nwn_dm_mcp.session import (  # noqa: E402
+    PlayerSession, SessionError)
 
 
 def check_message(msg, major, minor):
@@ -122,6 +123,46 @@ def main():
     res = s3.move_to(9.0, 9.0, timeout=0.2, poll_s=0.02,
                      position_provider=lambda: None)
     assert res["outcome"] == "unverifiable", res
+
+    # drive_to: destination -> direction+heading stream,
+    # byte2=1 engaged, abort last (live semantics
+    # 2026-12-12: floats are direction, word heading x10)
+    s4 = PlayerSession()
+    s4.state = "in-world"
+    path = iter([(0.0, 0.0, 0.0), (1.5, 0.0, 0.0),
+                 (3.0, 0.0, 0.0), (3.8, 0.0, 0.0)])
+    res = s4.drive_to(4.0, 0.0, area_oid=0x1987,
+                      timeout=10.0, poll_s=0.05,
+                      stuck_after=5.0, resend_s=0.01,
+                      position_provider=lambda: next(
+                          path, (3.8, 0.0, 0.0)))
+    assert res["outcome"] == "arrived", res
+    assert res["area_oid"] == 0x1987 and res["sends"] >= 1
+    sent = []
+    while not s4._raw_queue.empty():
+        sent.append(s4._raw_queue.get_nowait())
+    check_message(sent[-1], 0x06, 0x21)
+    drives = sent[:-1]
+    assert drives, "no DriveControl sends queued"
+    for m in drives:
+        check_message(m, 0x06, 0x1D)
+        body = m[7:]
+        fx, fy = struct.unpack_from("<ff", body, 0)
+        (area,) = struct.unpack_from("<I", body, 8)
+        assert area == 0x1987, hex(area)
+        assert abs(fx - 1.0) < 0.01 and abs(fy) < 0.01, (fx, fy)
+        assert body[13] == 0 and body[14] == 1, body.hex()
+
+    # drive_to without area_oid refuses, nothing queued
+    s5 = PlayerSession()
+    s5.state = "in-world"
+    try:
+        s5.drive_to(4.0, 0.0,
+                    position_provider=lambda: (0, 0, 0))
+        raise AssertionError("drive_to fired blind")
+    except SessionError as e:
+        assert "area_oid" in str(e), e
+    assert s5._raw_queue.empty()
 
     print("test_movement: PASS")
     return 0
