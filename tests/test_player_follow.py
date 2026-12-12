@@ -104,9 +104,9 @@ def main():
     assert res["slices"] == 1, res
 
     # registry + tool refusal
-    assert "player_follow" in server._TOOL_MAP
+    assert "player_follow_drive" in server._TOOL_MAP
     try:
-        server.tool_player_follow({})
+        server.tool_player_follow_drive({})
     except server.ToolError:
         pass
     else:

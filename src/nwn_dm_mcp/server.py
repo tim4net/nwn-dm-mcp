@@ -1672,11 +1672,11 @@ def tool_player_drive(args):
         "live-proven 2026-12-12, INTERACT.md).")
 
 
-def tool_player_follow(args):
+def tool_player_follow_drive(args):
     try:
         object_id = int(args.get("object_id"))
     except (TypeError, ValueError):
-        raise ToolError("player_follow needs integer "
+        raise ToolError("player_follow_drive needs integer "
                         "'object_id' (the roster/object "
                         "stream id to follow)")
     kwargs = {}
@@ -1684,7 +1684,7 @@ def tool_player_follow(args):
         try:
             kwargs["area_oid"] = int(args["area_oid"])
         except (TypeError, ValueError):
-            raise ToolError("player_follow 'area_oid' "
+            raise ToolError("player_follow_drive area_oid "
                             "must be an integer")
     for key in ("timeout", "stop_radius"):
         if args.get(key) is not None:
@@ -3190,7 +3190,7 @@ TOOLS = [
         "handler": tool_player_drive_abort,
     },
     {
-        "name": "player_follow",
+        "name": "player_follow_drive",
         "description": "Follow a perceived creature by "
                        "driving at its latest (5,1) "
                        "object-stream position in "
@@ -3218,7 +3218,7 @@ TOOLS = [
             },
             "required": ["object_id"],
         },
-        "handler": tool_player_follow,
+        "handler": tool_player_follow_drive,
     },
     {
         "name": "player_invite",
