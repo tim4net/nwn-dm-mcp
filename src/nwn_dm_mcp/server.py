@@ -1606,7 +1606,8 @@ def tool_player_move(args):
         raise ToolError("player_move needs numeric 'x' and "
                         "'y' (and optional 'z')")
     cfg = CTX.player_world
-    if cfg is not None and cfg.get("bridge_tag"):
+    if (cfg is not None and cfg.get("bridge_tag")
+            and not args.get("wire")):
         timeout = float(args.get("timeout") or 150.0)
         try:
             res = _player_move_bridge(cfg, x, y, z, timeout)
@@ -1622,8 +1623,8 @@ def tool_player_move(args):
             f"(queue #{res['bridge_row']}, "
             f"{bridge.get('status')}: "
             f"{bridge.get('result')}). Movement runs "
-            "server-side: the wire WalkTo is accepted but "
-            "never answered for a protocol seat "
+            "server-side via the bridge; pass wire=true "
+            "to force the wire WalkTo instead "
             "(PLAYER.md, Movement).")
     timeout = float(args.get("timeout") or 30.0)
     try:
@@ -1635,12 +1636,8 @@ def tool_player_move(args):
         f"(from {res['from']}, destination "
         f"{res['destination']}, end {res['end']}, "
         f"{res['elapsed_s']} s, {res['samples']} position "
-        "samples) via the wire WalkTo. Note the 2026-12-03 "
-        "spike finding: the walk verbs are accepted but "
-        "never answered for a protocol seat, placed or "
-        "not; configure NWN_PLAYER_WORLD_DB + "
-        "NWN_PLAYER_BRIDGE_TAG for bridge movement "
-        "(PLAYER.md, Movement).")
+        "samples) via the wire WalkTo (23-byte body, "
+        "handler-pinned 2026-12-11; INTERACT.md).")
 
 
 #: player_use bit forms: the two ReadBOOLs of (6, 0x0B)
@@ -2987,12 +2984,11 @@ TOOLS = [
                        "stuck / timeout over ~150 s - the "
                        "record updates on the module's ~60 s "
                        "save cadence). Without that "
-                       "configuration it sends the wire "
-                       "WalkTo (6/1) and watches shout echoes "
-                       "- but the walk verbs are accepted "
-                       "and never answered for a protocol "
-                       "seat, placed or not (PLAYER.md, "
-                       "Movement), so expect 'stuck' there.",
+                       "configuration, or with wire=true, "
+                       "it sends the wire WalkTo (6/1, "
+                       "23-byte handler-pinned body) and "
+                       "watches shout echoes (PLAYER.md, "
+                       "Movement).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -3000,6 +2996,7 @@ TOOLS = [
                 "y": {"type": "number"},
                 "z": {"type": "number"},
                 "timeout": {"type": "number"},
+                "wire": {"type": "boolean"},
             },
             "required": ["x", "y"],
         },

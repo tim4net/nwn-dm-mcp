@@ -1151,19 +1151,17 @@ def parse_object_update(payload: bytes):
 # SendPlayerToServerInput_* senders and the matching server
 # handlers). The builders below follow the surveyed write
 # order. LIVE STATUS (spike, 2026-12-03): seven WalkTo
-# constructions were sent to a direct-loaded protocol
-# creature and none produced movement or a server-log
-# trace; the creature stands at (0, 0, 0) - the direct
-# load never runs the entry placement that puts a
-# GUI-entered PC at the module start - and is absent from
-# the module's location-persistence table. The working
-# conclusion is that input is not processed for a creature
-# in that un-placed state, not that one of the seven
-# bodies was necessarily the wrong one; the flag bytes in
-# the (6, 1) body also remain unpinned by meaning (the
-# design's GUI-diff step). Treat these builders as
-# construction-verified only until a placed creature
-# answers one. See PLAYER.md, Movement.
+# constructions produced no movement. Desk read of the
+# handler 2026-12-11 (INTERACT.md, WalkTo pin) found why:
+# the old builder inlined the BYTE/BOOL/BOOL/BYTE flag
+# group as four byte-stream bytes, but ReadBOOL takes
+# bits from the trailing bit-region byte - so the body
+# was 25 counted bytes against the handler's 23 and died
+# on MessageReadUnderflow before any gate. The first
+# OBJECTID is NOT area validation either: it is only
+# compared against the current pathfind target for the
+# dedupe early-return, and a mismatch just resets the
+# path end and proceeds. See PLAYER.md, Movement.
 
 OBJECT_INVALID = 0x7F000000
 
@@ -1171,22 +1169,36 @@ OBJECT_INVALID = 0x7F000000
 def build_input_walk_to(area_oid: int, x: float, y: float,
                         z: float = 0.0,
                         target_oid: int = OBJECT_INVALID,
-                        mid: bytes = b"\x00\x00\x00\x00") -> bytes:
-    """WalkToWayPoint (6, 1): OBJECTID (read by the handler
-    just before it fetches the creature's current area -
-    the design reads it as the area oid, validated against
-    where the creature stands), Vector destination, the
-    BYTE/BOOL/BOOL/BYTE flag group (queue + gait options,
-    meanings unpinned - `mid` carries the four bytes
-    verbatim, zeroed by default), OBJECTID walk-to-object
-    target (OBJECT_INVALID for a plain ground click). Sent
-    in the length-fielded form with the trailing zero byte
-    (the A5 construction of the 2026-12-03 probes)."""
+                        byte1: int = 0, bool1: bool = False,
+                        bool2: bool = False,
+                        byte2: int = 0) -> bytes:
+    """WalkToWayPoint (6, 1), handler
+    HandlePlayerToServerInputWalkToWaypoint @0x65a940
+    (desk-pinned 2026-12-11). Read order: OBJECTID,
+    Vector destination, BYTE, BOOL, BOOL, BYTE,
+    OBJECTID target; overflow/underflow must both be 0.
+    The BOOLs ride the trailing bit-region byte
+    (bool1 mask 0x80, bool2 mask 0x40), NOT the byte
+    stream - inlining them (the pre-2026-12-11 builder)
+    shifts byte2/target and leaves 2 counted bytes
+    unconsumed, so the message dies silently.
+
+    The first OBJECTID (`area_oid`) is passed to
+    AddMoveToPointAction and compared only against the
+    creature's current pathfind target oid for dedupe;
+    a wrong value does not gate the walk. byte1 is
+    stored as the pathfind gait/mode on a dedupe hit and
+    passed through otherwise; byte2 == 1 sets
+    pathfind+0x19c; bool1/bool2 pass to
+    AddMoveToPointAction as its int args after the two
+    zero floats. Meanings beyond that are unpinned;
+    zeroed defaults are the plain ground click."""
     body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
             + struct.pack("<fff", x, y, z)
-            + bytes(mid)
+            + bytes([byte1 & 0xFF, byte2 & 0xFF])
             + struct.pack("<I", target_oid & 0xFFFFFFFF))
-    return build_message(0x06, 0x01, body + b"\x00")
+    bit_byte = (0x80 if bool1 else 0) | (0x40 if bool2 else 0)
+    return build_message(0x06, 0x01, body + bytes([bit_byte]))
 
 
 def build_input_follow(object_id: int) -> bytes:

@@ -6,10 +6,11 @@ unverifiable). No connection is made; the walk send lands
 in the session's raw queue, which the test drains and
 checks.
 
-Live status (spike, 2026-12-03): the constructions are
-sent and silently accepted and the creature does not
-move - see PLAYER.md, Movement. This test pins the wire
-shapes and the watch, not the server's answer.
+Live status: the pre-2026-12-11 WalkTo body inlined its
+two BOOLs as byte-stream bytes (25 counted bytes vs the
+handler's 23) and died on read underflow - see
+INTERACT.md, WalkTo pin. This test pins the corrected
+wire shapes and the watch, not the server's answer.
 
 Run: python3 tests/test_movement.py
 """
@@ -39,13 +40,27 @@ def main():
     m = build_input_walk_to(0x7F000000, 35.37, 41.37, 0.0)
     check_message(m, 0x06, 0x01)
     body = m[7:]
+    # Handler read order: OBJECTID + Vector + BYTE + BOOL +
+    # BOOL + BYTE + OBJECTID, BOOLs in the trailing
+    # bit-region byte: 4+12+1+1+4 counted + 1 bit = 23.
+    assert len(body) == 23, len(body)
     (area,) = struct.unpack_from("<I", body, 0)
     x, y, z = struct.unpack_from("<fff", body, 4)
-    (target,) = struct.unpack_from("<I", body, len(body) - 5)
+    assert body[16] == 0 and body[17] == 0, body[16:18].hex()
+    (target,) = struct.unpack_from("<I", body, 18)
     assert area == 0x7F000000, hex(area)
     assert (round(x, 2), round(y, 2), z) == (35.37, 41.37, 0.0)
     assert target == OBJECT_INVALID, hex(target)
-    assert body[-1] == 0, "trailing zero byte missing"
+    assert body[-1] == 0, "trailing bit byte missing"
+
+    m = build_input_walk_to(0x7F000000, 1.0, 2.0, 0.0,
+                            byte1=3, bool1=True, byte2=1)
+    body = m[7:]
+    assert len(body) == 23 and body[16] == 3 and body[17] == 1
+    assert body[-1] == 0x80, hex(body[-1])
+    m = build_input_walk_to(0x7F000000, 1.0, 2.0, 0.0,
+                            bool2=True)
+    assert m[7:][-1] == 0x40, hex(m[7:][-1])
 
     m = build_input_follow(0x7FFFFFDE)
     check_message(m, 0x06, 0x1B)
