@@ -290,6 +290,8 @@ def test_orphan_continuation_counted():
     sess.z_messages = 0
     sess.z_errors = 0
     sess.z_orphans = 0
+    sess._z_ack_pending = []
+    sess.z_ack_fids_noted = 0
     orphan = make_frame(9, 0x48, 3, b"deflate-bytes")
     out = sess._expand_compressed(orphan)
     assert sess.z_orphans == 1, sess.z_orphans
@@ -573,6 +575,63 @@ def test_dedup_retransmission_does_not_clobber_open():
     print("test_compressed_frames dedup no-clobber: PASS")
 
 
+def test_ack_covers_consumed_fids():
+    """PR #66 witness 2026-12-12: limbo entry
+    dedup_hits=163 swallowed=84 expanded_raw=0, placed
+    0/0. _zseen is only marked at emit, so every dedup
+    hit is a segment already expanded once and then
+    retransmitted - the server still counts it unacked.
+    Ack audit: _dispatch_buffer notes fids from the
+    POST-expansion buffer only, and the emitted bundle
+    frame carries the segment START fid, so continuation
+    fids (start+1 .. start+total-1) and every deduped /
+    swallowed fid never advance the cumulative ack. When
+    compressed traffic is the highest traffic (limbo),
+    the ack lags the last fragment forever and the
+    reliable window retransmits the segment in a storm.
+    The ack must cover every fid the expander consumes."""
+    import random
+    from nwn_dm_mcp.session import DMSession
+    rng = random.Random(20261214)
+    body = (b"Ack bundle. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000)))
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    assert len(frames) > 2
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    try:
+        for fr in frames:
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        # Ack reaches the LAST continuation fid, not the
+        # segment start fid the bundle frame carries.
+        assert dm._last_ack == 10 + len(frames) - 1, \
+            dm._last_ack
+        z = dm.status()["z_census"]
+        assert z["ack_fids_noted"] >= len(frames), z
+        # Retransmission: deduped + swallowed, ack holds
+        # at the last fragment (already covered), and the
+        # consumed fids are still noted for the census.
+        resends = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+                   for fr in frames]
+        resends = [fr[:1]
+                   + frame_checksum(fr).to_bytes(2, "big")
+                   + fr[3:] for fr in resends]
+        for fr in resends:
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        assert sess.z_dedup_hits == 1, sess.z_dedup_hits
+        assert dm._last_ack == 10 + len(frames) - 1, \
+            dm._last_ack
+        z = dm.status()["z_census"]
+        assert z["ack_fids_noted"] >= 2 * len(frames), z
+    finally:
+        sess.close()
+    print("test_compressed_frames ack consumed fids: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -581,6 +640,7 @@ def main():
     test_batched_segment_reassembly()
     test_expanded_census_and_dedup_swallow()
     test_dedup_retransmission_does_not_clobber_open()
+    test_ack_covers_consumed_fids()
     print("test_compressed_frames: PASS")
     return 0
 
