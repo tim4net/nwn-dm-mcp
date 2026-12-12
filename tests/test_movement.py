@@ -26,10 +26,13 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "src"))
 
-from nwn_dm_mcp.protocol import (OBJECT_INVALID,  # noqa: E402
-                                 build_input_follow,
-                                 build_input_turn_on_spot,
-                                 build_input_walk_to)
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    OBJECT_INVALID,
+    build_input_abort_drive_control,
+    build_input_drive_control,
+    build_input_follow,
+    build_input_turn_on_spot,
+    build_input_walk_to)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 
@@ -80,6 +83,24 @@ def main():
     check_message(m, 0x06, 0x1C)
     fx, fy = struct.unpack_from("<ff", m, 7)
     assert (fx, fy) == (10.0, 20.0), (fx, fy)
+
+    # DriveControl (6, 0x1D): FLOAT x, FLOAT y, OBJECTID
+    # area, WORD(12) split main byte + trailing nibble,
+    # BYTE, BYTE: 15 main + 1 bit byte = 16 counted.
+    m = build_input_drive_control(35.0, 40.0, 0x1234,
+                                  word=0xABC, byte1=1, byte2=2)
+    check_message(m, 0x06, 0x1D)
+    body = m[7:]
+    assert len(body) == 16, len(body)
+    fx, fy = struct.unpack_from("<ff", body, 0)
+    (area,) = struct.unpack_from("<I", body, 8)
+    assert (fx, fy, area) == (35.0, 40.0, 0x1234)
+    assert body[12] == 0xAB and body[13] == 1 and body[14] == 2
+    assert body[15] == 0xC0, hex(body[15])
+
+    m = build_input_abort_drive_control()
+    check_message(m, 0x06, 0x21)
+    assert m[7:] == b"\x00", m.hex()
 
     # move_to watch: scripted approach -> arrived
     s = PlayerSession()
