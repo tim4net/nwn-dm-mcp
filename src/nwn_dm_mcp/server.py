@@ -1455,10 +1455,21 @@ def tool_player_perception(args):
         f"module: {snap['module'] or '?'}), "
         f"state {snap['state']}."]
     own = snap["own"]
+    ambiguous = ""
+    if own.get("object_id_ambiguous"):
+        cands = ", ".join(
+            hex(o) for o in own["same_name_object_ids"])
+        ambiguous = (
+            f" AMBIGUOUS: a same-name duplicate is "
+            f"in-world (candidates {cands}); the object "
+            f"id above is the entry pin, a guess that "
+            f"can name the duplicate -- do not advertise "
+            f"it as fact for party accept/invite.")
     lines.append(
         f"Own character: {own['name'] or '(unknown)'} "
         f"(resref {own['resref'] or '?'}, object "
-        f"{own['object_id'] and hex(own['object_id']) or '?'}). "
+        f"{own['object_id'] and hex(own['object_id']) or '?'})."
+        f"{ambiguous} "
         "Own position is not streamed, and the shout "
         "echo's tail is not a valid own-position witness "
         "for a protocol seat (PLAYER.md, Placement); it "

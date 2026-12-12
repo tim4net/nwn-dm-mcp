@@ -1280,18 +1280,36 @@ class DMSession:
                         < self._pinned_own_oid):
             self._pinned_own_oid = min(matches)
 
+    def _same_name_object_ids(self):
+        """Every roster oid carrying our character name,
+        sorted. More than one means a same-name duplicate
+        is in-world and the pinned own oid is a guess,
+        not a fact: live catch 2026-12-11 21:10 CT, a
+        rejoin reused the top oid 0x7fffffff above a
+        lower duplicate 0x7ffffffc, both seats claimed
+        own 0x7ffffffc, and the fresh seat could not
+        separate the entries (the join push stamps both
+        seen_at together). Callers advertising an own
+        oid (party accept/invite) must say ambiguous
+        instead of presenting the pin as settled."""
+        own_name = self._own_name()
+        if not own_name:
+            return []
+        with self._state_lock:
+            return sorted(e["object_id"]
+                          for e in self.roster.values()
+                          if e.get("name") == own_name)
+
     def _own_object_id(self):
         """This seat's own game object id: the oid pinned
         at entry, else the lowest same-name roster oid
-        (the join-order rule above), else None."""
+        (the join-order rule above), else None. With a
+        same-name duplicate in-world this can be the
+        duplicate's oid -- see _same_name_object_ids."""
         self._pin_own_object_id()
         if self._pinned_own_oid is not None:
             return self._pinned_own_oid
-        own_name = self._own_name()
-        if not own_name:
-            return None
-        matches = [e["object_id"] for e in self.roster.values()
-                   if e.get("name") == own_name]
+        matches = self._same_name_object_ids()
         return min(matches) if matches else None
 
     def perception_snapshot(self) -> dict:
@@ -1379,7 +1397,11 @@ class DMSession:
             "module": self.module,
             "own": {"name": own_name,
                     "resref": self.selected_character,
-                    "object_id": own_oid},
+                    "object_id": own_oid,
+                    "object_id_ambiguous":
+                        len(self._same_name_object_ids()) > 1,
+                    "same_name_object_ids":
+                        self._same_name_object_ids()},
             "characters": self.roster_snapshot(),
             "objects": self.object_stream_snapshot(),
             "heard_positions": heard,

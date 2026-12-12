@@ -154,6 +154,26 @@ def main():
     assert early._own_object_id() == 0x7FFFFFE4
     assert dup.perception_snapshot()["own"]["object_id"] \
         == 0x7FFFFFE4
+    # With a same-name duplicate in-world the pin is a
+    # guess and must read ambiguous (2026-12-11 21:10
+    # CT: rejoin reused top oid above a lower duplicate,
+    # both seats claimed the lower oid).
+    dup_own = dup.perception_snapshot()["own"]
+    assert dup_own["object_id_ambiguous"] is True
+    assert 0x7FFFFFFA in dup_own["same_name_object_ids"]
+    assert 0x7FFFFFE4 in dup_own["same_name_object_ids"]
+    solo = PlayerSession()
+    solo.characters = [("Eltharion Moonwatcher",
+                        "legalplayer2")]
+    solo.selected_character = "legalplayer2"
+    solo.roster = {
+        0x7FFFFFFF: {"object_id": 0x7FFFFFFF,
+                     "name": "Eltharion Moonwatcher",
+                     "seen_at": 0},
+    }
+    solo_own = solo.perception_snapshot()["own"]
+    assert solo_own["object_id_ambiguous"] is False
+    assert solo_own["same_name_object_ids"] == [0x7FFFFFFF]
 
     print("test_party: PASS")
     return 0
