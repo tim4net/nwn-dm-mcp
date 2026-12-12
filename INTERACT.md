@@ -387,6 +387,30 @@ on 2026-12-11 stays an inbound-recording gap on his
 seat (entry-loop signature), not a reply-format gap —
 the rig seat received replies all day.
 
+Own-oid pin flaw measured 2026-12-11 21:10 CT:
+Eltharion reconnected fresh (true oid 0x7fffffff,
+reported 64 s earlier on the rig feed) while the rig
+duplicate of the same character stayed in-world
+(0x7ffffffc, reported 4,924 s earlier). BOTH seats
+claimed own oid 0x7ffffffc — the pin takes the lowest
+same-name roster oid, but a rejoin can reuse the top
+oid 0x7fffffff above a lower duplicate, so lowest is
+not always the joiner. The fresh seat cannot separate
+the entries itself: its join push stamps both roster
+entries at the same seen_at. Report ages on an
+already-seated feed (or the DM roster) are the
+discriminator; seat-side own-oid with a same-name
+duplicate in-world is ambiguous and must not be
+advertised as fact. Same round: Eltharion solo
+party_list read count 0 (`members []`) twice with
+inbound (14, 1) recording on his seat — the earlier
+no-reply was the entry-loop session, now cleared.
+Rig invite 21:11:33 CT to 0x7fffffff drew no accept
+inside the 30 s window (both party_lists still
+count 0 at 21:12 CT) — watcher/agent latency, not
+wire; re-fire only on a fresh READY with the accept
+watcher armed.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare
