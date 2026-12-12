@@ -63,7 +63,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_character_list, parse_chat_message,
                        parse_examine_reply,
                        parse_feedback_message, parse_frame,
-                       parse_object_update,
+                       parse_object_update, parse_party_list,
                        parse_play_module_character)
 
 # Post-login settle before casting (CAST_REST_RESEARCH.md):
@@ -1043,8 +1043,18 @@ class DMSession:
         message with major, minor and the body as hex."""
         with self._state_lock:
             msgs = list(self.party_messages)
-        return [{"major": maj, "minor": mino, "body": body.hex()}
-                for maj, mino, body in msgs]
+        out = []
+        for maj, mino, body in msgs:
+            entry = {"major": maj, "minor": mino,
+                     "body": body.hex()}
+            if (maj, mino) == (0x0E, 0x01):
+                # (14, 1) list reply: other-member oids,
+                # mask bit cleared (protocol.parse_party_list).
+                # Membership witness only -- the message
+                # carries no leader field.
+                entry["members"] = parse_party_list(body)
+            out.append(entry)
+        return out
 
     def _record_chat(self, payload: bytes):
         """Record every incoming chat message (major 9) in a

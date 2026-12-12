@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
     build_party_accept, build_party_action, build_party_chat,
-    build_party_invite, build_party_transfer)
+    build_party_invite, build_party_transfer, parse_party_list)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 OID = 0x7FFFFFFB
@@ -75,6 +75,32 @@ def main():
 
     sess._record_party(b"")
     assert len(sess.party_snapshot()) == 3
+
+    # (14, 1) list reply parse (desk-pinned 2026-12-11,
+    # SendServerToPlayerParty_List @0x5b7f60): INT count of
+    # OTHER members, then that many OBJECTIDs with
+    # LISTTYPE_MASK 0x80000000 ORed in; trailing padding
+    # byte ignored. Live bodies from 2026-12-11: in-party
+    # 01000000ffffffff61 (other member 0x7fffffff masked to
+    # 0xffffffff), solo/after-leave 0000000061 (count 0,
+    # trailing byte noise).
+    assert parse_party_list(bytes.fromhex(
+        "01000000ffffffff61")) == [0x7FFFFFFF]
+    assert parse_party_list(bytes.fromhex(
+        "0000000061")) == []
+    assert parse_party_list(struct.pack(
+        "<iII", 2, 0xFFFFFFE4, 0x7F000000)) == \
+        [0x7FFFFFE4, 0x7F000000]
+    assert parse_party_list(b"\x01\x00") is None
+    assert parse_party_list(struct.pack("<i", 2) + b"\x00" * 4) \
+        is None
+    assert parse_party_list(struct.pack("<i", -1)) is None
+    # Snapshot surfaces parsed members on (14, 1) only.
+    sess2 = PlayerSession()
+    sess2._record_party(msg(
+        0x0E, 0x01, bytes.fromhex("01000000ffffffff61")))
+    snap2 = sess2.party_snapshot()
+    assert snap2[0]["members"] == [0x7FFFFFFF], snap2
 
     # Own-oid pinning under duplicate character names
     # (2026-12-11: rig taptest3 + Tharivol both

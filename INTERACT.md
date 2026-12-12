@@ -361,6 +361,32 @@ next heartbeat clean, so the next invite does not
 refuse 0x22 on stale state; no manual clear or
 reconnect is needed between tight rounds.
 
+Party-list reply pinned 2026-12-11 21:05 CT (spike
+binary, xps-1): the (14, 2) list request is answered
+(14, 1) by CNWSMessage::SendServerToPlayerParty_List
+@0x5b7f60 — WriteINT(n, 32) then n
+WriteOBJECTIDServer calls, n counting faction members
+OTHER than the requester (caller passes minor 1 and
+excludes the sender own oid), faction order preserved.
+WriteOBJECTIDServer ORs LISTTYPE_MASK 0x80000000 into
+every oid except INVALIDOBJID 0x7f000000, so member
+0x7fffffff arrives as 0xffffffff — the all-day
+`01000000ffffffff61` body was one other member, not an
+invalid entry; the short `0000000061` is count 0. The
+trailing byte past 4+4n is padding noise. There is NO
+leader field: CNWSFaction::TransferLeadership
+@0x586c60 moves the new leader to faction array[0]
+(GetLeader reads array[0]), and the reply excludes
+self, so a two-person party reads identically from
+both seats whichever leads — party_list is a
+membership witness only, never a leadership witness
+at party size 2. `parse_party_list` in protocol.py
+implements the parse; party_snapshot surfaces
+`members` on (14, 1). Eltharion seat-side no-reply x2
+on 2026-12-11 stays an inbound-recording gap on his
+seat (entry-loop signature), not a reply-format gap —
+the rig seat received replies all day.
+
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
 Dialog (6, 0x08) starts a conversation with a bare

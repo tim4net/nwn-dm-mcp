@@ -563,6 +563,52 @@ def build_party_transfer(object_id: int) -> bytes:
     return build_party_action(PARTY_MINOR_TRANSFER, object_id)
 
 
+def parse_party_list(body: bytes):
+    """Parse a (14, 1) party-list reply body.
+
+    Desk-pinned 2026-12-11 from the spike binary:
+    CNWSMessage::SendServerToPlayerParty_List @0x5b7f60
+    writes WriteINT(n, 32) then n WriteOBJECTIDServer
+    calls, where n counts faction members OTHER than the
+    requesting creature (the list-request caller in
+    HandlePlayerToServerParty passes minor 1 and excludes
+    the sender own oid). There is NO leader field.
+
+    WriteOBJECTIDServer ORs LISTTYPE_MASK (0x80000000)
+    into every oid except INVALIDOBJID (0x7f000000), so a
+    member at 0x7fffffff arrives as 0xffffffff -- the
+    ffffffff body read all day 2026-12-11 was the other
+    member, not an invalid entry. Clear the top bit to
+    recover the oid. Bytes past 4 + 4*n are the trailing
+    bit-region/padding byte the recorder includes; its
+    value varies run to run and carries nothing.
+
+    Leadership is NOT witnessable from this message for a
+    two-person party: CNWSFaction::TransferLeadership
+    @0x586c60 moves the new leader to faction array[0]
+    (GetLeader reads array[0]), and the reply preserves
+    faction order minus self, so both seats see the same
+    one-member list whichever of them leads. With three
+    or more members, others[0] is the leader unless self
+    leads, in which case others[0] is second -- a pair of
+    seats resolves it, one seat cannot.
+
+    Returns the list of other-member oids, or None when
+    the body is too short for its own count."""
+    if len(body) < 4:
+        return None
+    (n,) = struct.unpack_from("<i", body, 0)
+    if n < 0 or len(body) < 4 + 4 * n:
+        return None
+    members = []
+    for i in range(n):
+        (oid,) = struct.unpack_from("<I", body, 4 + 4 * i)
+        if oid != 0x7F000000:
+            oid &= 0x7FFFFFFF
+        members.append(oid)
+    return members
+
+
 # ------------------------------------------------------- chat receive
 
 # Server -> client chat (major 9), client handler
