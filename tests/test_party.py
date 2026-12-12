@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
     build_party_accept, build_party_action, build_party_chat,
-    build_party_invite)
+    build_party_invite, build_party_transfer)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 OID = 0x7FFFFFFB
@@ -44,6 +44,11 @@ def main():
         struct.pack("<I", OID) + b"\x00"
     assert build_party_accept(OID) == \
         b"p\x0e\x0b" + struct.pack("<I", 11) + \
+        struct.pack("<I", OID) + b"\x00"
+    # Transfer leadership is minor 8 (desk-pinned 2026-12-11
+    # jump table), same OBJECTID body form.
+    assert build_party_transfer(OID) == \
+        b"p\x0e\x08" + struct.pack("<I", 11) + \
         struct.pack("<I", OID) + b"\x00"
     assert build_party_action(2, 0) == \
         b"p\x0e\x02" + struct.pack("<I", 11) + \

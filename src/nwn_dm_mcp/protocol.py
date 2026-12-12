@@ -495,6 +495,8 @@ def build_party_chat(text: str) -> bytes:
 # - see build_party_action for why both parts are required.
 
 PARTY_MINOR_LIST = 2
+PARTY_MINOR_REMOVE = 7
+PARTY_MINOR_TRANSFER = 8
 PARTY_MINOR_INVITE = 9
 PARTY_MINOR_IGNORE = 10
 PARTY_MINOR_DECLINE = 12
@@ -548,6 +550,17 @@ def build_party_accept(object_id: int) -> bytes:
     """Accept a party invitation from the character with this
     game object id (14, 12)."""
     return build_party_action(PARTY_MINOR_ACCEPT, object_id)
+
+
+def build_party_transfer(object_id: int) -> bytes:
+    """Transfer party leadership to the party member with this
+    game object id (14, 8). Minor desk-pinned 2026-12-11 from
+    the HandlePlayerToServerParty jump table on the spike
+    binary: 7=AttemptRemove(target, sender) (leave/kick),
+    8=TransferLeadership, 9=invite, 10=ignore, 11=accept,
+    12=decline, 13=RemoveAssociate. Same OBJECTID body form
+    as invite/accept."""
+    return build_party_action(PARTY_MINOR_TRANSFER, object_id)
 
 
 # ------------------------------------------------------- chat receive

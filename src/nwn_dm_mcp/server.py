@@ -2312,6 +2312,20 @@ def tool_player_accept(args):
         "the next hold-loop tick).")
 
 
+def tool_player_party_transfer(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_transfer(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party leadership transfer queued on the player "
+        f"session (wire message 14/8 to object 0x{oid:08x}, "
+        "sent on the next hold-loop tick). Sender must be "
+        "the current leader; witness via player_party_list "
+        "and party_say on both seats.")
+
+
 def _bridge_enqueue(action, fields):
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     if not db:
@@ -3007,6 +3021,23 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_accept,
+    },
+    {
+        "name": "player_party_transfer",
+        "description": "Transfer party leadership on the "
+                       "player session to the party member "
+                       "with the given game object id (wire "
+                       "message 14/8; minor desk-pinned "
+                       "2026-12-11 from the party handler "
+                       "jump table). Sender must be the "
+                       "current leader. Requires the player "
+                       "session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"object_id": {"type": "integer"}},
+            "required": ["object_id"],
+        },
+        "handler": tool_player_party_transfer,
     },
     {
         "name": "player_use",

@@ -55,7 +55,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_login_load_character,
                        build_login_new_character,
                        build_party_accept, build_party_chat,
-                       build_party_invite,
+                       build_party_invite, build_party_transfer,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        frame_checksum,
@@ -1867,6 +1867,15 @@ class PlayerSession(DMSession):
         see protocol.py's party notes)."""
         self._check_in_world("accept a party invitation")
         self._raw_queue.put(build_party_accept(object_id))
+
+    def party_transfer(self, object_id: int):
+        """Transfer party leadership to the party member with
+        this game object id (wire (14, 8); minor desk-pinned
+        2026-12-11, protocol.py). Sender must be the current
+        leader; witness via party_list / party_say on both
+        seats after the fire."""
+        self._check_in_world("transfer party leadership")
+        self._raw_queue.put(build_party_transfer(object_id))
 
     def party_say(self, text: str):
         """Send party chat (wire (9, 6)). Only party members
