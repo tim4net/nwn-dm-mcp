@@ -730,6 +730,8 @@ def tool_dm_perception(args):
         f"(54, 2) ticks={snap['stream']['ticks_54_2']}, "
         f"(5, 1) object messages="
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+        f"(4, 1) client-area messages="
+        f"{snap['stream'].get('client_area_messages_4_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
     lines.extend(_repository_items_lines(snap))
@@ -1504,6 +1506,8 @@ def tool_player_perception(args):
         f"(54, 2) ticks={snap['stream']['ticks_54_2']}, "
         f"(5, 1) object messages="
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
+        f"(4, 1) client-area messages="
+        f"{snap['stream'].get('client_area_messages_4_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
     lines.extend(_repository_items_lines(snap))
