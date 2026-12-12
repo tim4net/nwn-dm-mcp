@@ -1,0 +1,150 @@
+diff --git a/src/nwn_dm_mcp/session.py b/src/nwn_dm_mcp/session.py
+index 100b4dd..dfcd9f1 100644
+--- a/src/nwn_dm_mcp/session.py
++++ b/src/nwn_dm_mcp/session.py
+@@ -92,6 +92,12 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
+ # immediately.
+ CAST_SETTLE_SECONDS = 20.0
+ 
++# Full EchoRequest (54, 2) signature: dir 'P', major 0x36,
++# minor 0x02, u32 length 11, zeroed body word. Counted raw
++# in dispatched buffers (DMSession) and inside inflated
++# bundles (NWNSession) for the entry-limbo census.
++ECHO_SIGNATURE = b"P\x36\x02\x0b\x00\x00\x00"
++
+ 
+ class SessionError(Exception):
+     """A session operation failed; message is safe to show."""
+@@ -219,6 +225,34 @@ class NWNSession:
+         # every plaintext counter. Counted, never dropped
+         # silently again.
+         self.z_orphans = 0
++        # Dedup-swallow census (2026-12-12, PR #64 residual:
++        # orphans eliminated, limbo entry still ticks=0
++        # raw=0 with no 0x08/0x48 at all). Prime suspect:
++        # a deduped start sets _zskip=total-1 and an
++        # over-read total (batched/zeroed header) or a
++        # retransmission carrying fewer continuations
++        # leaves leftover _zskip eating the NEXT segment's
++        # continuations silently - no orphan count, no
++        # inflation, echo invisible. dedup_hits counts
++        # 0x0F starts dropped via _zseen; swallowed counts
++        # continuations consumed by _zskip; skip_leftover
++        # counts _zskip discarded when the next start
++        # overwrote it (the over-count evidence itself).
++        # Swallowed>0 on a limbo entry with raw=0 pins the
++        # swallow; swallowed=0 kills it.
++        self.z_dedup_hits = 0
++        self.z_swallowed = 0
++        self.z_skip_leftover = 0
++        # Expanded-buffer census: echo signatures counted
++        # inside each inflated bundle at emit time, beside
++        # the per-recv-buffer raw count in _dispatch_buffer.
++        # expanded_raw>0 with dispatch raw=0 / ticks=0 =
++        # inflated but lost/unwalked downstream of emit;
++        # expanded_raw=0 with swallowed=0 and orphans=0 =
++        # never inflated, segment-start handling itself.
++        self.z_expanded_buffers = 0
++        self.z_expanded_raw_signatures = 0
++        self.z_expanded_with_signature = 0
+ 
+     @property
+     def local_port(self) -> int:
+@@ -316,6 +350,8 @@ class NWNSession:
+                     # segment already expanded: drop it and
+                     # swallow its continuations by count -
+                     # they are not orphans.
++                    self.z_dedup_hits += 1
++                    self.z_skip_leftover += self._zskip
+                     self._zseg = None
+                     self._zskip = max(0, total - 1)
+                 else:
+@@ -327,6 +363,7 @@ class NWNSession:
+                     self._zfrags = max(0, total - 1)
+                     self._znext = (fid + 1) & 0xFFFF
+                     self._zcont_fids = set()
++                    self.z_skip_leftover += self._zskip
+                     self._zskip = 0
+                     if self._zfrags == 0:
+                         self._emit_segment(out)
+@@ -351,6 +388,7 @@ class NWNSession:
+                 if out is None:
+                     out = bytearray(buf[:pos])
+                 self._zskip -= 1
++                self.z_swallowed += 1
+             elif base == 0x08:
+                 # Orphan continuation: no segment open and
+                 # none deduped - the start was lost or
+@@ -403,6 +441,11 @@ class NWNSession:
+         id/ack (and its 0x40 in-world bit as 0x4A), so the
+         hold loop's dispatch and ack bookkeeping see the
+         frame the GUI client would have seen."""
++        self.z_expanded_buffers += 1
++        sigs = bundle.count(ECHO_SIGNATURE)
++        self.z_expanded_raw_signatures += sigs
++        if sigs:
++            self.z_expanded_with_signature += 1
+         hdr = bytearray(hdr_src)
+         # A batched start's header is seven zero bytes;
+         # restore the magic so dispatch walks the bundle.
+@@ -456,6 +499,15 @@ class NWNSession:
+             pass
+ 
+ 
++
++def _empty_z_census():
++    return {"messages": 0, "errors": 0, "orphans": 0,
++            "dedup_hits": 0, "swallowed": 0,
++            "skip_leftover": 0, "expanded_buffers": 0,
++            "expanded_raw_signatures": 0,
++            "expanded_with_signature": 0}
++
++
+ class DMSession:
+     """One managed DM session: connect() blocks until in-world,
+     then a background thread holds the session until disconnect().
+@@ -520,8 +572,7 @@ class DMSession:
+         # frames in frame_type_census are orphans the
+         # expander dropped, and these three numbers say how
+         # much compressed traffic never surfaced.
+-        self.z_census = {"messages": 0, "errors": 0,
+-                         "orphans": 0}
++        self.z_census = _empty_z_census()
+         # character-list / entry state (INWORLD.md): after the
+         # flood the server sends the DM vault character list
+         # (P 11 02); when it names a character the session
+@@ -717,8 +768,7 @@ class DMSession:
+         self.stream_ticks = 0
+         self.raw_echo_signatures = 0
+         self.frame_type_census = {}
+-        self.z_census = {"messages": 0, "errors": 0,
+-                         "orphans": 0}
++        self.z_census = _empty_z_census()
+         self._area_loaded_sent = False
+         # (4, 3) AreaLoaded answers sent this connection:
+         # the scheduled entry answer plus one re-answer
+@@ -942,12 +992,22 @@ class DMSession:
+         # raw count must include buffers/frames dispatch
+         # never walks, or it cannot discriminate.
+         self.raw_echo_signatures += plain.count(
+-            b"P\x36\x02\x0b\x00\x00\x00")
++            ECHO_SIGNATURE)
+         if self._sess is not None:
+             self.z_census = {
+                 "messages": self._sess.z_messages,
+                 "errors": self._sess.z_errors,
+-                "orphans": self._sess.z_orphans}
++                "orphans": self._sess.z_orphans,
++                "dedup_hits": self._sess.z_dedup_hits,
++                "swallowed": self._sess.z_swallowed,
++                "skip_leftover":
++                    self._sess.z_skip_leftover,
++                "expanded_buffers":
++                    self._sess.z_expanded_buffers,
++                "expanded_raw_signatures":
++                    self._sess.z_expanded_raw_signatures,
++                "expanded_with_signature":
++                    self._sess.z_expanded_with_signature}
+         for fid, ftype, payload in \
+                 _iter_buffer_frames(plain):
+             self.frames_in += 1
