@@ -141,6 +141,22 @@ def main():
     assert s.frame_type_census == {"0x0f": 1}, \
         s.frame_type_census
 
+    # Real wire batching: only frame 1 carries the magic
+    # + id fields; later headers are seven zero bytes +
+    # type/total/length (lane2d capture). An echo riding
+    # a zeroed-header frame 2 must still dispatch.
+    s = FakePlayer()
+    zeroed_echo = b"\x00" * 7 + server_frame(8, echo)[7:]
+    s._dispatch_buffer(server_frame(7, status) + zeroed_echo)
+    assert s.stream_ticks == 1, s.stream_ticks
+    assert s.frames_in == 2, s.frames_in
+
+    # 0x50 (control|0x40, reliable-window copy) counts
+    # as control seen, same as 0x10.
+    s = FakePlayer()
+    assert s._dispatch_buffer(server_frame(0, b"", ftype=0x50))
+    assert s._dispatch_buffer(server_frame(0, b"", ftype=0x10))
+
     print("test_frame_iteration: ok")
 
 
