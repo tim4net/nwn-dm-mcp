@@ -242,6 +242,21 @@ sits in invite registration / +0x7d0 state (or the
 party_list read lying), not the accept minor/framing;
 partyinspect pack c8ac5487 decides.
 
+Kick pin 2026-12-11 18:14 CT (jump table read desk-side,
+spike binary): there is NO separate kick minor. Full
+minor map: 2=list, 6=feedback-196 branch,
+7=CNWSFaction::AttemptRemove(target_oid, sender_oid)
+-- kick and leave are the same verb, the target oid
+distinguishes (leader removes member vs member removes
+self), 8=TransferLeadership, 9=invite, 10=ignore,
+11=accept, 12=decline, 13=RemoveAssociate;
+0/1/3/4/5 are no-ops. Corrected party round closed
+live 18:07 CT the same day (rig own oid 0x7fffffe4,
+accept ~1 s, long-form party_list both seats,
+party_say heard both directions) -- the own-oid pin
+is live-proven and partyinspect is not needed for
+that fault.
+
 Invite registration pinned 2026-12-11 15:40 CT
 (spike binary, xps-1) — **the accept window is
 30 s, and expiry explains every restore failure.**
