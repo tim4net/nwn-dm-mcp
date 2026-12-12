@@ -2250,6 +2250,30 @@ class PlayerSession(DMSession):
         self._check_in_world("respawn")
         self._raw_queue.put(build_death_respawn())
 
+    def area_loaded_reanswer(self):
+        """Send one manual (4, 3) AreaLoaded answer.
+
+        Entry-limbo discriminator / recovery (2026-12-12):
+        the automatic entry answer fires at load+14 s and,
+        on the deployed tree, retries 18 times every 5 s;
+        after that cap a seat whose transition never
+        committed (ticks_54_2 stays 0, prc_onenter repeats,
+        LOCPERSIST saves skipped no-area) never answers
+        again on its own. One manual answer minutes into
+        limbo separates the two remaining reads: ticks
+        start = the server was still waiting for a (4, 3)
+        it would accept; nothing changes = the server
+        ignores (4, 3) without a fresh (4, 1) ClientArea,
+        or the repeat onenter resets the transition.
+        Harmless on a placed seat: it is the same bare
+        frame the entry path and every post-entry (4, 1)
+        re-answer already send."""
+        self._check_in_world("re-answer AreaLoaded")
+        self._area_loaded_sent = True
+        if hasattr(self, "area_loaded_answers"):
+            self.area_loaded_answers += 1
+        self._raw_queue.put(AREA_LOADED)
+
     def cast_spell(self, spell_id: int, multi_class: int,
                    domain_level: int = 0, meta_type: int = 0,
                    flags: int = 0, target: int = None,

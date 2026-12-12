@@ -2103,6 +2103,56 @@ def tool_player_door_state(args):
         "not close it, so closing rides this verb.")
 
 
+def tool_player_area_loaded_reanswer(args):
+    snap = CTX.player.perception_snapshot()["stream"]
+    ticks_before = snap["ticks_54_2"]
+    answers_before = getattr(
+        CTX.player, "area_loaded_answers", None)
+    try:
+        CTX.player.area_loaded_reanswer()
+    except SessionError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 10.0)
+    t0 = time.time()
+    ticks_after = ticks_before
+    while time.time() - t0 < timeout:
+        ticks_after = CTX.player.perception_snapshot(
+            )["stream"]["ticks_54_2"]
+        if ticks_after > ticks_before:
+            break
+        time.sleep(0.25)
+    answers_after = getattr(
+        CTX.player, "area_loaded_answers", None)
+    lines = [
+        "Manual AreaLoaded re-answer sent on the player "
+        "session (wire message 4/03, bare form). "
+        f"(54, 2) ticks {ticks_before} -> {ticks_after} "
+        f"within {timeout:g} s."]
+    if answers_before is not None:
+        lines.append(
+            f"area_loaded_answers {answers_before} -> "
+            f"{answers_after}.")
+    if ticks_after > ticks_before:
+        lines.append(
+            "Tick stream is moving: the server accepted "
+            "the late (4, 3) and committed the area "
+            "transition (entry limbo recovered without "
+            "reconnect).")
+    elif ticks_before > 0:
+        lines.append(
+            "Ticks were already nonzero before the fire "
+            "and did not advance in the window; seat was "
+            "not in entry limbo, no verdict from this.")
+    else:
+        lines.append(
+            "Ticks still 0: the server did not commit on "
+            "a late (4, 3) alone - it needs a fresh "
+            "(4, 1) ClientArea, or the repeating onenter "
+            "resets the transition. Witness prc_onenter / "
+            "LOCPERSIST server-side before reconnecting.")
+    return _text("\n".join(lines))
+
+
 def tool_player_cast(args):
     try:
         spell_id = int(args.get("spell_id"))
@@ -3502,6 +3552,36 @@ TOOLS = [
             "required": ["object_id", "animation"],
         },
         "handler": tool_player_door_state,
+    },
+    {
+        "name": "player_area_loaded_reanswer",
+        "description": "Send one manual (4, 3) "
+                       "AreaLoaded answer from the "
+                       "player session and watch the "
+                       "(54, 2) tick stream. Entry-"
+                       "limbo discriminator/recovery "
+                       "(2026-12-12): the automatic "
+                       "entry answer plus its 18 "
+                       "retries end ~load+104 s, after "
+                       "which a seat whose transition "
+                       "never committed (ticks 0, "
+                       "prc_onenter repeating) never "
+                       "answers again. Ticks starting "
+                       "after this fire = the server "
+                       "accepted a late (4, 3); ticks "
+                       "staying 0 = it needs a fresh "
+                       "(4, 1) or the onenter repeat "
+                       "resets the transition. "
+                       "Optional 'timeout' seconds to "
+                       "watch (default 10). Requires "
+                       "the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "timeout": {"type": "number"},
+            },
+        },
+        "handler": tool_player_area_loaded_reanswer,
     },
     {
         "name": "player_cast",
