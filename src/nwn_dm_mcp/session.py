@@ -49,6 +49,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_dialog,
                        build_input_examine,
                        build_input_memorize_spell,
+                       build_input_unmemorize_spell,
                        build_death_respawn,
                        build_input_rest,
                        build_input_use_object,
@@ -2351,6 +2352,24 @@ class PlayerSession(DMSession):
         self._raw_queue.put(build_input_memorize_spell(
             multi_class, spell_id, spell_slot, domain_level,
             meta_type))
+
+    def unmemorize_spell(self, spell_level: int,
+                         spell_slot: int,
+                         multi_class: int = 0):
+        """Clear a memorized spellbook slot (wire
+        (6, 0x11); CAST_REST_RESEARCH.md). The inverse
+        of memorize_spell: a GUI wizard edits the
+        spellbook over the wire, so swapping a
+        memorized spell rides this verb plus
+        memorize_spell. Lands in
+        CNWSCreatureStats::ClearMemorizedSpellSlot.
+        Witness the saved .bic after logout (the
+        memorized entry gone from the list), not on
+        the wire. Refusals are silent or feedback
+        messages - there is no deny frame."""
+        self._check_in_world("unmemorize a spell")
+        self._raw_queue.put(build_input_unmemorize_spell(
+            multi_class, spell_level, spell_slot))
 
     # ------------------------------------------------------------ movement
 

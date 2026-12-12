@@ -2330,6 +2330,72 @@ def tool_player_memorize(args):
     return _text("\n".join(lines))
 
 
+def tool_player_unmemorize(args):
+    try:
+        spell_level = int(args.get("spell_level"))
+    except (TypeError, ValueError):
+        raise ToolError("player_unmemorize needs integer "
+                        "'spell_level' - the spell level "
+                        "of the slot to clear (0-based; "
+                        "Mage Armor is level 1)")
+    try:
+        spell_slot = int(args.get("spell_slot"))
+    except (TypeError, ValueError):
+        raise ToolError("player_unmemorize needs integer "
+                        "'spell_slot' - the spellbook slot "
+                        "index (0-based within the spell "
+                        "level)")
+    try:
+        multi_class = int(args.get("multi_class") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("player_unmemorize numeric "
+                        "arguments must be integers: "
+                        "multi_class")
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        CTX.player.unmemorize_spell(
+            spell_level, spell_slot, multi_class)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before:
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        f"Unmemorize sent on the player session (wire "
+        f"message 6/11, level {spell_level} slot "
+        f"{spell_slot}, class index {multi_class}). "
+        f"Spec-pinned (CAST_REST_RESEARCH.md); the "
+        f"unmemorize is NOT yet live-proven - this "
+        f"tool is the probe vehicle."]
+    if seen:
+        lines.append(f"New server text within the watch "
+                     f"window: \"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "the send is queued regardless. Refusals on "
+            "this path are silent or feedback messages; "
+            "there is no deny frame, so no text is not "
+            "proof of failure. The unmemorize is "
+            "witnessed in the saved .bic after logout "
+            "(the memorized entry gone from the list), "
+            "not on the wire.")
+    return _text("\n".join(lines))
+
+
 def _party_object_id(args):
     try:
         return int(args.get("object_id"))
@@ -3517,6 +3583,47 @@ TOOLS = [
             "required": ["spell_id", "spell_slot"],
         },
         "handler": tool_player_memorize,
+    },
+    {
+        "name": "player_unmemorize",
+        "description": "Clear a memorized spellbook "
+                       "slot from the player session's "
+                       "in-world character (wire message "
+                       "6/11, UnMemorizeSpell), the "
+                       "inverse of player_memorize. "
+                       "'spell_level' is the spell level "
+                       "of the slot (0-based; Mage Armor "
+                       "is level 1); 'spell_slot' is the "
+                       "spellbook slot index (0-based "
+                       "within the level); 'multi_class' "
+                       "is the class-list index (0 for a "
+                       "single-class character). The "
+                       "builder is spec-pinned against "
+                       "the Input handler's read "
+                       "sequence (CAST_REST_RESEARCH.md); "
+                       "the tool itself is NOT yet "
+                       "live-proven. Refusals are silent "
+                       "or feedback messages - there is "
+                       "no deny frame, so the tool "
+                       "watches briefly for any new "
+                       "server text and reports it; no "
+                       "text is not proof of failure. "
+                       "The unmemorize is witnessed in "
+                       "the saved .bic after logout (the "
+                       "memorized entry gone from the "
+                       "list), not on the wire. Requires "
+                       "the player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_level": {"type": "integer"},
+                "spell_slot": {"type": "integer"},
+                "multi_class": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["spell_level", "spell_slot"],
+        },
+        "handler": tool_player_unmemorize,
     },
 ]
 
