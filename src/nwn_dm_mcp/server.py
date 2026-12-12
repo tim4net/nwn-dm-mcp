@@ -2132,17 +2132,19 @@ def tool_player_area_loaded_reanswer(args):
         lines.append(
             f"area_loaded_answers {answers_before} -> "
             f"{answers_after}.")
-    if ticks_after > ticks_before:
+    if ticks_before > 0:
+        lines.append(
+            "Ticks were already nonzero before the fire; "
+            "seat was placed, not in entry limbo, so "
+            "this fire is a harmless no-verdict (live "
+            "2026-12-12 glimmer seat: answers 2 -> 3, "
+            "ticks kept climbing).")
+    elif ticks_after > ticks_before:
         lines.append(
             "Tick stream is moving: the server accepted "
             "the late (4, 3) and committed the area "
             "transition (entry limbo recovered without "
             "reconnect).")
-    elif ticks_before > 0:
-        lines.append(
-            "Ticks were already nonzero before the fire "
-            "and did not advance in the window; seat was "
-            "not in entry limbo, no verdict from this.")
     else:
         lines.append(
             "Ticks still 0: the server did not commit on "
