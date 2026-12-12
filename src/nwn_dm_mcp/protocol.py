@@ -271,6 +271,34 @@ def fragment_byte(bools) -> int:
     return byte
 
 
+def _byte_field(name, value) -> int:
+    """Validate a BYTE wire field instead of masking it.
+
+    Builders used to mask byte fields with & 0xFF, so an
+    out-of-range value silently wrapped (grid x=300 sent
+    as 44, property_index=256 as 0) and the server acted
+    on a different cell/property than the caller named --
+    the same silent-drop family as the use_item origin
+    Vector and the cast target-without-flag trap
+    (2026-12-11/12 builders audit). Raise instead.
+    OBJECTID masking stays: oids legitimately carry the
+    high bit and -1 is the OBJECT_INVALID form."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or not 0 <= value <= 0xFF:
+        raise ValueError(
+            f"{name} must be a byte 0..255, got {value!r}")
+    return value
+
+
+def _word_field(name, value) -> int:
+    """WORD twin of _byte_field (0..65535, no masking)."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or not 0 <= value <= 0xFFFF:
+        raise ValueError(
+            f"{name} must be a word 0..65535, got {value!r}")
+    return value
+
+
 def build_dm_chat(text: str) -> bytes:
     """DM chat message (9, 14)
     (CNWCMessage::SendPlayerToServerChat_DungeonMaster), in the
@@ -1349,10 +1377,10 @@ def build_input_walk_to(area_oid: int, x: float, y: float,
     per the ReadBOOL cursor model)."""
     body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
             + struct.pack("<fff", x, y, z)
-            + bytes([flag_byte1 & 0xFF, flag_byte2 & 0xFF])
+            + bytes([_byte_field('flag_byte1', flag_byte1), _byte_field('flag_byte2', flag_byte2)])
             + struct.pack("<I", target_oid & 0xFFFFFFFF))
     return build_message(0x06, 0x01,
-                         body + bytes([bool_bits & 0xFF]))
+                         body + bytes([_byte_field('bool_bits', bool_bits)]))
 
 
 def build_input_follow(object_id: int) -> bytes:
@@ -1423,7 +1451,7 @@ def build_input_use_object(object_id: int,
     (the WalkTo blocker does not apply here)."""
     return build_message(0x06, 0x0B,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + bytes([bit_byte & 0xFF]))
+                         + bytes([_byte_field('bit_byte', bit_byte)]))
 
 
 def build_input_change_door_state(object_id: int,
@@ -1438,7 +1466,7 @@ def build_input_change_door_state(object_id: int,
     trailing zero byte."""
     return build_message(0x06, 0x03,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + struct.pack("<H", animation & 0xFFFF)
+                         + struct.pack("<H", _word_field('animation', animation))
                          + b"\x00")
 
 
@@ -1510,7 +1538,7 @@ def build_inventory_pickup(item_id: int,
         0x0C, 0x05,
         struct.pack("<II", item_id & 0xFFFFFFFF,
                     container_id & 0xFFFFFFFF)
-        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+        + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
 def parse_oid_flag_reply(body: bytes):
@@ -1567,7 +1595,7 @@ def build_store_buy(item_id: int, x: int = 0, y: int = 0,
     return build_message(
         0x07, 0x01,
         struct.pack("<I", item_id & 0xFFFFFFFF)
-        + bytes([x & 0xFF, y & 0xFF])
+        + bytes([_byte_field('x', x), _byte_field('y', y)])
         + struct.pack("<I", target_id & 0xFFFFFFFF)
         + b"\x00")
 
@@ -1593,7 +1621,7 @@ def build_store_panel(minor: int, value: int) -> bytes:
     if minor not in (4, 5):
         raise ValueError("store panel minor must be 4 or 5")
     return build_message(0x07, minor,
-                         bytes([value & 0xFF]) + b"\x00")
+                         bytes([_byte_field('value', value)]) + b"\x00")
 
 
 def build_store_close() -> bytes:
@@ -1740,7 +1768,7 @@ def build_inventory_unequip(item_id: int, x: int = 0,
         0x0C, 0x07,
         struct.pack("<II", item_id & 0xFFFFFFFF,
                     creature_id & 0xFFFFFFFF)
-        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+        + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
 def build_inventory_repository_move(object_id: int,
@@ -1761,7 +1789,7 @@ def build_inventory_repository_move(object_id: int,
         0x0C, 0x09,
         struct.pack("<II", object_id & 0xFFFFFFFF,
                     repository_id & 0xFFFFFFFF)
-        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+        + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
 def build_inventory_toggle(item_id: int,
@@ -1813,7 +1841,7 @@ def build_gui_inventory_panel(panel: int,
     (fragment byte) -> SetPanel."""
     return build_message(
         0x0D, 0x02,
-        bytes([panel & 0xFF, fragment_byte([flag])]))
+        bytes([_byte_field('panel', panel), fragment_byte([flag])]))
 
 
 def build_input_use_item(item_id: int, property_index: int = 0,
@@ -1852,9 +1880,9 @@ def build_input_use_item(item_id: int, property_index: int = 0,
         raise ValueError(
             "use_item position must be [x, y, z]")
     body = (struct.pack("<I", item_id & 0xFFFFFFFF)
-            + bytes([property_index & 0xFF]))
+            + bytes([_byte_field('property_index', property_index)]))
     if subproperty is not None:
-        body += bytes([subproperty & 0xFF])
+        body += bytes([_byte_field('subproperty', subproperty)])
     if target_id is not None:
         body += struct.pack("<I", target_id & 0xFFFFFFFF)
     body += struct.pack("<fff", *position)
@@ -2162,8 +2190,10 @@ def build_input_cast_spell(spell_id: int, multi_class: int,
             "cast position given without HAS_POSITION "
             "flag (0x2) - it would be silently dropped")
     body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([multi_class & 0xFF, domain_level & 0xFF,
-                     meta_type & 0xFF, flags & 0xFF]))
+            + bytes([_byte_field('multi_class', multi_class),
+                     _byte_field('domain_level', domain_level),
+                     _byte_field('meta_type', meta_type),
+                     _byte_field('flags', flags)]))
     if flags & CAST_FLAG_HAS_TARGET:
         if target is None:
             raise ValueError("cast flags HAS_TARGET needs target")
@@ -2173,7 +2203,7 @@ def build_input_cast_spell(spell_id: int, multi_class: int,
             raise ValueError(
                 "cast flags HAS_POSITION needs position")
         body += struct.pack("<fff", *position)
-    body += struct.pack("<H", spell_target_type & 0xFFFF)
+    body += struct.pack("<H", _word_field('spell_target_type', spell_target_type))
     return build_message(0x06, 0x12, body + b"\x00")
 
 
@@ -2197,7 +2227,7 @@ def build_input_cast_spell_like_ability(
             "SLA position given without HAS_POSITION "
             "flag (0x2) - it would be silently dropped")
     body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([caster_level & 0xFF, flags & 0xFF]))
+            + bytes([_byte_field('caster_level', caster_level), _byte_field('flags', flags)]))
     if flags & CAST_FLAG_HAS_TARGET:
         if target is None:
             raise ValueError("SLA flags HAS_TARGET needs target")
@@ -2220,10 +2250,11 @@ def build_input_memorize_spell(multi_class: int,
     CNWSCreatureStats::SetMemorizedSpellSlot. A GUI
     wizard edits the spellbook over the wire, so
     post-rest re-memorization rides this verb."""
-    body = (bytes([multi_class & 0xFF])
+    body = (bytes([_byte_field('multi_class', multi_class)])
             + struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([spell_slot & 0xFF, domain_level & 0xFF,
-                     meta_type & 0xFF]))
+            + bytes([_byte_field('spell_slot', spell_slot),
+                     _byte_field('domain_level', domain_level),
+                     _byte_field('meta_type', meta_type)]))
     return build_message(0x06, 0x10, body + b"\x00")
 
 
@@ -2233,8 +2264,9 @@ def build_input_unmemorize_spell(multi_class: int,
     """UnMemorizeSpell (6, 0x11): BYTE multi_class, BYTE
     spell_level, BYTE spell_slot. Calls
     CNWSCreatureStats::ClearMemorizedSpellSlot."""
-    body = bytes([multi_class & 0xFF, spell_level & 0xFF,
-                  spell_slot & 0xFF])
+    body = bytes([_byte_field('multi_class', multi_class),
+                  _byte_field('spell_level', spell_level),
+                  _byte_field('spell_slot', spell_slot)])
     return build_message(0x06, 0x11, body + b"\x00")
 
 
