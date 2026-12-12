@@ -29,23 +29,21 @@ def main():
     d = sys.argv[1]
     sp = os.path.join(d, "session.py")
     text = open(sp).read()
-    if "def follow_drive(self" in text:
-        raise SystemExit("session.follow_drive already present")
-    text = replace_once(
-        text, "    def _record_levelup",
-        FOLLOW + "    def _record_levelup",
-        "session.follow_drive")
-    open(sp, "w").write(text)
+    if "def follow_drive(self" not in text:
+        text = replace_once(
+            text, "    def _record_levelup",
+            FOLLOW + "    def _record_levelup",
+            "session.follow_drive")
+        open(sp, "w").write(text)
     vp = os.path.join(d, "server.py")
     text = open(vp).read()
-    if "tool_player_follow_drive" in text:
-        raise SystemExit("tool_player_follow_drive already present")
-    text = replace_once(
-        text, "def tool_player_drive_abort",
-        TOOL + "def tool_player_drive_abort", "tool")
-    text = replace_once(text, ANCHOR, ENTRY + ANCHOR,
-                        "registry")
-    open(vp, "w").write(text)
+    if "tool_player_follow_drive" not in text:
+        text = replace_once(
+            text, "def tool_player_drive_abort",
+            TOOL + "def tool_player_drive_abort", "tool")
+        text = replace_once(text, ANCHOR, ENTRY + ANCHOR,
+                            "registry")
+        open(vp, "w").write(text)
     print("PORT-OK")
 
 
