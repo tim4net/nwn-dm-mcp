@@ -257,6 +257,39 @@ party_say heard both directions) -- the own-oid pin
 is live-proven and partyinspect is not needed for
 that fault.
 
+Follow pin 2026-12-11 18:40 CT (desk-side, spike
+binary xps-1) -- **there is no server-side
+follow-a-party-member verb; the 18:26 CT follow
+negative was a gate refusal, not the queued-action
+stall class.** Input dispatcher
+HandlePlayerToServerInputMessage @0x6655b0 jump
+table @0xb4d76c: minor 0x1B @0x665930 reads
+OBJECTID + INT (AssociateCommand, form as built),
+minor 0x24 @0x666620 reads INT only and broadcasts
+to every associate in sender+0x8f8. The 0x1B gate:
+target creature+0x8f4 (master oid) must equal the
+sender oid, OR command == -13 with target == sender;
+command == -19 with target == sender diverts to a
+special path @0x667aa6. Anything else dies silently
+before ReceiveAssociateCommand @0x4917d0, which
+itself returns at once if the target's master
+(+0x8f4) does not resolve, records the command at
++0x904, and switches on command+23 (range -23..-2):
+-13 UnpossessFamiliar, -12 RemoveDominationEffect,
+-10/-9/-8 unsummon variants, -2 sets +0x700=1 then
+the generic path, and -5 (the project's "FollowMe")
+is the generic path -- a script-event signal to the
+associate, not a movement order. Eltharion is not
+the rig's associate, so the 18:26 fire (target
+0x7fffffff, command -5) never passed the gate and
+nothing queued. GUI follow of a party member is
+client-side locomotion (repeated WalkTo), so for a
+protocol seat follow collapses into the native-walk
+gap; do not re-fire AssociateCommand at party
+members expecting movement. Associate follow/wait/
+attack commands remain meaningful only toward the
+sender's own associates (henchman/familiar/summon).
+
 Invite registration pinned 2026-12-11 15:40 CT
 (spike binary, xps-1) — **the accept window is
 30 s, and expiry explains every restore failure.**

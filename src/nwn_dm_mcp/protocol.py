@@ -1131,11 +1131,14 @@ def build_input_walk_to(area_oid: int, x: float, y: float,
 
 
 def build_input_follow(object_id: int) -> bytes:
-    """FollowMe (6, 27): OBJECTID to follow, then the
-    constant INT -5 (part of the wire form, not a
-    parameter). Length-fielded with the trailing zero
-    byte, like the other input builders. Not yet
-    live-verified (see the family note above)."""
+    """AssociateCommand (6, 27): OBJECTID + INT -5.
+    Length-fielded with the trailing zero byte, like
+    the other input builders. Pinned 2026-12-11: the
+    handler gate requires the target to be the
+    sender's own associate (target master oid ==
+    sender oid); -5 is a generic associate script
+    signal, NOT follow-a-party-member (that is
+    client-side locomotion). See INTERACT.md."""
     body = (struct.pack("<I", object_id & 0xFFFFFFFF)
             + struct.pack("<i", -5))
     return build_message(0x06, 0x1B, body + b"\x00")
