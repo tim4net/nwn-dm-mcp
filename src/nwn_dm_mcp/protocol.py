@@ -1223,6 +1223,52 @@ def build_input_turn_on_spot(x: float, y: float) -> bytes:
                          struct.pack("<ff", x, y) + b"\x00")
 
 
+def build_input_drive_control(x: float, y: float,
+                              area_oid: int,
+                              word: int = 0,
+                              byte1: int = 0,
+                              byte2: int = 0) -> bytes:
+    """DriveControl (6, 0x1D), handler
+    HandlePlayerToServerInputDriveControl @0x65a3b0
+    (desk-pinned 2026-12-11; dispatcher jump table
+    @0xb4d76c entry 0x1D). Read order: FLOAT x, FLOAT y,
+    OBJECTID, WORD(12 bits), BYTE, BYTE; overflow and
+    underflow must both be 0. The WORD rides the
+    WriteUnsigned(12) split: one main byte (word >> 4)
+    in the byte stream, low 4 bits MSB-first in the
+    trailing bit-region byte. Counted body is
+    4+4+4+1+1+1 main + 1 bit byte = 16.
+
+    Gates: creature and area non-null, creature+0x8a4
+    == 0, the OBJECTID must equal the creature area
+    oid (area+0x140), creature+0xec == 1 or nothing
+    queues. On pass: ClearAllActions, ActionManager(8),
+    AddDriveAction(0xffff, Vector(x, y, 0), word, byte1,
+    byte2, 2) queues action 51; AIActionDrive @0x4b09b0
+    executes server-side (SetPosition, walk/run rate,
+    re-queues AddDriveAction) - unlike MoveToPoint,
+    which waits on client locomotion. Word/byte
+    meanings are unpinned; zeroed defaults are the
+    first live discriminator. Not yet live-fired."""
+    word &= 0xFFF
+    body = (struct.pack("<ff", x, y)
+            + struct.pack("<I", area_oid & 0xFFFFFFFF)
+            + bytes([word >> 4, byte1 & 0xFF,
+                     byte2 & 0xFF]))
+    bit_byte = (word & 0xF) << 4
+    return build_message(0x06, 0x1D, body + bytes([bit_byte]))
+
+
+def build_input_abort_drive_control() -> bytes:
+    """AbortDriveControl (6, 0x21), handler
+    HandlePlayerToServerInputAbortDriveControl
+    @0x665340 (desk-pinned 2026-12-11; jump table entry
+    0x21). Empty body: overflow/underflow only, then
+    the queued action-51 (Drive) node is removed.
+    Length-fielded with the trailing zero byte."""
+    return build_message(0x06, 0x21, b"\x00")
+
+
 # ------------------------------------------------------- input / interaction
 #
 # The interaction verbs (INTERACT.md): the dispatcher
