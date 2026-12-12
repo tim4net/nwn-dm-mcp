@@ -632,6 +632,81 @@ def test_ack_covers_consumed_fids():
     print("test_compressed_frames ack consumed fids: PASS")
 
 
+def test_ack_vs_dedup_census():
+    """PR #67 witness 2026-12-12: ack fix live, limbo
+    storm identical (dedup_hits=163 swallowed=84).
+    The next witness must show, in one census read,
+    whether last_ack covers the deduped fid range,
+    whether ack control frames went on the wire, and
+    whether the deduped bundles carried the echo.
+    Deduped echo count comes from the emit-time
+    signature record keyed by start fid - re-inflating
+    a deduped segment on the persistent stream is
+    unreliable and can silently undercount."""
+    import random
+    from nwn_dm_mcp.session import DMSession
+    rng = random.Random(20261215)
+    echo = b"P\x36\x02\x0b\x00\x00\x00" + b"\x00" * 5
+    body = (echo + b"Echo bundle. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000))
+            + echo)
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    plain_body = b"No echo here. " * 40 + bytes(
+        rng.randrange(256) for _ in range(3000))
+    plain = (b"P" + bytes([5, 1])
+             + struct.pack("<I", 6 + len(plain_body))
+             + plain_body)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    second = server_frames(comp, 60, plain)
+    assert len(frames) > 1 and len(second) > 1
+
+    def resend(frames_in):
+        out = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+               for fr in frames_in]
+        return [fr[:1]
+                + frame_checksum(fr).to_bytes(2, "big")
+                + fr[3:] for fr in out]
+
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    sent = []
+    sess.send_plaintext = sent.append
+    try:
+        for fr in frames + second:
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        z = dm.status()["z_census"]
+        assert z["dedup_hits"] == 0, z
+        assert z["deduped_echo_signatures"] == 0, z
+        assert z["dedup_fid_min"] == 0, z
+        assert z["dedup_fid_max"] == 0, z
+        # Two retransmissions of the echo bundle: each
+        # dedup hit adds the emit-time count (2).
+        for fr in resend(frames) + resend(frames):
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        # One retransmission of the echo-free bundle:
+        # range widens, echo count does not move.
+        for fr in resend(second):
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        dm._send_control()
+        assert len(sent) == 1
+        z = dm.status()["z_census"]
+        assert z["dedup_hits"] == 3, z
+        assert z["deduped_echo_signatures"] == 4, z
+        assert z["dedup_fid_min"] == 10, z
+        assert z["dedup_fid_max"] == 60, z
+        # Ack covers the whole deduped range and a
+        # control ack frame went on the wire: a storm
+        # with this census is server-side, not our ack.
+        assert z["last_ack"] >= z["dedup_fid_max"], z
+        assert z["ack_frames_sent"] == 1, z
+    finally:
+        sess.close()
+    print("test_compressed_frames ack vs dedup census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -641,6 +716,7 @@ def main():
     test_expanded_census_and_dedup_swallow()
     test_dedup_retransmission_does_not_clobber_open()
     test_ack_covers_consumed_fids()
+    test_ack_vs_dedup_census()
     print("test_compressed_frames: PASS")
     return 0
 
