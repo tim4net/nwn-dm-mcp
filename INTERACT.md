@@ -1297,3 +1297,52 @@ decode fixture. No tail = server never sent it, and the
 after a PlayerUpdate in the same message is still missed
 (PlayerUpdate body is variable/undecoded and treated as last).
 Suite 34/34; revert proof (src stashed -> test fails).
+
+## Loot pass (2026-12-09 ~22:00 CT, Arc 1 session): container + pickup wire forms pinned — census #41 desk leg
+
+Desk-only (spike binary copy /tmp/nwserver.bin on xps-1,
+objdump/nm; no seat taken, R6 bell leg live in-world).
+Majors from the HandlePlayerToServerMessage jump table
+(@0x677f90, table 0xb4d8e0, major <= 0x37): Inventory
+12, GuiInventory 13, GuiContainer 25, Store 7 —
+validated against Input 6 / Dialog 20 / Chat 9 / Party
+14 / Cheat 15 / DM 31.
+
+- GuiContainer (25,x), handler @0x659cb0, minors 1/2/3
+  only: 1 reads OBJECTID; placeable/item ->
+  CNWSPlayerContainerGUI::SetOpen(player, oid), else
+  SetOpen(player, OBJECT_INVALID) = close. 2/3 read
+  nothing: SetNextPage / SetPreviousPage.
+- Inventory (12,x), handler @0x65db80, minor table
+  0xb4d600 (minors 1,3,5,7,9,11,12,13 live): 5 is the
+  pickup — OBJECTID item, OBJECTID container/repository,
+  BYTE x, BYTE y -> AddPickUpItemActions(item,
+  container, x, y). First oid is the item
+  (AddPickUpItemActions @0x4532b0 resolves it via
+  GetItemByGameObjectID); x/y are the destination grid
+  position. Siblings pinned for #42/#40 follow-ups:
+  3 = drop (OBJECTID + 3 FLOAT), 13 = learn scroll
+  (OBJECTID), 12 = run-script (OBJECTID), 11 =
+  OBJECTID+BOOL equip/unequip family, 1/7/9 =
+  OBJECTID+OBJECTID+BYTE+BYTE (or DWORD) move family.
+- Replies mirror minors: container status (25,1)
+  SendServerToPlayerGuiContainerObject_Status
+  @0x5bc8e0 and pickup (12,5)
+  SendServerToPlayerInventory_Pickup @0x5b7ad0, each
+  OBJECTID + WriteBOOL (fragment byte, BOOL at mask
+  0x10 under the pass-22 fragment model). BOOL meaning
+  unpinned.
+- Contents are NOT in the status reply: they ride
+  WriteRepositoryUpdate inside the (5,1) stream,
+  still undecoded. Opening surfaces state, not items.
+
+Shipped: builders build_gui_container_open/page,
+build_inventory_pickup, parse_oid_flag_reply; session
+loot_events recorder + container_open_witnessed /
+container_page / pickup_witnessed; tools
+player_container + player_pickup. Honest limits: no
+live verification (free-seat check owed: open a known
+container, take a known item, witness reply + .bic);
+ground-pickup container=OBJECT_INVALID unproven;
+take-all has no wire form found — it is per-item
+pickup repeated, contents permitting.

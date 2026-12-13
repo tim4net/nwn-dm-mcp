@@ -1647,6 +1647,96 @@ def tool_player_use(args):
     return _text("\n".join(lines))
 
 
+def _loot_oid(args, key, tool):
+    try:
+        return int(args.get(key))
+    except (TypeError, ValueError):
+        raise ToolError(f"{tool} needs integer '{key}' - "
+                        "the game object id (from "
+                        "player_perception's object stream, "
+                        "bridge inspect, or the roster)")
+
+
+def tool_player_container(args):
+    oid = _loot_oid(args, "object_id", "player_container")
+    action = args.get("action") or "open"
+    if action not in ("open", "close", "next", "previous"):
+        raise ToolError("'action' must be open / close / "
+                        f"next / previous (got {action!r})")
+    timeout = float(args.get("timeout") or 4.0)
+    try:
+        if action in ("next", "previous"):
+            CTX.player.container_page(action == "next")
+            return _text(
+                f"Container page {action} sent (wire "
+                f"25/{2 if action == 'next' else 3}). No "
+                "direct reply is pinned for a page turn; "
+                "contents ride the undecoded repository "
+                "update in the (5, 1) stream (census #41).")
+        target = oid if action == "open" else 0x7F000000
+        res = CTX.player.container_open_witnessed(
+            target, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [f"Container {action} sent (wire 25/1, "
+             f"object 0x{target:08x}). Desk-pinned, not "
+             "yet live-verified (census #41)."]
+    if res["witnessed"]:
+        lines.append(
+            f"Status reply (25, 1) naming the object "
+            f"arrived in {res['elapsed_s']} s: flag="
+            f"{res['reply']['flag']} (fragment "
+            f"0x{res['reply']['fragment']:02x}; the "
+            "BOOL's meaning is unpinned). Contents are "
+            "NOT in this reply - they ride the "
+            "repository update in the (5, 1) stream, "
+            "still undecoded.")
+    else:
+        lines.append(
+            f"No (25, 1) status reply within {timeout:g} "
+            "s. That is not proof of failure - the open "
+            "is server-side GUI state; witness via a "
+            "following player_pickup or the stream.")
+    return _text("\n".join(lines))
+
+
+def tool_player_pickup(args):
+    item = _loot_oid(args, "item_id", "player_pickup")
+    container = args.get("container_id")
+    container = 0x7F000000 if container is None else int(container)
+    x = int(args.get("x") or 0)
+    y = int(args.get("y") or 0)
+    timeout = float(args.get("timeout") or 8.0)
+    try:
+        res = CTX.player.pickup_witnessed(
+            item, container, x, y, timeout=timeout)
+    except SessionError as e:
+        raise ToolError(str(e))
+    lines = [f"Pickup sent (wire 12/5, item "
+             f"0x{item:08x}, container "
+             f"0x{container:08x}, grid {x},{y}): the "
+             "server queues AddPickUpItemActions - the "
+             "creature walks to the item and takes it. "
+             "Desk-pinned, not yet live-verified "
+             "(census #41)."]
+    if res["witnessed"]:
+        lines.append(
+            f"Pickup reply (12, 5) naming the item "
+            f"arrived in {res['elapsed_s']} s: flag="
+            f"{res['reply']['flag']} (fragment "
+            f"0x{res['reply']['fragment']:02x}; meaning "
+            "unpinned). Confirm the take in the "
+            "inventory/.bic - the reply alone is not "
+            "the loot witness.")
+    else:
+        lines.append(
+            f"No (12, 5) reply within {timeout:g} s "
+            "(the walk may still be running, or the "
+            "reply form differs live). Not proof of "
+            "failure - witness the inventory/.bic.")
+    return _text("\n".join(lines))
+
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2513,6 +2603,68 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_use,
+    },
+    {
+        "name": "player_container",
+        "description": "Open/close/page a container GUI "
+                       "on the player session (wire "
+                       "25/1 open-close by object_id, "
+                       "25/2 next page, 25/3 previous; "
+                       "census #41 loot lane, "
+                       "desk-pinned, not yet "
+                       "live-verified). 'action' is "
+                       "open (default) / close / next / "
+                       "previous. Open watches for the "
+                       "(25, 1) status reply naming the "
+                       "object; contents are NOT in "
+                       "that reply - they ride the "
+                       "undecoded repository update in "
+                       "the (5, 1) stream, so this "
+                       "surfaces container state, not "
+                       "items. Requires the player "
+                       "session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "action": _STR,
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_container,
+    },
+    {
+        "name": "player_pickup",
+        "description": "Take/loot an item on the player "
+                       "session (wire 12/5: item_id, "
+                       "container_id, grid x/y; census "
+                       "#41, desk-pinned, not yet "
+                       "live-verified). Queues "
+                       "AddPickUpItemActions - the "
+                       "creature walks to the item and "
+                       "takes it into inventory grid "
+                       "(x, y). container_id defaults "
+                       "to OBJECT_INVALID (ground item, "
+                       "unproven); pass the container/"
+                       "corpse oid for contained loot. "
+                       "Watches for the (12, 5) reply "
+                       "naming the item; confirm the "
+                       "take in the inventory/.bic. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "integer"},
+                "container_id": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["item_id"],
+        },
+        "handler": tool_player_pickup,
     },
     {
         "name": "player_rest",
