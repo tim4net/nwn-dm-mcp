@@ -328,6 +328,38 @@ class NWNSession:
         self.z_fid_repeats_same = 0
         self.z_fid_repeats_diff = 0
         self.z_fid_diff_examples = []
+        # Datagram-level census (PR #71 witness
+        # 2026-12-12: fid reuse refuted -- limbo entry
+        # 348 fid frames, 331 repeats all same-hash,
+        # 0 diff, only 17 unique fids ever arrive,
+        # while the state tap showed EchoRequest
+        # sending every ~6 s). The echo either rides
+        # an unreliable fid=0 frame that never
+        # arrives, goes to a stale address, or sits
+        # in a remainder the expander walk breaks
+        # before -- all three invisible to the fid
+        # census, which only counts frames the walk
+        # touches. Count every buffer entering
+        # _expand_compressed (recv_plaintext's only
+        # path): buffers/bytes, non-0x4D buffers,
+        # walk breaks + remainder bytes, fid=0
+        # frames walked, and echo signatures found
+        # in non-magic buffers / un-walked remainders.
+        # remainder/non-magic signatures > 0 on limbo
+        # = arrives-unwalked; all zero with dg_bytes
+        # flat between retransmits = never arrives.
+        # Break examples capped at 16.
+        self.z_dg_buffers = 0
+        self.z_dg_bytes = 0
+        self.z_dg_frames_walked = 0
+        self.z_dg_fid0_frames = 0
+        self.z_dg_non_magic_buffers = 0
+        self.z_dg_non_magic_bytes = 0
+        self.z_dg_non_magic_echo_signatures = 0
+        self.z_dg_walk_breaks = 0
+        self.z_dg_remainder_bytes = 0
+        self.z_dg_remainder_echo_signatures = 0
+        self.z_dg_break_examples = []
 
     @property
     def local_port(self) -> int:
@@ -481,7 +513,12 @@ class NWNSession:
         receive never does worse than the pre-fix client,
         which silently dropped every compressed frame
         (the ExamineGui death, INTERACT.md passes 1-8)."""
+        self._note_datagram(buf)
         if len(buf) < 12 or buf[0] != 0x4D:
+            self.z_dg_non_magic_buffers += 1
+            self.z_dg_non_magic_bytes += len(buf)
+            self.z_dg_non_magic_echo_signatures += \
+                buf.count(ECHO_SIGNATURE)
             return buf
         out = None
         pos = 0
@@ -497,7 +534,12 @@ class NWNSession:
             else:
                 plen = lenf
             if plen < 0 or pos + 12 + plen > n:
+                self._note_walk_break(buf, pos,
+                                      "plen_overrun")
                 break
+            self.z_dg_frames_walked += 1
+            if not fid:
+                self.z_dg_fid0_frames += 1
             if fid:
                 self._z_ack_pending.append(fid)
                 self.z_ack_fids_noted += 1
@@ -589,10 +631,48 @@ class NWNSession:
                              + chunk[3:])
                 out += chunk
             pos += 12 + plen
+        else:
+            if pos < n:
+                self._note_walk_break(buf, pos,
+                                      "short_tail")
         if out is None:
             return buf
         out += buf[pos:]
         return bytes(out)
+
+    def _note_datagram(self, buf):
+        """Datagram census (see __init__): every buffer
+        entering the expander, walked or not."""
+        if not hasattr(self, "z_dg_buffers"):
+            # __new__-constructed sessions in tests.
+            self.z_dg_buffers = 0
+            self.z_dg_bytes = 0
+            self.z_dg_frames_walked = 0
+            self.z_dg_fid0_frames = 0
+            self.z_dg_non_magic_buffers = 0
+            self.z_dg_non_magic_bytes = 0
+            self.z_dg_non_magic_echo_signatures = 0
+            self.z_dg_walk_breaks = 0
+            self.z_dg_remainder_bytes = 0
+            self.z_dg_remainder_echo_signatures = 0
+            self.z_dg_break_examples = []
+        self.z_dg_buffers += 1
+        self.z_dg_bytes += len(buf)
+
+    def _note_walk_break(self, buf, pos, reason):
+        """Walk stopped at pos with bytes un-walked:
+        count the remainder and any echo signature
+        sitting in it (arrives-unwalked evidence)."""
+        remainder = buf[pos:]
+        self.z_dg_walk_breaks += 1
+        self.z_dg_remainder_bytes += len(remainder)
+        self.z_dg_remainder_echo_signatures += \
+            remainder.count(ECHO_SIGNATURE)
+        if len(self.z_dg_break_examples) < 16:
+            self.z_dg_break_examples.append({
+                "reason": reason, "pos": pos,
+                "remainder": len(remainder),
+                "head": remainder[:12].hex()})
 
     def _note_fid_hash(self, fid, base, payload):
         """Inbound fid census (see __init__): first
@@ -728,7 +808,15 @@ def _empty_z_census():
             "last_ack": 0xFFFF, "ack_frames_sent": 0,
             "fid_frames": 0, "fid_repeats": 0,
             "fid_repeats_same": 0, "fid_repeats_diff": 0,
-            "fid_diff_examples": []}
+            "fid_diff_examples": [],
+            "dg_buffers": 0, "dg_bytes": 0,
+            "dg_frames_walked": 0, "dg_fid0_frames": 0,
+            "dg_non_magic_buffers": 0,
+            "dg_non_magic_bytes": 0,
+            "dg_non_magic_echo_signatures": 0,
+            "dg_walk_breaks": 0, "dg_remainder_bytes": 0,
+            "dg_remainder_echo_signatures": 0,
+            "dg_break_examples": []}
 
 
 class DMSession:
@@ -1318,7 +1406,29 @@ class DMSession:
                 "fid_repeats_diff":
                     self._sess.z_fid_repeats_diff,
                 "fid_diff_examples": list(
-                    self._sess.z_fid_diff_examples)}
+                    self._sess.z_fid_diff_examples),
+                "dg_buffers": self._sess.z_dg_buffers,
+                "dg_bytes": self._sess.z_dg_bytes,
+                "dg_frames_walked":
+                    self._sess.z_dg_frames_walked,
+                "dg_fid0_frames":
+                    self._sess.z_dg_fid0_frames,
+                "dg_non_magic_buffers":
+                    self._sess.z_dg_non_magic_buffers,
+                "dg_non_magic_bytes":
+                    self._sess.z_dg_non_magic_bytes,
+                "dg_non_magic_echo_signatures":
+                    self._sess
+                    .z_dg_non_magic_echo_signatures,
+                "dg_walk_breaks":
+                    self._sess.z_dg_walk_breaks,
+                "dg_remainder_bytes":
+                    self._sess.z_dg_remainder_bytes,
+                "dg_remainder_echo_signatures":
+                    self._sess
+                    .z_dg_remainder_echo_signatures,
+                "dg_break_examples": list(
+                    self._sess.z_dg_break_examples)}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1

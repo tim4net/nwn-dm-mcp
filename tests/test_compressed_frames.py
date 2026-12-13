@@ -849,6 +849,63 @@ def test_inbound_fid_hash_census():
     print("test_compressed_frames inbound fid hash: PASS")
 
 
+def test_datagram_census():
+    """PR #71 witness 2026-12-12: fid reuse refuted --
+    limbo entry 348 fid frames, 331 repeats all
+    same-hash, only 17 unique fids, while the state
+    tap showed EchoRequest sending every ~6 s. The
+    echo either rides an unreliable fid=0 frame that
+    never arrives, goes to a stale address, or sits
+    in a datagram remainder the expander walk breaks
+    before. Datagram census splits never-arrives
+    from arrives-unwalked: buffers/bytes in,
+    non-0x4D buffers, walk breaks + remainder bytes
+    (with echo signatures in the remainder), and
+    fid=0 frames the walk touches."""
+    from nwn_dm_mcp.session import DMSession
+    echo = b"P\x36\x02\x0b\x00\x00\x00" + b"\x00" * 4
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    try:
+        # Clean fid-bearing frame: walked, no break.
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(7, 0x0A, 1, b"P\x05\x01hi")))
+        # fid=0 frame (unreliable/batched form).
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(0, 0x0A, 1, echo)))
+        # Non-0x4D buffer carrying an echo signature.
+        dm._dispatch_buffer(sess._expand_compressed(
+            b"\x00" * 7 + echo))
+        # Walk break: header promises more payload
+        # than the datagram holds; echo sits in the
+        # un-walked remainder.
+        broken = bytearray(make_frame(8, 0x0A, 1, echo))
+        broken[10:12] = struct.pack(">H", 500)
+        dm._dispatch_buffer(sess._expand_compressed(
+            bytes(broken)))
+        # Short tail after a clean frame.
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(9, 0x0A, 1, b"P\x05\x01hi")
+            + b"\x4d\x01\x02"))
+        z = dm.status()["z_census"]
+        assert z["dg_buffers"] == 5, z
+        assert z["dg_bytes"] > 0, z
+        assert z["dg_frames_walked"] == 3, z
+        assert z["dg_fid0_frames"] == 1, z
+        assert z["dg_non_magic_buffers"] == 1, z
+        assert z["dg_non_magic_echo_signatures"] == 1, z
+        assert z["dg_walk_breaks"] == 2, z
+        assert z["dg_remainder_bytes"] == len(broken) + 3, z
+        assert z["dg_remainder_echo_signatures"] == 1, z
+        reasons = [e["reason"]
+                   for e in z["dg_break_examples"]]
+        assert reasons == ["plen_overrun", "short_tail"], z
+    finally:
+        sess.close()
+    print("test_compressed_frames datagram census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -862,6 +919,7 @@ def main():
     test_outbound_census()
     test_area_loaded_send_headers()
     test_inbound_fid_hash_census()
+    test_datagram_census()
     print("test_compressed_frames: PASS")
     return 0
 
