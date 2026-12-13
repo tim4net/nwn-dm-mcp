@@ -1011,9 +1011,16 @@ def parse_object_update(payload: bytes):
 # in that un-placed state, not that one of the seven
 # bodies was necessarily the wrong one; the flag bytes in
 # the (6, 1) body also remain unpinned by meaning (the
-# design's GUI-diff step). Treat these builders as
-# construction-verified only until a placed creature
-# answers one. See PLAYER.md, Movement.
+# design's GUI-diff step). UPDATE (2026-12-09, Saskia's
+# client-binary RE): the WalkTo body itself was wrong -
+# the two BOOLs ride the trailing bit region, not the
+# main stream, so the old 25-byte counted body tripped
+# the server handler's exact-consumption check and was
+# dropped whole. build_input_walk_to now emits the real
+# client's 23-byte counted body (22 stream + 1 bit
+# region). Still construction-verified only until a
+# placed creature answers one live. See PLAYER.md,
+# Movement.
 
 OBJECT_INVALID = 0x7F000000
 
@@ -1021,22 +1028,30 @@ OBJECT_INVALID = 0x7F000000
 def build_input_walk_to(area_oid: int, x: float, y: float,
                         z: float = 0.0,
                         target_oid: int = OBJECT_INVALID,
-                        mid: bytes = b"\x00\x00\x00\x00") -> bytes:
-    """WalkToWayPoint (6, 1): OBJECTID (read by the handler
-    just before it fetches the creature's current area -
-    the design reads it as the area oid, validated against
-    where the creature stands), Vector destination, the
-    BYTE/BOOL/BOOL/BYTE flag group (queue + gait options,
-    meanings unpinned - `mid` carries the four bytes
-    verbatim, zeroed by default), OBJECTID walk-to-object
-    target (OBJECT_INVALID for a plain ground click). Sent
-    in the length-fielded form with the trailing zero byte
-    (the A5 construction of the 2026-12-03 probes)."""
+                        flag_byte1: int = 0,
+                        flag_byte2: int = 0,
+                        bool_bits: int = 0) -> bytes:
+    """WalkToWayPoint (6, 1), real-client write order
+    (Saskia's client-binary RE, 2026-12-09): OBJECTID
+    area, f32 x/y/z destination, BYTE, BOOL, BOOL, BYTE,
+    OBJECTID walk-to-object target (OBJECT_INVALID for a
+    plain ground click). The BOOLs go to the separate
+    trailing bit region (CNWMessage WriteBOOL), NOT the
+    main stream - counted body is 22 stream bytes + 1
+    bit-region byte = 23. The pre-RE builder inlined all
+    four flag bytes mid-stream (25 counted), shifting the
+    final OBJECTID by 2 and tripping the server handler's
+    exact-consumption check: dropped whole. Flag meanings
+    (queue + gait options) remain unpinned; all zeroed by
+    default, as before. `bool_bits` is the bit-region
+    byte verbatim (first BOOL at mask 0x80, second 0x40,
+    per the ReadBOOL cursor model)."""
     body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
             + struct.pack("<fff", x, y, z)
-            + bytes(mid)
+            + bytes([flag_byte1 & 0xFF, flag_byte2 & 0xFF])
             + struct.pack("<I", target_oid & 0xFFFFFFFF))
-    return build_message(0x06, 0x01, body + b"\x00")
+    return build_message(0x06, 0x01,
+                         body + bytes([bool_bits & 0xFF]))
 
 
 def build_input_follow(object_id: int) -> bytes:
