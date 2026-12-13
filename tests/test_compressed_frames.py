@@ -906,6 +906,88 @@ def test_datagram_census():
     print("test_compressed_frames datagram census: PASS")
 
 
+def test_recv_census():
+    """PR #72 witness 2026-12-12: arrives-unwalked
+    refuted -- limbo dg_buffers=485 walked=680
+    breaks=0 remainder=0 non-magic sig=0, fid repeats
+    376 all same-hash. The echo never reaches the
+    expander as new content. Remaining split is above
+    the expander: dropped in _recv/recv_plaintext
+    before expansion (source address, session-id
+    mismatch -- the hold loop catches that assert and
+    silently continues -- or decrypt failure), or the
+    datagram never reaches the socket. Recv census
+    counts every socket datagram with its source,
+    bad type, session mismatch, decrypt failure, and
+    echo signatures in the decrypted plaintext BEFORE
+    expansion."""
+    from nwn_dm_mcp import session as sess_mod
+    from nwn_dm_mcp.session import DMSession
+    echo = b"P\x36\x02\x0b\x00\x00\x00" + b"\x00" * 4
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    sess.session_id = b"\x01\x02\x03\x04"
+
+    class FakeKx:
+        session = (b"r" * 32, b"t" * 32)
+    sess.kx = FakeKx()
+    queue = [
+        # Clean datagram from the server address.
+        (b"\x49\x01\x02\x03\x04cipher",
+         ("127.0.0.1", 51220)),
+        # Session mismatch: hold loop drops silently.
+        (b"\x49\x09\x09\x09\x09cipher",
+         ("127.0.0.1", 51220)),
+        # Bad type byte from a foreign source.
+        (b"\x00junk", ("10.0.0.9", 9999)),
+        # Decrypt failure (secretbox returns None).
+        (b"\x49\x01\x02\x03\x04badmac",
+         ("127.0.0.1", 51220)),
+    ]
+
+    class FakeSock:
+        def recvfrom(self, _n):
+            return queue.pop(0)
+
+        def settimeout(self, _t):
+            pass
+
+        def close(self):
+            pass
+    real_sock = sess.sock
+    sess.sock = FakeSock()
+    real_decrypt = sess_mod.secretbox_decrypt
+    sess_mod.secretbox_decrypt = (
+        lambda cipher, _mid, _ctx, _key:
+        None if cipher == b"badmac"
+        else make_frame(7, 0x0A, 1, echo))
+    try:
+        dm._dispatch_buffer(sess.recv_plaintext())
+        for _ in range(3):
+            try:
+                sess.recv_plaintext()
+            except (AssertionError, TypeError):
+                pass
+        z = dm.status()["z_census"]
+        assert z["rx_datagrams"] == 4, z
+        assert z["rx_bytes"] > 0, z
+        assert z["rx_sources"] == {
+            "127.0.0.1:51220": 3, "10.0.0.9:9999": 1}, z
+        assert z["rx_bad_type"] == 1, z
+        assert z["rx_session_mismatch"] == 1, z
+        assert z["rx_decrypt_failures"] == 1, z
+        assert z["rx_pre_expansion_echo_signatures"] == 1, z
+        reasons = [e["reason"] for e in z["rx_examples"]]
+        assert reasons == ["session_mismatch", "bad_type",
+                           "decrypt_failure"], z
+    finally:
+        sess_mod.secretbox_decrypt = real_decrypt
+        sess.sock = real_sock
+        sess.close()
+    print("test_compressed_frames recv census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -920,6 +1002,7 @@ def main():
     test_area_loaded_send_headers()
     test_inbound_fid_hash_census()
     test_datagram_census()
+    test_recv_census()
     print("test_compressed_frames: PASS")
     return 0
 
