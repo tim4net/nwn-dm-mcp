@@ -1258,12 +1258,13 @@ def tool_player_status(args):
         lines.append(
             "Echo census: raw_signatures=%s "
             "frame_types=%s z=%s out_frame_types=%s "
-            "out_messages=%s"
+            "out_messages=%s area_loaded_headers=%s"
             % (st.get("raw_echo_signatures"),
                st.get("frame_type_census"),
                st.get("z_census"),
                st.get("out_frame_type_census"),
-               st.get("out_message_census")))
+               st.get("out_message_census"),
+               st.get("area_loaded_send_headers")))
     if st.get("seat_events"):
         lines.append(_seat_events_line(st["seat_events"]))
     if st["last_error"]:

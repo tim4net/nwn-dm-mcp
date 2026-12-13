@@ -744,6 +744,46 @@ def test_outbound_census():
     print("test_compressed_frames outbound census: PASS")
 
 
+def test_area_loaded_send_headers():
+    """PR #69 witness 2026-12-12: placed vs limbo
+    outbound identical except (4, 3) retry repeats --
+    promotion is not waiting on a missing client
+    message. Next discriminator: the (4, 3) frame
+    header itself -- fid and ack at send time. A
+    limbo (4, 3) whose ack trails the entry set, or
+    whose fid collides with the flood sequence, is
+    a header the server can silently drop; identical
+    headers placed vs limbo close the client side."""
+    from nwn_dm_mcp.session import DMSession
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    sent = []
+    sess.send_plaintext = sent.append
+    try:
+        dm._next_id = 7
+        dm._last_ack = 35
+        dm._send_data(0x4A, b"p\x04\x03")
+        dm._last_ack = 41
+        dm._send_data(0x4A, b"p\x04\x03")
+        dm._send_data(0x4A, b"p\x03\x02")
+        st = dm.status()
+        assert st["area_loaded_send_headers"] == [
+            {"fid": 7, "ack": 35},
+            {"fid": 8, "ack": 41}], st
+        # Headers recorded match the wire bytes.
+        import struct
+        for frame, hdr in zip(sent[:2],
+                              st["area_loaded_send_headers"]):
+            assert struct.unpack(">H", frame[3:5])[0] \
+                == hdr["fid"], frame.hex()
+            assert struct.unpack(">H", frame[5:7])[0] \
+                == hdr["ack"], frame.hex()
+    finally:
+        sess.close()
+    print("test_compressed_frames area-loaded headers: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -755,6 +795,7 @@ def main():
     test_ack_covers_consumed_fids()
     test_ack_vs_dedup_census()
     test_outbound_census()
+    test_area_loaded_send_headers()
     print("test_compressed_frames: PASS")
     return 0
 
