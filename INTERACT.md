@@ -1346,3 +1346,43 @@ container, take a known item, witness reply + .bic);
 ground-pickup container=OBJECT_INVALID unproven;
 take-all has no wire form found — it is per-item
 pickup repeated, contents permitting.
+
+## Store pass (2026-12-09 ~23:52 CT, Arc 1 session): buy/sell wire forms pinned — census #40 desk leg
+
+Desk-only (spike binary copy /tmp/nwserver.bin on xps-1,
+md5 0fa8c362, objdump/nm; no seat taken, R6 watch leg
+live in-world). HandlePlayerToServerStoreMessage
+@0x65b0f0, major 7, minors 0-7 (jump table 0xb4d520;
+0/3 no-ops). The store is IMPLICIT: every case resolves
+it from the player's open-store GUI state (player+0x88),
+so there is NO client open verb — a store opens only
+server-side (script OpenStore/dialog), sending the
+(7,4) panel (SendServerToPlayerOpenStoreInventory
+@0x5b4c20: BYTE page, SHORT sell rate, BYTE buy rate,
+BYTE +0x374, INT +0x388, INT +0x38c, INT gold +0x384,
+BOOL +0x370, BOOL 1, conditional INT lists; tail raw).
+
+- (7,1) buy: OBJECTID item, BYTE x, BYTE y, OBJECTID
+  target creature (OBJECT_INVALID/own oid = self) ->
+  RequestBuy + CNWSStore::SellItem into grid (x,y).
+- (7,2) sell: OBJECTID item -> RequestSell +
+  CNWSStore::AcquireItem.
+- (7,4)/(7,5): one BYTE into GUI state +4 (clears +5)
+  / +5 — panel selectors, semantics unpinned.
+- (7,6) close: empty -> CNWSPlayerStoreGUI::CloseStore.
+- (7,7) identify: OBJECTID item -> PayToIdentifyItem.
+- Reply (7,3) ConfirmTransaction @0x5bde60: OBJECTID
+  item + INT store gold (-1 unlimited). The sender's
+  success int is NOT written — gold/inventory delta is
+  the transaction witness, not the confirm alone.
+
+Shipped: builders build_store_buy/sell/panel/close/
+identify, parsers parse_store_confirm/parse_store_open,
+session store_buy/sell_witnessed + close/identify/panel
+(recorder extended to (7,3)/(7,4)), tool player_store.
+Suite 36/36, revert proof. Honest limits: no live
+verification (free-seat check owed: script-open a store,
+buy/sell a known item, confirm + gold/.bic); contents
+and prices ride the undecoded (5,1) repository update,
+so listing a store's inventory is still blocked on that
+record (shared with #41/#42).
