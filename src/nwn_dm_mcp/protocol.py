@@ -1599,6 +1599,61 @@ def parse_feedback_message(body: bytes):
     return out
 
 
+# ------------------------------------------------------------ client area
+#
+# (4, 1) ClientArea: the server's area-transition announce,
+# decoded from the run #94 T3 probe bodies (INTERACT.md
+# pass 30, 2026-12-08). Body layout, offsets from the body
+# start (after the 7-byte frame header):
+#   +0   DWORD, unpinned (0x56 in the Hall body, 0x40 in
+#        the Square/South bodies)
+#   +4   FLOAT x, +8 FLOAT y, +12 FLOAT z - the landing
+#        position (matched the bridge jump targets)
+#   +16  FLOAT facing
+#   +20  DWORD oid-ish (0x80001987 / 0x80004c97 /
+#        0x800050eb in the three bodies; likely the area
+#        OID, unpinned)
+#   +24  area resref, 16-byte NUL-padded field
+#        (dmfi_start_area / riverthrowvillag /
+#        sheninfarmsnorth)
+#   +40  display name as a CExoString: DWORD length +
+#        bytes ("Port Chene - Market Square" etc.)
+# The message arrives on entry and once per cross-area
+# transition; entry can carry TWO (the pre-restore area,
+# then the restore area), so the latest one is current.
+
+
+def parse_client_area(body: bytes):
+    """Parse one (4, 1) ClientArea body (message body only,
+    without the 7-byte frame header). Returns None when the
+    body is too short to hold the resref field or the
+    resref is not printable ASCII - a truncated or alien
+    body must not invent an area. The display name is
+    best-effort: a name length running past the body
+    yields name=None, the resref still stands."""
+    if len(body) < 40:
+        return None
+    resref = body[24:40].split(b"\x00", 1)[0]
+    if not resref or any(b < 0x20 or b >= 0x7F
+                         for b in resref):
+        return None
+    name = None
+    if len(body) >= 44:
+        ln = int.from_bytes(body[40:44], "little")
+        if 0 < ln <= len(body) - 44:
+            name = body[44:44 + ln].decode(
+                "utf-8", "replace")
+    x, y, z, facing = struct.unpack_from("<ffff", body, 4)
+    return {
+        "resref": resref.decode("ascii"),
+        "name": name,
+        "position": [x, y, z],
+        "facing": facing,
+        "area_oid": int.from_bytes(body[20:24], "little"),
+        "header_dword": int.from_bytes(body[0:4], "little"),
+    }
+
+
 def parse_cutscene_fade_from_black(body: bytes):
     """Parse one (51, 0x04) CutsceneFadeFromBlack body
     (message body only): FLOAT LE speed + the trailing
