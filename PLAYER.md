@@ -234,7 +234,28 @@ botwork dir) separated the three facts that the earlier
 `PlayerSession` therefore choreographs entry as:
 select (11, 03) -> direct load (02, 11) -> IFO at +8 s
 -> AreaLoaded at +14 s (both from the hold-loop tick;
-`IFO_DELAY_S` / `AREA_LOADED_DELAY_S`). Placement also
+`IFO_DELAY_S` / `AREA_LOADED_DELAY_S`).
+
+**Update (2026-12-08): the commit rule is per-transition,
+not entry-only.** A later cross-area jump (bridge move,
+script jump) likewise leaves the creature area-less -
+heartbeat saves skip "no area", the location row does
+not follow the jump - until the client re-answers
+(4, 3). The server announces each transition with a
+(4, 1) ClientArea, which DOES arrive on a protocol seat
+(census in the run #94 T3 probe: Hall at 1.9 s, then one
+per jump; one (3, 1) ModuleInfo too - the earlier
+"never arrive" census was wrong). With a (4, 3)
+re-answer after each jump, the row followed the jump,
+the saves wrote the new areas, and a relog restored to
+the final area. `PlayerSession` therefore re-answers
+(4, 3) on EVERY (4, 1) once the entry answer has gone
+out - post-jump and post-restore alike (the relogged
+session's heartbeat saves still skipped after its
+restore, so post-restore transitions need the re-answer
+too). The entry (4, 1) itself (~2 s after load) is not
+answered early; the scheduled +14 s answer covers it.
+Placement also
 needs a location record to restore *to*:
 `player_connect` with a world DB configured
 (`world_db` / `NWN_PLAYER_WORLD_DB`) seeds one at the
@@ -629,12 +650,15 @@ full frame censuses on the current spike build
   path does not (unprobed route). What the stream
   carries: event-driven (5, 1) updates - object syncs
   on entry and on change, including other creatures'
-  positions as they move. What it does NOT unlock:
-  (3, 1) ModuleInfo and (4, 1) ClientArea never arrive
-  in any variant (the real client receives them in its
-  module-load phase, which the flood+load sequence
-  does not reproduce), and no continuous position
-  stream - updates arrive on change only.
+  positions as they move. (3, 1) ModuleInfo and
+  (4, 1) ClientArea are not gated on it: both arrive on
+  a protocol seat regardless (corrected 2026-12-08 -
+  the run #94 T3 census saw one (3, 1) and three (4, 1)
+  in one session; the earlier "never arrive" read was
+  wrong). The (4, 1) is the area-transition announce
+  the (4, 3) re-answer keys on (see Placement). Still
+  no continuous position stream - updates arrive on
+  change only.
 - **The (5, 1) stream is decoded (2026-12-04, later) -
   the live object directory.** A (5, 1) body is a
   sequence of typed records plus a trailing bit-region
