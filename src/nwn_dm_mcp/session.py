@@ -463,7 +463,15 @@ class DMSession:
         # Latest decoded (5, 1) repository contents
         # (store/container open): {"received_at", "items"}
         # with item oids from parse_repository_items.
+        # Contents are diff-streamed per repository tag
+        # (C container / R inventory / I slots / M store,
+        # lowercase = another creature), so they are also
+        # kept per tag - {tag: {"received_at", "items":
+        # {object_id: item}}} with A/D/M ops applied -
+        # or opening the store would overwrite the
+        # inventory oids sell needs.
         self.repository_items = None
+        self.repository_items_by_tag = {}
         # Recent (5, 1) UpdateObject records carrying a
         # mask-0x40 group, kept as witness events for the
         # interaction verbs: {received_at, object_id, mask,
@@ -571,7 +579,15 @@ class DMSession:
         # Latest decoded (5, 1) repository contents
         # (store/container open): {"received_at", "items"}
         # with item oids from parse_repository_items.
+        # Contents are diff-streamed per repository tag
+        # (C container / R inventory / I slots / M store,
+        # lowercase = another creature), so they are also
+        # kept per tag - {tag: {"received_at", "items":
+        # {object_id: item}}} with A/D/M ops applied -
+        # or opening the store would overwrite the
+        # inventory oids sell needs.
         self.repository_items = None
+        self.repository_items_by_tag = {}
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
         self._area_loaded_sent = False
@@ -1229,6 +1245,24 @@ class DMSession:
                         self.repository_items = {
                             "received_at": now,
                             "items": rec["items"]}
+                        for it in rec["items"]:
+                            slot = self.\
+                                repository_items_by_tag\
+                                .setdefault(
+                                    it["tag"],
+                                    {"received_at": now,
+                                     "items": {}})
+                            slot["received_at"] = now
+                            oid = it["object_id"]
+                            if it["op"] == "A" and oid:
+                                slot["items"][oid] = it
+                            elif it["op"] == "D" and oid:
+                                slot["items"].pop(oid, None)
+                            elif it["op"] == "M" and oid \
+                                    and oid in slot["items"]:
+                                slot["items"][oid] = {
+                                    **slot["items"][oid],
+                                    "grid": it["grid"]}
                         continue
                     if rec["kind"] == "unparsed_tail":
                         rt = rec["record_type"]
@@ -1477,7 +1511,15 @@ class DMSession:
                             "items": self.repository_items[
                                 "items"]}
                            if self.repository_items
-                           else None)},
+                           else None),
+                       "repository_items_by_tag": {
+                           tag: {"age_s": round(
+                                     now - slot[
+                                         "received_at"], 1),
+                                 "items": list(
+                                     slot["items"].values())}
+                           for tag, slot in self.
+                           repository_items_by_tag.items()}},
         }
 
     def roster_snapshot(self) -> list:

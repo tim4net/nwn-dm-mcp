@@ -890,71 +890,162 @@ def _obj_word_pos(body, pos):
     return (x / 100.0, y / 100.0)
 
 
+# Repository GUI records in the (5, 1) stream are
+# 'G' + tag + op (desk read 2026-12-10, spike binary
+# md5 0fa8c362: WriteGameObjUpdate_MajorGUIPanels_
+# Inventory @0x5a7410, WriteRepositoryUpdate
+# @0x5a5560, WriteStoreInventoryUpdate @0x5a5ab0).
+# The tag names the repository: 'C' container, 'R'
+# inventory repository, 'I' equipped slots, 'M'
+# store/merchant; lowercase c/r/i is another
+# creature's inventory GUI. Ops: 'A' add, 'D' delete,
+# 'U' update, 'M' move, 'P' panel/page. The store
+# capture that pinned the add layout was tag 'M'
+# (GMP panel + GMA adds); inventory/container adds
+# are GRA/GCA with the same layout, which the first
+# decode missed - and MajorGUIPanels writes the
+# PlayerUpdate record BEFORE the inventory panels in
+# the same (5, 1), so those records also ride after
+# a 0x49 record the walk used to stop at. That pair
+# is why chest/inventory contents never surfaced
+# while the store (MinorGUIPanels, own message) did.
+_REPOSITORY_TAGS = b"CRIMcrim"
+
+
+def _repository_name(rec, start):
+    """First printable ASCII run >= 4 chars in rec at
+    or after start (the custom item name, when the
+    add record carries one inline), else None."""
+    run_start = None
+    for j in range(start, len(rec) + 1):
+        b = rec[j] if j < len(rec) else 0
+        if 0x20 <= b < 0x7F:
+            if run_start is None:
+                run_start = j
+        else:
+            if run_start is not None \
+                    and j - run_start >= 4:
+                return rec[run_start:j].decode("ascii")
+            run_start = None
+    return None
+
+
 def parse_repository_items(raw: bytes):
-    """Decode a (5, 1) repository tail (record type 0x47
-    'G'): the container/store contents record captured
-    live 2026-12-10 on store open (1366 bytes, Fixture
-    Store). Layout pinned against that capture and the
-    buy it enabled (Dwarven War Helm oid 8512, server
-    text witnessed):
+    """Decode (5, 1) repository GUI records ('G' + tag
+    + op, see _REPOSITORY_TAGS above) anywhere in raw:
+    a tail may bundle several records, and inventory
+    records ride after the PlayerUpdate record in the
+    same message. Layouts, pinned against the live
+    2026-12-10 store capture (1366 bytes, Fixture
+    Store; buy of helm oid 8512 witnessed in server
+    text) and the spike binary's writers:
 
-        'GMP' + u16 (0x0004 in the capture; unpinned)
-        then 'GMA' item records, variable length:
-          +3 grid x (BYTE), +4 grid y (BYTE)
-          +5 item oid u32 LE, high bit set on the wire
-             (roster form = raw & 0x7fffffff)
-          +9 base-item type (BYTE; 17 helm, 14, 56 large
-             shield, 16 armor in the capture)
-          custom name inline later in the record when
-          present (first printable run >= 4 chars)
+        G<tag>A add (tag C/R/M): +3 grid x, +4 grid y,
+          +5 item oid u32 LE (high bit set; roster form
+          clears it), +9 base-item type, custom name
+          inline later when present, then appearance /
+          property data (undecoded).
+        GIA/GiA slot add: +3 slot mask u32 (1 << slot),
+          +7 item oid, appearance/properties after.
+        G<tag>D delete: +3 item oid (slot form GID:
+          +3 slot mask u32, no oid).
+        G<tag>U update: +3 item oid, two DWORDs.
+        G<tag>M move: +3 grid x, +4 grid y, +5 oid.
+        G<tag>P panel/page: skipped (no item oid).
 
-    Records are located by their 'GMA' signature; each
-    record's slice runs to the next signature (or the
-    tail's end). Returns a list of
-    {"object_id", "wire_oid", "grid": [x, y],
-     "base_item", "name": str | None}, or None when the
-    tail is not a repository record. A 'GMA' byte run
-    inside item data could false-positive; the oid/grid
-    sanity checks (high bit set, oid nonzero, record at
-    least 10 bytes) are the guard, and the capture's 20
-    records all pass them."""
-    if len(raw) < 5 or raw[:3] != b"GMP":
-        return None
+    Returns a list of {"tag", "op", "object_id",
+    "wire_oid", "grid", "base_item", "slot_mask",
+    "name"} for the A/D/U/M records found, or None
+    when raw carries none. Records are located by
+    signature, not a pinned length walk (add records
+    are variable-length), so a 'G<tag><op>' byte run
+    inside appearance data could false-positive; the
+    guards are the oid sanity checks (high bit set,
+    roster form nonzero and below the PC oid range)
+    and, for adds/moves, grid bytes <= 32. The store
+    capture's 20 records all pass them."""
     starts = []
-    at = raw.find(b"GMA", 5)
-    while at >= 0:
-        starts.append(at)
-        at = raw.find(b"GMA", at + 3)
+    for i in range(len(raw) - 2):
+        if raw[i] == 0x47 \
+                and raw[i + 1] in _REPOSITORY_TAGS \
+                and raw[i + 2] in b"ADUM":
+            starts.append(i)
     items = []
-    for i, start in enumerate(starts):
-        stop = starts[i + 1] if i + 1 < len(starts) \
+    for n, start in enumerate(starts):
+        stop = starts[n + 1] if n + 1 < len(starts) \
             else len(raw)
         rec = raw[start:stop]
-        if len(rec) < 10:
+        tag = chr(rec[1])
+        op = chr(rec[2])
+        item = {"tag": tag, "op": op, "object_id": None,
+                "wire_oid": None, "grid": None,
+                "base_item": None, "slot_mask": None,
+                "name": None}
+        if tag in "Ii":
+            # Equipped-slot records carry a slot mask
+            # where repository records carry grid+oid.
+            if len(rec) < 7:
+                continue
+            (mask,) = struct.unpack_from("<I", rec, 3)
+            if not mask or mask & ~0x3FFFF:
+                continue
+            item["slot_mask"] = mask
+            if op == "D":
+                items.append(item)
+                continue
+            if op != "A" or len(rec) < 11:
+                continue
+            (wire_oid,) = struct.unpack_from("<I", rec, 7)
+            if not wire_oid & 0x80000000 \
+                    or not 0 < wire_oid & 0x7FFFFFFF \
+                    < 0x7F000000:
+                continue
+            item["object_id"] = wire_oid & 0x7FFFFFFF
+            item["wire_oid"] = wire_oid
+            item["name"] = _repository_name(rec, 11)
+            items.append(item)
             continue
-        (wire_oid,) = struct.unpack_from("<I", rec, 5)
-        if not wire_oid & 0x80000000 \
-                or not wire_oid & 0x7FFFFFFF:
-            continue
-        name = None
-        run_start = None
-        for j in range(10, len(rec) + 1):
-            b = rec[j] if j < len(rec) else 0
-            if 0x20 <= b < 0x7F:
-                if run_start is None:
-                    run_start = j
-            else:
-                if run_start is not None \
-                        and j - run_start >= 4:
-                    name = rec[run_start:j].decode("ascii")
-                    break
-                run_start = None
-        items.append({
-            "object_id": wire_oid & 0x7FFFFFFF,
-            "wire_oid": wire_oid,
-            "grid": [rec[3], rec[4]],
-            "base_item": rec[9],
-            "name": name})
+        if op == "A":
+            if len(rec) < 10 or rec[3] > 32 \
+                    or rec[4] > 32:
+                continue
+            (wire_oid,) = struct.unpack_from("<I", rec, 5)
+            if not wire_oid & 0x80000000 \
+                    or not 0 < wire_oid & 0x7FFFFFFF \
+                    < 0x7F000000:
+                continue
+            item.update({
+                "object_id": wire_oid & 0x7FFFFFFF,
+                "wire_oid": wire_oid,
+                "grid": [rec[3], rec[4]],
+                "base_item": rec[9],
+                "name": _repository_name(rec, 10)})
+            items.append(item)
+        elif op == "M":
+            if len(rec) < 9 or rec[3] > 32 \
+                    or rec[4] > 32:
+                continue
+            (wire_oid,) = struct.unpack_from("<I", rec, 5)
+            if not wire_oid & 0x80000000 \
+                    or not 0 < wire_oid & 0x7FFFFFFF \
+                    < 0x7F000000:
+                continue
+            item.update({
+                "object_id": wire_oid & 0x7FFFFFFF,
+                "wire_oid": wire_oid,
+                "grid": [rec[3], rec[4]]})
+            items.append(item)
+        else:  # D delete / U update: oid at +3
+            if len(rec) < 7:
+                continue
+            (wire_oid,) = struct.unpack_from("<I", rec, 3)
+            if not wire_oid & 0x80000000 \
+                    or not 0 < wire_oid & 0x7FFFFFFF \
+                    < 0x7F000000:
+                continue
+            item["object_id"] = wire_oid & 0x7FFFFFFF
+            item["wire_oid"] = wire_oid
+            items.append(item)
     return items or None
 
 
@@ -971,8 +1062,10 @@ def parse_object_update(payload: bytes):
         {"kind": "player_update", "object_id", "wire_oid"}
         {"kind": "repository_items", "record_type",
          "tail_len", "tail_hex", "strings", "items"}
-         (0x47 'GMP'/'GMA' contents record, decoded by
-         parse_repository_items; raw tail retained)
+         (0x47 'G<tag><op>' contents records, decoded
+         by parse_repository_items; raw tail retained;
+         "after_player_update" when the records rode
+         after a 0x49 PlayerUpdate in the same message)
         {"kind": "unparsed_tail", "record_type", "tail_len",
          "tail_hex", "strings"}  (walk stopped early;
          tail_hex is the FULL tail, uncapped - the
@@ -1045,8 +1138,18 @@ def parse_object_update(payload: bytes):
         rtype = body[pos]
         if rtype == 0x49:
             # PlayerUpdate: subject oid only; the body is
-            # variable and undecoded, and the record is
-            # the message's last in every capture.
+            # variable and undecoded. It is NOT always
+            # the message's last record: MajorGUIPanels
+            # writes PlayerUpdate first, then the
+            # inventory/container G-records, in the same
+            # (5, 1) (desk read 2026-12-10) - stopping
+            # here is why inventory/container contents
+            # never surfaced. The PlayerUpdate body
+            # length is unpinned, so the remainder is
+            # scanned for repository G-records (signature
+            # + oid/grid sanity in parse_repository_items)
+            # rather than walked; anything else in the
+            # remainder stays undecoded, as before.
             if pos + 5 > end:
                 records.append(tail(pos))
                 break
@@ -1055,6 +1158,17 @@ def parse_object_update(payload: bytes):
                 "kind": "player_update",
                 "object_id": wire & 0x7FFFFFFF,
                 "wire_oid": wire})
+            rest = body[pos + 5:end]
+            items = parse_repository_items(rest)
+            if items is not None:
+                records.append({
+                    "kind": "repository_items",
+                    "record_type": 0x47,
+                    "tail_len": len(rest),
+                    "tail_hex": rest.hex(),
+                    "strings": [],
+                    "items": items,
+                    "after_player_update": True})
             break
         if rtype != 0x55:
             records.append(tail(pos))

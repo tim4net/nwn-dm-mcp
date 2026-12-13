@@ -582,10 +582,51 @@ def _unparsed_tail_lines(snap):
                     for x in strs))
     return lines
 
+_REPOSITORY_TAG_LABELS = {
+    "C": "container", "R": "inventory",
+    "I": "equipped slots", "M": "store",
+    "c": "other creature's container",
+    "r": "other creature's inventory",
+    "i": "other creature's equipped slots",
+}
+
+
 def _repository_items_lines(snap):
-    """Decoded (5, 1) repository contents (store/container
-    open): item oids surface directly for buy/sell/pickup
-    verbs - no hex archaeology per open."""
+    """Decoded (5, 1) repository contents, per tag
+    (C container / R inventory / I equipped slots /
+    M store): item oids surface directly for
+    buy/sell/pickup/equip verbs - no hex archaeology
+    per open. Contents are diff-streamed, so a tag
+    lists what its add records have surfaced since
+    the GUI last closed (close clears the server's
+    last-update snapshot, forcing a full re-send)."""
+    by_tag = snap["stream"].get(
+        "repository_items_by_tag") or {}
+    lines = []
+    for tag in sorted(by_tag):
+        slot = by_tag[tag]
+        items = [it for it in slot["items"]
+                 if it.get("object_id")]
+        if not items:
+            continue
+        label = _REPOSITORY_TAG_LABELS.get(tag, tag)
+        lines.append(
+            f"Repository items [{tag} {label}] "
+            f"({len(items)}, {slot['age_s']} s ago):")
+        for it in items:
+            name = (f" {it['name']!r}"
+                    if it.get("name") else "")
+            where = (f"grid {tuple(it['grid'])}"
+                     if it.get("grid") else
+                     f"slot_mask {it.get('slot_mask')}")
+            base = (f" base_item {it['base_item']}"
+                    if it.get("base_item") is not None
+                    else "")
+            lines.append(
+                f"- item {it['object_id']}{name} "
+                f"{where}{base}")
+    if lines:
+        return lines
     repo = snap["stream"].get("repository_items")
     if not repo or not repo.get("items"):
         return []
