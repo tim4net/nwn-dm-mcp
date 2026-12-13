@@ -1386,3 +1386,54 @@ buy/sell a known item, confirm + gold/.bic); contents
 and prices ride the undecoded (5,1) repository update,
 so listing a store's inventory is still blocked on that
 record (shared with #41/#42).
+
+## Inventory pass (2026-12-10 ~01:52 CT, Arc 1 session): equip/drop/unequip/use-item wire forms pinned — census #42 desk leg
+
+Desk-only (spike binary copy /tmp/nwserver.bin on xps-1,
+md5 0fa8c362, objdump/nm; no seat taken, R6 closed,
+#9 regroup next gate). HandlePlayerToServerInventory
+Message @0x65db80, major 12, minor jump table 0xb4d600
+(minors > 13 and even 0/2/4/6/8/10 no-ops):
+
+- (12,1) equip: OBJECTID item, OBJECTID creature
+  (OBJECT_INVALID/familiar = self), DWORD slot ->
+  AddEquipItemActions.
+- (12,3) drop: OBJECTID item, 3 FLOAT position ->
+  AddDropItemActions.
+- (12,7) unequip: OBJECTID item, OBJECTID creature,
+  BYTE x, BYTE y grid -> AddUnequipActions.
+- (12,9) repository move: OBJECTID object, OBJECTID
+  repository, BYTE x, BYTE y ->
+  AddRepositoryMoveActions.
+- (12,11) toggle: OBJECTID item, BOOL has-swap (bit
+  byte mask 0x80), [OBJECTID swap]; equips an
+  inventory item / unequips a slotted one.
+- (12,12): OBJECTID item -> RunScript("itemuse", item),
+  no ownership check in the handler.
+- (12,13) learn scroll: OBJECTID item -> LearnScroll.
+- Replies mirror minors: equip 1 / cancel 2 =
+  OBJECTID + BOOL + DWORD slot (main region oid+slot,
+  fragment byte last); drop 3/4, unequip 7/8, repo
+  move 9/10, confirm-drop 15, learn-scroll 14 =
+  OBJECTID + BOOL (learn-scroll BOOL written 0).
+- GuiInventory (13,x) @0x659970: 1 = BOOL open +
+  OBJECTID owner; 2 = BYTE panel + BOOL -> SetPanel;
+  SelectPanel reply (13,2) one BYTE.
+- Use-item proper is Input (6,9) @0x666fa0: OBJECTID
+  item, BYTE property, BOOL has-sub [BYTE], BOOL
+  has-target [OBJECTID], BOOL has-position [3 FLOAT]
+  -> UseItem; BOOLs bit masks 0x80/0x40/0x20.
+  ANOMALY: handler reads the target OBJECTID then
+  overwrites it with OBJECT_INVALID (@0x6675c5 ->
+  @0x667013) before UseItem - targeted use arrives
+  targetless as read; recorded, not worked around.
+
+Shipped: builders for all above, parse_inventory_
+equip_reply, session inventory_witnessed (success or
+cancel minor) + toggle/itemuse/use_item/gui_inventory,
+tool player_inventory. Suite 37/37, revert proof.
+Honest limits: no live verification (free-seat check
+owed: equip/unequip/drop/use a known item, witness
+reply + .bic); inventory CONTENTS still ride the
+undecoded (5,1) repository update, so listing items
+remains blocked on that record (shared #41/#40).

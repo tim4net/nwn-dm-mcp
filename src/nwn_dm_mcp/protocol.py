@@ -1366,6 +1366,199 @@ def parse_store_open(body: bytes):
             "raw": body.hex()}
 
 
+# ------------------------------------------------------------ inventory
+#
+# Census #42 desk leg (INTERACT.md, inventory pass):
+# HandlePlayerToServerInventoryMessage @0x65db80, major
+# 12, minor jump table 0xb4d600 (minors > 13 and the
+# even minors 0/2/4/6/8/10 are no-ops). Cases, reads in
+# handler order: 1 equip - OBJECTID item, OBJECTID
+# creature (OBJECT_INVALID or the familiar oid =
+# self/familiar), DWORD slot -> AddEquipItemActions;
+# 3 drop - OBJECTID item, 3 FLOAT (drop position) ->
+# AddDropItemActions; 5 pickup (loot pass); 7 unequip
+# - OBJECTID item, OBJECTID creature, BYTE x, BYTE y
+# (destination grid) -> AddUnequipActions; 9 repository
+# move - OBJECTID object, OBJECTID repository, BYTE x,
+# BYTE y -> AddRepositoryMoveActions; 11 equip/unequip
+# toggle - OBJECTID item, BOOL has-swap, [OBJECTID swap
+# item] (BOOL rides the trailing bit byte, mask 0x80;
+# server equips an inventory item / unequips a slotted
+# one, swap item is the displaced counterpart); 12 use
+# item script - OBJECTID item -> RunScript("itemuse",
+# item) with no ownership check in the handler; 13
+# learn scroll - OBJECTID item -> LearnScroll(item).
+# Replies mirror the minors (senders @0x5b75xx-0x5c1350):
+# equip (12, 1) / equip-cancel (12, 2) carry OBJECTID +
+# WriteBOOL + DWORD slot; drop 3 / drop-cancel 4 /
+# unequip 7 / unequip-cancel 8 / repository-move 9 /
+# move-cancel 10 / confirm-drop 15 / learn-scroll 14
+# carry OBJECTID + WriteBOOL (parse_oid_flag_reply;
+# learn-scroll's BOOL is written 0, not the result).
+# GuiInventory (13, x) @0x659970: 1 = BOOL open +
+# OBJECTID owner (bit byte mask 0x80) ->
+# CNWSPlayerInventoryGUI::SetOpen/SetOwner; 2 = BYTE
+# panel + BOOL -> SetPanel; reply SelectPanel (13, 2)
+# is one BYTE. Use-item proper is Input (6, 9)
+# @0x666fa0: OBJECTID item, BYTE property index, BOOL
+# has-subproperty [BYTE subproperty], BOOL has-target
+# [OBJECTID target], BOOL has-position [3 FLOAT] ->
+# CNWSCreature::UseItem; the three BOOLs ride the
+# trailing bit byte masks 0x80/0x40/0x20 in read order.
+# Anomaly: the handler reads the target OBJECTID and
+# then overwrites it with OBJECT_INVALID before the
+# UseItem call (@0x6675c5 -> @0x667013) - as read, a
+# targeted use arrives targetless; recorded, not
+# worked around. Inventory CONTENTS still ride the
+# undecoded (5, 1) repository update - these verbs act
+# on item oids the caller already knows; listing the
+# inventory remains blocked on that record (shared
+# #41/#40). Nothing here is live-verified.
+
+def build_inventory_equip(item_id: int, slot: int,
+                          creature_id: int = OBJECT_INVALID
+                          ) -> bytes:
+    """Inventory equip (12, 1): OBJECTID item, OBJECTID
+    creature (OBJECT_INVALID = self), DWORD slot.
+    Length-fielded, trailing zero byte."""
+    return build_message(
+        0x0C, 0x01,
+        struct.pack("<II", item_id & 0xFFFFFFFF,
+                    creature_id & 0xFFFFFFFF)
+        + struct.pack("<I", slot & 0xFFFFFFFF) + b"\x00")
+
+
+def build_inventory_drop(item_id: int, x: float = 0.0,
+                         y: float = 0.0,
+                         z: float = 0.0) -> bytes:
+    """Inventory drop (12, 3): OBJECTID item, 3 FLOAT
+    drop position. Length-fielded, trailing zero."""
+    return build_message(
+        0x0C, 0x03,
+        struct.pack("<I", item_id & 0xFFFFFFFF)
+        + struct.pack("<fff", x, y, z) + b"\x00")
+
+
+def build_inventory_unequip(item_id: int, x: int = 0,
+                            y: int = 0,
+                            creature_id: int = OBJECT_INVALID
+                            ) -> bytes:
+    """Inventory unequip (12, 7): OBJECTID item,
+    OBJECTID creature (OBJECT_INVALID = self), BYTE x,
+    BYTE y destination grid. Trailing zero byte."""
+    return build_message(
+        0x0C, 0x07,
+        struct.pack("<II", item_id & 0xFFFFFFFF,
+                    creature_id & 0xFFFFFFFF)
+        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+
+
+def build_inventory_repository_move(object_id: int,
+                                    repository_id: int,
+                                    x: int = 0,
+                                    y: int = 0) -> bytes:
+    """Repository move (12, 9): OBJECTID object,
+    OBJECTID repository, BYTE x, BYTE y grid.
+    Length-fielded, trailing zero byte."""
+    return build_message(
+        0x0C, 0x09,
+        struct.pack("<II", object_id & 0xFFFFFFFF,
+                    repository_id & 0xFFFFFFFF)
+        + bytes([x & 0xFF, y & 0xFF]) + b"\x00")
+
+
+def build_inventory_toggle(item_id: int,
+                           swap_id: int = None) -> bytes:
+    """Equip/unequip toggle (12, 11): OBJECTID item,
+    BOOL has-swap (trailing bit byte mask 0x80),
+    [OBJECTID swap item]. Server equips an inventory
+    item or unequips a slotted one."""
+    body = struct.pack("<I", item_id & 0xFFFFFFFF)
+    bit = 0x00
+    if swap_id is not None:
+        body += struct.pack("<I", swap_id & 0xFFFFFFFF)
+        bit = 0x80
+    return build_message(0x0C, 0x0B, body + bytes([bit]))
+
+
+def build_inventory_itemuse(item_id: int) -> bytes:
+    """Use-item script (12, 12): OBJECTID item ->
+    RunScript("itemuse", item). Trailing zero byte."""
+    return build_message(
+        0x0C, 0x0C,
+        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+
+
+def build_inventory_learn_scroll(item_id: int) -> bytes:
+    """Learn scroll (12, 13): OBJECTID item ->
+    LearnScroll(item); reply (12, 14). Trailing zero."""
+    return build_message(
+        0x0C, 0x0D,
+        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+
+
+def build_gui_inventory_open(open_: bool = True,
+                             owner_id: int = OBJECT_INVALID
+                             ) -> bytes:
+    """GuiInventory open/close (13, 1): BOOL open
+    (trailing bit byte mask 0x80), OBJECTID owner."""
+    return build_message(
+        0x0D, 0x01,
+        struct.pack("<I", owner_id & 0xFFFFFFFF)
+        + bytes([0x80 if open_ else 0x00]))
+
+
+def build_gui_inventory_panel(panel: int,
+                              flag: bool = False) -> bytes:
+    """GuiInventory panel (13, 2): BYTE panel, BOOL
+    (trailing bit byte mask 0x80) -> SetPanel."""
+    return build_message(
+        0x0D, 0x02,
+        bytes([panel & 0xFF, 0x80 if flag else 0x00]))
+
+
+def build_input_use_item(item_id: int, property_index: int = 0,
+                         subproperty: int = None,
+                         target_id: int = None,
+                         position: tuple = None) -> bytes:
+    """UseItem (6, 9): OBJECTID item, BYTE property
+    index, BOOL has-subproperty [BYTE], BOOL has-target
+    [OBJECTID], BOOL has-position [3 FLOAT]; BOOLs ride
+    the trailing bit byte masks 0x80/0x40/0x20. Note
+    the handler discards the target oid (section note)
+    - targeted forms are sent as the client sends them,
+    witness the effect, not the target."""
+    body = (struct.pack("<I", item_id & 0xFFFFFFFF)
+            + bytes([property_index & 0xFF]))
+    bit = 0x00
+    if subproperty is not None:
+        body += bytes([subproperty & 0xFF])
+        bit |= 0x80
+    if target_id is not None:
+        body += struct.pack("<I", target_id & 0xFFFFFFFF)
+        bit |= 0x40
+    if position is not None:
+        body += struct.pack("<fff", *position)
+        bit |= 0x20
+    return build_message(0x06, 0x09, body + bytes([bit]))
+
+
+def parse_inventory_equip_reply(body: bytes):
+    """Parse a (12, 1) equip / (12, 2) equip-cancel
+    body: OBJECTID item + WriteBOOL + DWORD slot.
+    Main region first (oid + slot), fragment byte last
+    (BOOL at mask 0x10, as parse_oid_flag_reply).
+    Returns {object_id, flag, fragment, slot, raw}
+    or None when too short."""
+    if len(body) < 9:
+        return None
+    return {"object_id": int.from_bytes(body[0:4], "little"),
+            "flag": bool(body[8] & 0x10),
+            "fragment": body[8],
+            "slot": int.from_bytes(body[4:8], "little"),
+            "raw": body.hex()}
+
+
 # ---------------------------------------------------------------- dialog
 #
 # The dialog lane (INTERACT.md passes 16-19): the conversation

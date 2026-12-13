@@ -40,7 +40,17 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_examine,
                        build_gui_container_open,
                        build_gui_container_page,
+                       build_gui_inventory_open,
+                       build_gui_inventory_panel,
+                       build_input_use_item,
+                       build_inventory_drop,
+                       build_inventory_equip,
+                       build_inventory_itemuse,
+                       build_inventory_learn_scroll,
                        build_inventory_pickup,
+                       build_inventory_repository_move,
+                       build_inventory_toggle,
+                       build_inventory_unequip,
                        build_store_buy, build_store_close,
                        build_store_identify,
                        build_store_panel, build_store_sell,
@@ -60,6 +70,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_character_list, parse_chat_message,
                        parse_client_area,
                        parse_feedback_message, parse_frame,
+                       parse_inventory_equip_reply,
                        parse_oid_flag_reply,
                        parse_store_confirm, parse_store_open,
                        parse_object_update,
@@ -2031,16 +2042,19 @@ class PlayerSession(DMSession):
         send()
         deadline = t0 + max(0.0, timeout)
         while True:
+            minors = (minor if isinstance(minor, tuple)
+                      else (minor,))
             events = [e for e in self.loot_events
                       if e["at"] >= t0
-                      and (e["major"], e["minor"])
-                      == (major, minor)]
+                      and e["major"] == major
+                      and e["minor"] in minors]
             for e in events:
                 parsed = e["parsed"] or {}
                 if parsed.get("object_id") in (
                         object_id & 0xFFFFFFFF,
                         object_id & 0x7FFFFFFF):
                     return {"witnessed": True,
+                            "minor": e["minor"],
                             "reply": parsed,
                             "elapsed_s": round(
                                 time.time() - t0, 1)}
@@ -2140,6 +2154,94 @@ class PlayerSession(DMSession):
         semantics unpinned)."""
         self._check_in_world("set a store panel")
         self._raw_queue.put(build_store_panel(minor, value))
+
+    # ------------------------------------------------------------ inventory
+
+    def inventory_witnessed(self, action: str, item_id: int,
+                            timeout: float = 4.0, **kw) -> dict:
+        """Inventory verb (census #42) watching for its
+        mirrored reply or cancel naming the item:
+        equip (12, 1)/(12, 2) slot=, drop (12, 3)/(12, 4)
+        x=/y=/z=, unequip (12, 7)/(12, 8) x=/y=,
+        repository_move (12, 9)/(12, 10) x=/y= (item_id
+        is the moved object, repository_id= required),
+        learn_scroll (12, 14). creature_id= defaults to
+        OBJECT_INVALID (self). A cancel reply is a
+        witnessed refusal, not a success - check minor.
+        No reply is not proof of failure."""
+        forms = {
+            "equip": ((0x01, 0x02), lambda: build_inventory_equip(
+                item_id, kw.get("slot", 0),
+                kw.get("creature_id", OBJECT_INVALID))),
+            "drop": ((0x03, 0x04), lambda: build_inventory_drop(
+                item_id, kw.get("x", 0.0), kw.get("y", 0.0),
+                kw.get("z", 0.0))),
+            "unequip": ((0x07, 0x08),
+                        lambda: build_inventory_unequip(
+                            item_id, kw.get("x", 0),
+                            kw.get("y", 0),
+                            kw.get("creature_id",
+                                   OBJECT_INVALID))),
+            "repository_move": (
+                (0x09, 0x0A),
+                lambda: build_inventory_repository_move(
+                    item_id, kw["repository_id"],
+                    kw.get("x", 0), kw.get("y", 0))),
+            "learn_scroll": ((0x0E,),
+                             lambda: build_inventory_learn_scroll(
+                                 item_id)),
+        }
+        if action not in forms:
+            raise ValueError(
+                f"unknown inventory action {action!r}")
+        minors, build = forms[action]
+        return self._loot_witnessed(
+            0x0C, minors, item_id,
+            lambda: self._raw_queue.put(build()), timeout)
+
+    def inventory_toggle(self, item_id: int,
+                         swap_id: int = None):
+        """Equip/unequip toggle (wire (12, 11); census
+        #42). No direct reply pinned - witness via the
+        equip/unequip replies or the .bic."""
+        self._check_in_world("toggle equip")
+        self._raw_queue.put(
+            build_inventory_toggle(item_id, swap_id))
+
+    def inventory_itemuse(self, item_id: int):
+        """Use-item script (wire (12, 12): RunScript
+        "itemuse" on the item; census #42)."""
+        self._check_in_world("use an item script")
+        self._raw_queue.put(build_inventory_itemuse(item_id))
+
+    def use_item(self, item_id: int, property_index: int = 0,
+                 subproperty: int = None,
+                 target_id: int = None,
+                 position: tuple = None):
+        """UseItem (wire (6, 9); census #42): potion /
+        scroll / wand property use. The handler discards
+        the target oid as read (INTERACT.md inventory
+        pass) - witness the effect. No direct reply
+        pinned."""
+        self._check_in_world("use an item")
+        self._raw_queue.put(build_input_use_item(
+            item_id, property_index, subproperty,
+            target_id, position))
+
+    def gui_inventory(self, open_: bool = True,
+                      owner_id: int = OBJECT_INVALID,
+                      panel: int = None, flag: bool = False):
+        """GuiInventory (wire (13, 1) open/close owner,
+        or (13, 2) panel when panel is given; census
+        #42). Contents ride the undecoded (5, 1)
+        repository update."""
+        self._check_in_world("open the inventory GUI")
+        if panel is None:
+            self._raw_queue.put(
+                build_gui_inventory_open(open_, owner_id))
+        else:
+            self._raw_queue.put(
+                build_gui_inventory_panel(panel, flag))
 
     # ------------------------------------------------------------ cast + rest
 
@@ -2344,7 +2446,17 @@ class PlayerSession(DMSession):
         (7, 4) store panel, for the witnessed
         container/pickup/store methods to judge."""
         parsers = {(0x19, 0x01): parse_oid_flag_reply,
+                   (0x0C, 0x01): parse_inventory_equip_reply,
+                   (0x0C, 0x02): parse_inventory_equip_reply,
+                   (0x0C, 0x03): parse_oid_flag_reply,
+                   (0x0C, 0x04): parse_oid_flag_reply,
                    (0x0C, 0x05): parse_oid_flag_reply,
+                   (0x0C, 0x07): parse_oid_flag_reply,
+                   (0x0C, 0x08): parse_oid_flag_reply,
+                   (0x0C, 0x09): parse_oid_flag_reply,
+                   (0x0C, 0x0A): parse_oid_flag_reply,
+                   (0x0C, 0x0E): parse_oid_flag_reply,
+                   (0x0C, 0x0F): parse_oid_flag_reply,
                    (0x07, 0x03): parse_store_confirm,
                    (0x07, 0x04): parse_store_open}
         for off, d, maj, mino, total in _walk_messages(payload):
