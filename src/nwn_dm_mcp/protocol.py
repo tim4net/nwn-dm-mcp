@@ -890,6 +890,74 @@ def _obj_word_pos(body, pos):
     return (x / 100.0, y / 100.0)
 
 
+def parse_repository_items(raw: bytes):
+    """Decode a (5, 1) repository tail (record type 0x47
+    'G'): the container/store contents record captured
+    live 2026-12-10 on store open (1366 bytes, Fixture
+    Store). Layout pinned against that capture and the
+    buy it enabled (Dwarven War Helm oid 8512, server
+    text witnessed):
+
+        'GMP' + u16 (0x0004 in the capture; unpinned)
+        then 'GMA' item records, variable length:
+          +3 grid x (BYTE), +4 grid y (BYTE)
+          +5 item oid u32 LE, high bit set on the wire
+             (roster form = raw & 0x7fffffff)
+          +9 base-item type (BYTE; 17 helm, 14, 56 large
+             shield, 16 armor in the capture)
+          custom name inline later in the record when
+          present (first printable run >= 4 chars)
+
+    Records are located by their 'GMA' signature; each
+    record's slice runs to the next signature (or the
+    tail's end). Returns a list of
+    {"object_id", "wire_oid", "grid": [x, y],
+     "base_item", "name": str | None}, or None when the
+    tail is not a repository record. A 'GMA' byte run
+    inside item data could false-positive; the oid/grid
+    sanity checks (high bit set, oid nonzero, record at
+    least 10 bytes) are the guard, and the capture's 20
+    records all pass them."""
+    if len(raw) < 5 or raw[:3] != b"GMP":
+        return None
+    starts = []
+    at = raw.find(b"GMA", 5)
+    while at >= 0:
+        starts.append(at)
+        at = raw.find(b"GMA", at + 3)
+    items = []
+    for i, start in enumerate(starts):
+        stop = starts[i + 1] if i + 1 < len(starts) \
+            else len(raw)
+        rec = raw[start:stop]
+        if len(rec) < 10:
+            continue
+        (wire_oid,) = struct.unpack_from("<I", rec, 5)
+        if not wire_oid & 0x80000000 \
+                or not wire_oid & 0x7FFFFFFF:
+            continue
+        name = None
+        run_start = None
+        for j in range(10, len(rec) + 1):
+            b = rec[j] if j < len(rec) else 0
+            if 0x20 <= b < 0x7F:
+                if run_start is None:
+                    run_start = j
+            else:
+                if run_start is not None \
+                        and j - run_start >= 4:
+                    name = rec[run_start:j].decode("ascii")
+                    break
+                run_start = None
+        items.append({
+            "object_id": wire_oid & 0x7FFFFFFF,
+            "wire_oid": wire_oid,
+            "grid": [rec[3], rec[4]],
+            "base_item": rec[9],
+            "name": name})
+    return items or None
+
+
 def parse_object_update(payload: bytes):
     """Parse one server -> client game-object update
     message (P 05 01), given with its 7-byte message
@@ -901,6 +969,10 @@ def parse_object_update(payload: bytes):
          "mask", "position": (x, y) | None,
          "target": (x, y) | None}
         {"kind": "player_update", "object_id", "wire_oid"}
+        {"kind": "repository_items", "record_type",
+         "tail_len", "tail_hex", "strings", "items"}
+         (0x47 'GMP'/'GMA' contents record, decoded by
+         parse_repository_items; raw tail retained)
         {"kind": "unparsed_tail", "record_type", "tail_len",
          "tail_hex", "strings"}  (walk stopped early;
          tail_hex is the FULL tail, uncapped - the
@@ -943,6 +1015,17 @@ def parse_object_update(payload: bytes):
                         "text": raw[run_start:i].decode(
                             "ascii")})
                 run_start = None
+        items = parse_repository_items(raw)
+        if items is not None:
+            # Repository contents (store/container open):
+            # item oids surface decoded; the raw tail is
+            # retained alongside as the fixture.
+            return {"kind": "repository_items",
+                    "record_type": raw[0],
+                    "tail_len": len(raw),
+                    "tail_hex": raw.hex(),
+                    "strings": strings,
+                    "items": items}
         return {"kind": "unparsed_tail",
                 "record_type": raw[0] if raw else None,
                 "tail_len": len(raw),
