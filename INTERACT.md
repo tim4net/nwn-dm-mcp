@@ -1437,3 +1437,30 @@ owed: equip/unequip/drop/use a known item, witness
 reply + .bic); inventory CONTENTS still ride the
 undecoded (5,1) repository update, so listing items
 remains blocked on that record (shared #41/#40).
+
+## Repository-tail capture pass (2026-12-10 ~15:52 CT, Arc 1 session): full (5,1) tails retained
+
+Live context: pack fd4068a8 installed 15:35 CT;
+#46 chest / #47 store legs ran on fresh daemon
+2729901 - placement PASS, chest/store Use + opens
+streamed, but pickup/buy/sell BLOCKED on item-oid
+surfacing (Saskia verdict 15:49 CT, top G1). The
+store-open tail was type 0x47, 1366 bytes, item
+names visible (Dwarven War Helm) - and
+parse_object_update capped tail_hex at 128 bytes,
+destroying the fixture needed to decode the
+repository record.
+
+Shipped (capture build, stacked on #48): tail_hex
+is now the FULL uncapped tail; each unparsed_tail
+also carries `strings` (printable ASCII runs >= 4
+with byte offsets) through session snapshot and
+perception rendering, so item names surface with
+offsets even before the layout is pinned. Suite
+37/37, revert proof (new long-tail test fails on
+the capped parser). Honest limits: this does NOT
+decode item oids yet - next step is deploy to the
+glimmer seat, re-fire #46/#47 against the live
+fixtures, and decode the captured 0x47 record
+against known chest/store contents. No oid is
+guessed or fired from a heuristic.

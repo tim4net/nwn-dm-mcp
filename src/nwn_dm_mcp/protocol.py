@@ -872,7 +872,7 @@ def parse_play_module_character(payload: bytes):
 #
 # Anything not understood stops the walk: the records
 # decoded so far stand, the rest is reported as an
-# unparsed_tail record (record_type + capped raw hex) -
+# unparsed_tail record (record_type + FULL raw hex) -
 # a witness that drops its failures is worth nothing
 # (same rule as the chat parser). This is the #39 spawn
 # discriminator: the parser knows only 'U' (0x55) Update
@@ -902,8 +902,14 @@ def parse_object_update(payload: bytes):
          "target": (x, y) | None}
         {"kind": "player_update", "object_id", "wire_oid"}
         {"kind": "unparsed_tail", "record_type", "tail_len",
-         "tail_hex"}  (walk stopped early; tail_hex capped
-         at 128 bytes, tail_len is the true length)
+         "tail_hex", "strings"}  (walk stopped early;
+         tail_hex is the FULL tail, uncapped - the
+         2026-12-10 store-open repository tail was 1366
+         bytes and the old 128-byte cap destroyed the
+         very fixture needed to decode it; strings are
+         the printable ASCII runs >= 4 chars with their
+         byte offsets, so item names surface even before
+         the record layout is pinned)
 
     object_id is the roster-form id (high bit cleared);
     wire_oid is the id as it arrived. Returns None for
@@ -923,10 +929,25 @@ def parse_object_update(payload: bytes):
 
     def tail(at):
         raw = body[at:end]
+        strings = []
+        run_start = None
+        for i, b in enumerate(raw + b"\x00"):
+            if 0x20 <= b < 0x7F:
+                if run_start is None:
+                    run_start = i
+            else:
+                if run_start is not None \
+                        and i - run_start >= 4:
+                    strings.append({
+                        "offset": run_start,
+                        "text": raw[run_start:i].decode(
+                            "ascii")})
+                run_start = None
         return {"kind": "unparsed_tail",
                 "record_type": raw[0] if raw else None,
                 "tail_len": len(raw),
-                "tail_hex": raw[:128].hex()}
+                "tail_hex": raw.hex(),
+                "strings": strings}
 
     # Leading (oid, 0x8000) area-object pairs.
     while pos + 6 <= end:

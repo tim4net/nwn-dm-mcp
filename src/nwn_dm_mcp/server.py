@@ -574,6 +574,12 @@ def _unparsed_tail_lines(snap):
             f"{f'0x{rt:02x}' if rt is not None else '?'} "
             f"len {e['tail_len']} {e['age_s']} s ago: "
             f"{e['tail_hex']}")
+        strs = e.get("strings") or []
+        if strs:
+            lines.append(
+                "  strings: " + "; ".join(
+                    f"@{x['offset']} {x['text']!r}"
+                    for x in strs))
     return lines
 
 

@@ -195,7 +195,8 @@ def main():
     assert recs == [{"kind": "unparsed_tail",
                      "record_type": 0x41,
                      "tail_len": len(add),
-                     "tail_hex": add.hex()}], recs
+                     "tail_hex": add.hex(),
+                     "strings": []}], recs
     upd_body = MOVE_FLAG[7:-1]
     recs = parse_object_update(msg(upd_body + add))
     assert recs[0]["kind"] == "update_object", recs
@@ -216,6 +217,32 @@ def main():
     assert snap2["stream"]["unparsed_tail_samples"][0][
         "tail_hex"] == add.hex(), snap2
     assert snap2["objects"] == [], snap2
+
+    # Repository-tail capture (2026-12-10 live #46/#47):
+    # the store-open (5, 1) tail was type 0x47, 1366
+    # bytes, item names visible - and the old 128-byte
+    # tail_hex cap destroyed the fixture. The full tail
+    # must survive parse + session snapshot, with the
+    # printable strings surfaced at their offsets.
+    repo = (b"\x47" + b"\x00" * 200
+            + b"Dwarven War Helm" + b"\x00" * 50
+            + b"Potion of Cure Light Wounds"
+            + b"\x00" * 1100)
+    assert len(repo) > 1366
+    recs = parse_object_update(msg(repo))
+    assert recs[0]["tail_len"] == len(repo), recs
+    assert recs[0]["tail_hex"] == repo.hex(), recs
+    assert recs[0]["strings"] == [
+        {"offset": 201, "text": "Dwarven War Helm"},
+        {"offset": 267,
+         "text": "Potion of Cure Light Wounds"}], recs
+    s3 = PlayerSession()
+    s3._handle_data_payload(msg(repo))
+    sample = s3.perception_snapshot()["stream"][
+        "unparsed_tail_samples"][0]
+    assert sample["tail_hex"] == repo.hex(), sample
+    assert sample["strings"][0]["text"] == \
+        "Dwarven War Helm", sample
 
     print("test_object_stream: PASS")
     return 0
