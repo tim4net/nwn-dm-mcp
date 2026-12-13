@@ -872,8 +872,15 @@ def parse_play_module_character(payload: bytes):
 #
 # Anything not understood stops the walk: the records
 # decoded so far stand, the rest is reported as an
-# unparsed tail - a witness that drops its failures is
-# worth nothing (same rule as the chat parser).
+# unparsed_tail record (record_type + capped raw hex) -
+# a witness that drops its failures is worth nothing
+# (same rule as the chat parser). This is the #39 spawn
+# discriminator: the parser knows only 'U' (0x55) Update
+# and 0x49 PlayerUpdate, so a post-entry spawn Add record
+# (whatever its type byte) would stop the walk here. If
+# spawns never produce an unparsed_tail, they were never
+# sent (server replication gate); if they do, the tail
+# hex is the Add record to decode next.
 
 
 def _obj_word_pos(body, pos):
@@ -894,6 +901,9 @@ def parse_object_update(payload: bytes):
          "mask", "position": (x, y) | None,
          "target": (x, y) | None}
         {"kind": "player_update", "object_id", "wire_oid"}
+        {"kind": "unparsed_tail", "record_type", "tail_len",
+         "tail_hex"}  (walk stopped early; tail_hex capped
+         at 128 bytes, tail_len is the true length)
 
     object_id is the roster-form id (high bit cleared);
     wire_oid is the id as it arrived. Returns None for
@@ -910,6 +920,14 @@ def parse_object_update(payload: bytes):
     end = len(body) - 1
     records = []
     pos = 0
+
+    def tail(at):
+        raw = body[at:end]
+        return {"kind": "unparsed_tail",
+                "record_type": raw[0] if raw else None,
+                "tail_len": len(raw),
+                "tail_hex": raw[:128].hex()}
+
     # Leading (oid, 0x8000) area-object pairs.
     while pos + 6 <= end:
         (oid,) = struct.unpack_from("<I", body, pos)
@@ -926,6 +944,7 @@ def parse_object_update(payload: bytes):
             # variable and undecoded, and the record is
             # the message's last in every capture.
             if pos + 5 > end:
+                records.append(tail(pos))
                 break
             (wire,) = struct.unpack_from("<I", body, pos + 1)
             records.append({
@@ -934,9 +953,11 @@ def parse_object_update(payload: bytes):
                 "wire_oid": wire})
             break
         if rtype != 0x55:
+            records.append(tail(pos))
             break
         # UpdateObject record.
         if pos + 10 > end:
+            records.append(tail(pos))
             break
         (wire,) = struct.unpack_from("<I", body, pos + 2)
         (mask,) = struct.unpack_from("<I", body, pos + 6)
@@ -961,19 +982,30 @@ def parse_object_update(payload: bytes):
                 if 0.05 < scale < 20.0:
                     rec["position"] = _obj_word_pos(body, p)
                 p += 11
-        # Optional groups, in either order, until the
-        # record's bytes run out: the movement-target
-        # group and (mask & 0x40) the undecoded 6-byte
-        # group (ff ff ..).
+        # Optional groups, in either order, each at most
+        # once and only when the mask calls for it: the
+        # movement-target group rides the position group
+        # (mask & 0x07 == 0x07 in every capture carrying
+        # one), and the undecoded 6-byte group (ff ff ..)
+        # rides mask & 0x40. Gating on the mask matters
+        # for #39: an ungated walk eats a following
+        # unknown record (a spawn Add) as a target group
+        # and the witness never sees it.
+        seen_ff = seen_target = False
         while ok and p < end:
             if body[p] in (0x55, 0x49):
                 break  # the next record starts here
             if body[p] == 0xFF and p + 1 < end \
                     and body[p + 1] == 0xFF:
-                if mask & 0x40 and p + 6 <= end:
+                if mask & 0x40 and not seen_ff \
+                        and p + 6 <= end:
+                    seen_ff = True
                     p += 6
                     continue
                 break
+            if mask & 0x07 != 0x07 or seen_target:
+                break
+            seen_target = True
             if p + 5 <= end:
                 (flag,) = struct.unpack_from("<I", body, p)
                 if flag:
@@ -988,6 +1020,8 @@ def parse_object_update(payload: bytes):
             break
         records.append(rec)
         if not ok or p <= pos:
+            if p < end:
+                records.append(tail(p if p > pos else pos))
             break
         pos = p
     return records

@@ -554,6 +554,29 @@ def tool_dm_chat(args):
     return _tool_chat(CTX.session, "DM", args)
 
 
+def _unparsed_tail_lines(snap):
+    """#39 spawn witness line: (5, 1) record types the
+    parser stopped at. Present at a spawn = an Add record
+    arrived undecoded (tail_hex is the fixture); absent
+    at a spawn = the server never sent it."""
+    counts = snap["stream"].get("unparsed_tails_5_1") or {}
+    if not counts:
+        return []
+    lines = [f"Unparsed (5, 1) tails by record type: "
+             f"{counts} (parser knows 'U' Update + 0x49 "
+             f"PlayerUpdate only; a spawn-time tail is the "
+             f"Add record to decode - #39)."]
+    for e in snap["stream"].get(
+            "unparsed_tail_samples", [])[-3:]:
+        rt = e["record_type"]
+        lines.append(
+            f"- tail type "
+            f"{f'0x{rt:02x}' if rt is not None else '?'} "
+            f"len {e['tail_len']} {e['age_s']} s ago: "
+            f"{e['tail_hex']}")
+    return lines
+
+
 def tool_dm_perception(args):
     """The DM session's perception: the same snapshot
     player_perception serves for the player seat, read
@@ -645,6 +668,7 @@ def tool_dm_perception(args):
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.extend(_unparsed_tail_lines(snap))
     lines.append(
         "Witness note: server texts are the (18, 0x0b) "
         "module/server text channel - on-enter notices, "
@@ -1417,6 +1441,7 @@ def tool_player_perception(args):
         f"{snap['stream'].get('object_messages_5_1', 0)}, "
         f"module_loaded_sent="
         f"{snap['stream'].get('module_loaded_sent')}.")
+    lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 

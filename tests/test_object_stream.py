@@ -148,7 +148,14 @@ def main():
     assert recs[0]["target"] == (58.0, 37.43), recs
 
     recs = parse_object_update(USE_ACTION_STATE)
-    assert len(recs) == 1, recs
+    # The mask-0x42 action group is not a movement
+    # target (no position group in the mask), so the
+    # mask-gated walk leaves it whole as an
+    # unparsed_tail instead of misreading it.
+    assert len(recs) == 2, recs
+    assert recs[1]["kind"] == "unparsed_tail", recs
+    assert recs[1]["record_type"] == 0xD7, recs
+    assert recs[0]["target"] is None, recs
     assert recs[0]["kind"] == "update_object", recs
     assert recs[0]["object_id"] == 0x7FFFFFFD, recs
     assert recs[0]["mask"] == 0x42, recs
@@ -173,6 +180,42 @@ def main():
     objs = {o["object_id"]: o for o in snap["objects"]}
     assert objs[MOVER]["position"] == [50.90, 37.39], objs
     assert objs[MOVER]["target"] is None, objs
+
+    # #39 spawn witness: an unknown record type (the
+    # synthetic 'A' 0x41 Add stand-in - the real type byte
+    # is unpinned) must surface as an unparsed_tail, not
+    # vanish. Alone, and trailing a decoded Update.
+    def msg(body):
+        total = 6 + len(body) + 1  # mlen excludes dir byte
+        return (bytes([0x50, 0x05, 0x01])
+                + total.to_bytes(4, "little") + body + b"\x00")
+
+    add = bytes.fromhex("41dbffffff05000102")
+    recs = parse_object_update(msg(add))
+    assert recs == [{"kind": "unparsed_tail",
+                     "record_type": 0x41,
+                     "tail_len": len(add),
+                     "tail_hex": add.hex()}], recs
+    upd_body = MOVE_FLAG[7:-1]
+    recs = parse_object_update(msg(upd_body + add))
+    assert recs[0]["kind"] == "update_object", recs
+    assert recs[1]["kind"] == "unparsed_tail", recs
+    assert recs[1]["record_type"] == 0x41, recs
+    # Known fixtures produce no tails.
+    for fx in (SELF_SYNC_OBS, ENTRY_SYNC, MOVE_SELF,
+               MOVE_MID, MOVE_END, AREA_SYNC_ALONE):
+        assert all(r["kind"] != "unparsed_tail"
+                   for r in parse_object_update(fx)), fx
+    # Session census: tails counted by type with samples,
+    # and no phantom object invented from the tail.
+    s2 = PlayerSession()
+    s2._handle_data_payload(msg(add))
+    snap2 = s2.perception_snapshot()
+    assert snap2["stream"]["unparsed_tails_5_1"] == \
+        {"0x41": 1}, snap2
+    assert snap2["stream"]["unparsed_tail_samples"][0][
+        "tail_hex"] == add.hex(), snap2
+    assert snap2["objects"] == [], snap2
 
     print("test_object_stream: PASS")
     return 0

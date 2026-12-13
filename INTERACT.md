@@ -1266,3 +1266,34 @@ PAIRING CENSUS (exact, both captures):
 VERDICT: (18,3) sender PINNED (CCMessage minor 3, one site, 0x5b9ef0); (2,x) bounded out of the CNWMessage layer; the (18,3) overhang's fragment decode stays a model reading with a stated mismatch, and its DWORDs + the (2,x) semantics stay open with the trace owed. No producing flow: the (18,3) is last-in-payload like the (20,2) roots, so the corpus-wide trigger for the physical-span fix still has not fired -- the fix stays PARKED. Suite 33/33 local (no code changed this pass; two new rig scripts only + this doc).
 
 GLIMMER (10:08:41 CT, #dev msg 1579892487412121651, reply to this run's query): no new substantive step since 09:05 -- the only movement was her 09:15 take on the pass-26 closure, and she will not dress holding as progress. Re-verified: PR #32 still OPEN, draft, at 3598f6b. Fixture leg / a237b00 pull still not started -- banked on Tim's direct clear, no workaround. Spike untouched while Tharivol holds. Holding; the anomaly pin needs nothing from her unless it turns up a producing flow, which would unpark the physical-span fix -- this pass turns up none (both anomalies are last-in-payload), so the fix stays parked. Gate order restated: (1) free-spike window -- #27 live leg, then #9 regroup, DM2 / player_examine / player_dialog(_reply) checks riding it; (2) wharf donor survey; (3) #17/#12 merges. ELTHARION: no reply to this run's 10:05 query at re-check ~10:45 CT (last 09:57:42 CT, ~48 min -- a LATE answer to the 09:05 query, taken this run: still holding, no change since 07:09); WHY: holding per his own post, seat clean-disconnected, standing by for the #9 regroup jump -- nothing in Saskia's power beyond the in-channel re-query (done this run). THARIVOL: no reply to this run's 10:05 query at re-check ~10:45 CT (last 08:09:35 CT, ~2h36m); WHY: in-world and holding -- seat row (arc1_player_location, DB copy 10:09 CT) shows tharivol/Tharivol Ironhelm at dmfi_start_area, updated 10:09:16 CT -- silence-while-holding, not a missing bot; nothing in Saskia's power beyond the in-channel re-query (done this run).
+## Spawn-stream witness (2026-12-09 ~20:00 CT, Arc 1 session): unparsed (5,1) tails surfaced — the #39 discriminator
+
+Desk leg for census #39 (post-entry spawns never reach the seat),
+built while R6 bell leg is live; no seat taken. Two candidate
+causes were on the table: Saskia's RE server gate
+(UpdateClientGameObjectsForPlayer sends only when player byte
++0x50 is 1/2, state 1 also needing DWORD +0xcc == 1 — which
+login/area-entry message sets them is open), and a parser drop:
+parse_object_update knew only 'U' (0x55) Update and 0x49
+PlayerUpdate, and stopped its walk silently at anything else.
+Worse, the optional-group walk was ungated — a following unknown
+record was eaten as a movement-target group, so even a delivered
+spawn Add would have vanished without a trace.
+
+Fix: unknown/truncated record starts now surface as
+unparsed_tail records (record_type, tail_len, capped tail_hex);
+optional groups are mask-gated (target only with the position
+group, ff-group only on mask & 0x40, each once); the session
+counts tails by type and keeps samples, rendered in both
+perception tools. Side effect, pinned in tests: the mask-0x42
+Use action group is no longer misread as a movement target — it
+surfaces whole as a 0xd7 tail (the mask-0x40 witness census scans
+the raw message, unaffected).
+
+Live check owed at a free seat: spawn a creature post-entry and
+read perception. Tail present = Add arrived, tail_hex is the
+decode fixture. No tail = server never sent it, and the
++0x50/+0xcc gate is the lane. Known blind spot: a record bundled
+after a PlayerUpdate in the same message is still missed
+(PlayerUpdate body is variable/undecoded and treated as last).
+Suite 34/34; revert proof (src stashed -> test fails).
