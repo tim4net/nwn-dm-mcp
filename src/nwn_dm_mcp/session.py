@@ -729,6 +729,17 @@ class DMSession:
         # the server sends = never arrived in plaintext.
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
+        # Outbound census (2026-12-12, PR #68 residual):
+        # ack lane closed -- last_ack covered the deduped
+        # range, 123 ack frames sent, deduped bundles carry
+        # no echo, yet the server retransmitted the entry
+        # set and (54, 2) never started. Next discriminator
+        # is what WE send on a limbo entry vs a placed one:
+        # outbound frame types + outbound (major, minor)
+        # message counts, counted at the send sites so a
+        # witness read after disconnect still shows them.
+        self.out_frame_type_census = {}
+        self.out_message_census = {}
         # Transport compression census snapshot (z_messages /
         # z_errors / z_orphans from NWNSession), refreshed on
         # every dispatched buffer so it survives disconnect:
@@ -932,6 +943,8 @@ class DMSession:
         self.stream_ticks = 0
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
+        self.out_frame_type_census = {}
+        self.out_message_census = {}
         self.z_census = _empty_z_census()
         self.ack_frames_sent = 0
         self._area_loaded_sent = False
@@ -1097,6 +1110,18 @@ class DMSession:
             self._last_ack = fid
         self._seen_server_ids.add(fid)
 
+    def _note_outbound(self, ftype, payload=None):
+        key = f"0x{ftype:02x}"
+        self.out_frame_type_census[key] = \
+            self.out_frame_type_census.get(key, 0) + 1
+        if payload is not None:
+            if len(payload) >= 3 and payload[0] == 0x70:
+                mkey = f"{payload[1]},{payload[2]}"
+            else:
+                mkey = "raw"
+            self.out_message_census[mkey] = \
+                self.out_message_census.get(mkey, 0) + 1
+
     def _send_data(self, ftype, payload):
         if len(payload) > self.FRAGMENT_CHUNK:
             return self._send_data_fragmented(ftype, payload)
@@ -1105,6 +1130,7 @@ class DMSession:
         self._sess.send_plaintext(frame)
         self._next_id = (self._next_id + 1) & 0xFFFF
         self.frames_out += 1
+        self._note_outbound(ftype, payload)
         return time.time()
 
     def _send_data_fragmented(self, ftype, payload):
@@ -1129,6 +1155,8 @@ class DMSession:
             self._sess.send_plaintext(frame)
             self._next_id = (self._next_id + 1) & 0xFFFF
             self.frames_out += 1
+            self._note_outbound(
+                ftype, payload if idx == 0 else None)
             if idx + 1 < total:
                 if (idx + 1) % self.FRAGMENT_BATCH == 0:
                     time.sleep(self.FRAGMENT_BATCH_PAUSE_S)
@@ -1141,6 +1169,7 @@ class DMSession:
             build_frame(0, self._last_ack, 0x10))
         self.frames_out += 1
         self.ack_frames_sent += 1
+        self._note_outbound(0x10)
         return time.time()
 
     def _dispatch_buffer(self, plain: bytes) -> bool:
@@ -2160,6 +2189,10 @@ class DMSession:
                     self.raw_echo_signatures,
                 "frame_type_census":
                     dict(self.frame_type_census),
+                "out_frame_type_census":
+                    dict(self.out_frame_type_census),
+                "out_message_census":
+                    dict(self.out_message_census),
                 # last_ack / ack_frames_sent refreshed
                 # live: the snapshot only moves on a
                 # dispatched buffer, and a limbo witness

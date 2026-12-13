@@ -707,6 +707,43 @@ def test_ack_vs_dedup_census():
     print("test_compressed_frames ack vs dedup census: PASS")
 
 
+def test_outbound_census():
+    """PR #68 witness 2026-12-12: ack covers deduped
+    range, 123 ack frames sent, deduped bundles carry
+    no echo, server still retransmits and (54, 2)
+    never starts. Next discriminator is what we send
+    on limbo vs placed: outbound frame types and
+    (major, minor) message counts at the send sites,
+    surviving disconnect via status()."""
+    from nwn_dm_mcp.session import DMSession
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    sent = []
+    sess.send_plaintext = sent.append
+    try:
+        dm._send_data(0x4A, b"p\x04\x03")
+        dm._send_data(0x4A, b"p\x04\x03")
+        dm._send_data(0x4A, b"p\x03\x02")
+        dm._send_data(0x0A, b"\x00\x01")
+        dm._send_control()
+        dm._send_control()
+        # Fragmented message: frame type per fragment,
+        # message counted once.
+        dm._send_data(0x4A, b"p\x02\x13" + b"x" * 3000)
+        st = dm.status()
+        assert st["out_message_census"] == {
+            "4,3": 2, "3,2": 1, "raw": 1, "2,19": 1}, st
+        assert st["out_frame_type_census"]["0x10"] == 2, st
+        assert st["out_frame_type_census"]["0x0a"] == 1, st
+        assert st["out_frame_type_census"]["0x4a"] > 3, st
+        assert sum(st["out_frame_type_census"].values()) \
+            == st["frames_out"] == len(sent), st
+    finally:
+        sess.close()
+    print("test_compressed_frames outbound census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -717,6 +754,7 @@ def main():
     test_dedup_retransmission_does_not_clobber_open()
     test_ack_covers_consumed_fids()
     test_ack_vs_dedup_census()
+    test_outbound_census()
     print("test_compressed_frames: PASS")
     return 0
 
