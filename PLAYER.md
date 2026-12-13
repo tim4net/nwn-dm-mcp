@@ -255,6 +255,25 @@ session's heartbeat saves still skipped after its
 restore, so post-restore transitions need the re-answer
 too). The entry (4, 1) itself (~2 s after load) is not
 answered early; the scheduled +14 s answer covers it.
+
+**Update (2026-12-09): the entry answer is not a single
+shot.** That +14 s answer can land BEFORE the restore
+jump does: a fresh feed-driven seat's entry never
+committed (LOCPERSIST saves skipping "no area" from
+entry through +95 s, `[load]` restore fired at +8 s)
+while a probe-driven seat on the same boot committed.
+The pre-answer restore (4, 1) is ignored by the rule
+above and no further (4, 1) follows the landing, so
+the per-(4, 1) re-answer never fires for it.
+`PlayerSession` therefore retries the entry (4, 3)
+every `AREA_LOADED_RETRY_INTERVAL_S` (5 s) until the
+(54, 2) housekeeping stream starts - it starts only
+after a committing answer, so stream start is the
+commit witness - bounded at `AREA_LOADED_RETRY_MAX`
+(18) retries. Retries are counted in status as
+`area_loaded_retries`; `area_loaded_answers` counts
+every (4, 3) sent. Live verification rides Saskia's
+feed-path port, like #32-#34.
 Placement also
 needs a location record to restore *to*:
 `player_connect` with a world DB configured

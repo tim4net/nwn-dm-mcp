@@ -9,7 +9,9 @@ module entry chain place the creature (restore jump,
 location saves). Also: the entry (4, 1) ClientArea must
 not trigger an early (4, 3) AreaLoaded answer, and every
 post-entry (4, 1) must get a fresh (4, 3) re-answer (the
-transition commit, 2026-12-08).
+transition commit, 2026-12-08), and the entry answer must
+be retried until the (54, 2) stream starts if the restore
+jump lands after the single +14 s shot (2026-12-09).
 
 Run: python3 tests/test_player_entry_order.py
 """
@@ -106,8 +108,14 @@ def main():
         queued.append(s._raw_queue.get_nowait())
     assert queued == [AREA_LOADED], queued
     assert s.area_loaded_answers == 1
+    # The (54, 2) housekeeping stream starting proves the
+    # entry answer committed the restore transition, so
+    # no retry follows (2026-12-09 retry-until-stream).
+    s._handle_data_payload(server_msg(0x36, 0x02, b""))
+    assert s.stream_ticks == 1
     s._tick(load_at + s.AREA_LOADED_DELAY_S + 10.0)
     assert s._raw_queue.empty(), "entry AreaLoaded answered twice"
+    assert s.area_loaded_retries == 0
 
     # Post-entry, EVERY (4, 1) ClientArea (cross-area jump,
     # post-restore) gets a fresh (4, 3) re-answer - that is
@@ -123,6 +131,54 @@ def main():
     assert queued == [AREA_LOADED] * 3, queued
     assert s.area_loaded_answers == 4
     assert s.status()["area_loaded_answers"] == 4
+
+    # Entry retry (2026-12-09): a fresh feed-driven seat
+    # whose restore jump lands AFTER the +14 s shot never
+    # commits - the pre-answer restore (4, 1) is ignored
+    # and no further (4, 1) follows the landing, so the
+    # (54, 2) stream never starts. The entry answer must
+    # repeat on the retry interval until the stream
+    # starts, then stop.
+    s3 = FakePlayer()
+    s3._want_character = "legalplayer2"
+    s3._handle_data_payload(char_list(
+        [("Legal Two", "legalplayer2")]))
+    load3 = s3._load_sent_at
+    entry3 = load3 + s3.AREA_LOADED_DELAY_S
+    s3._tick(entry3 + 0.1)
+    assert s3.area_loaded_answers == 1
+    s3._raw_queue.get_nowait()
+    s3._tick(entry3 + s3.AREA_LOADED_RETRY_INTERVAL_S - 1.0)
+    assert s3._raw_queue.empty(), "retry answered early"
+    s3._tick(entry3 + s3.AREA_LOADED_RETRY_INTERVAL_S + 0.1)
+    assert [s3._raw_queue.get_nowait()] == [AREA_LOADED]
+    assert s3.area_loaded_retries == 1
+    assert s3.status()["area_loaded_retries"] == 1
+    # Stream starts: retries stop for good.
+    s3._handle_data_payload(server_msg(0x36, 0x02, b""))
+    s3._tick(entry3 + 10 * s3.AREA_LOADED_RETRY_INTERVAL_S)
+    assert s3._raw_queue.empty(), "retry after stream start"
+    assert s3.area_loaded_answers == 2
+
+    # The retry is bounded: a seat whose stream never
+    # starts answers 1 + AREA_LOADED_RETRY_MAX times, no
+    # more, however long the tick runs.
+    s4 = FakePlayer()
+    s4._want_character = "legalplayer2"
+    s4._handle_data_payload(char_list(
+        [("Legal Two", "legalplayer2")]))
+    load4 = s4._load_sent_at
+    for i in range(s4.AREA_LOADED_RETRY_MAX + 5):
+        s4._tick(load4 + s4.AREA_LOADED_DELAY_S
+                 + i * s4.AREA_LOADED_RETRY_INTERVAL_S + 0.1)
+    assert s4.area_loaded_retries == s4.AREA_LOADED_RETRY_MAX
+    assert s4.area_loaded_answers == \
+        1 + s4.AREA_LOADED_RETRY_MAX
+    queued = []
+    while not s4._raw_queue.empty():
+        queued.append(s4._raw_queue.get_nowait())
+    assert queued == [AREA_LOADED] * len(queued)
+    assert len(queued) == 1 + s4.AREA_LOADED_RETRY_MAX
 
     # A fresh session that never loaded sends no IFO.
     s2 = FakePlayer()

@@ -1665,7 +1665,19 @@ class PlayerSession(DMSession):
     saves followed each jump only after the re-answer).
     A (4, 1) arriving before the entry answer does not
     trigger an early answer; the scheduled +14 s answer
-    covers it.
+    covers it - usually. That answer is a single fixed-
+    delay shot, and the restore jump can land after it
+    (proven live 2026-12-09: a fresh feed-driven seat's
+    entry never committed, saves skipping "no area"
+    through +95 s, while a probe-driven seat on the same
+    boot committed; the pre-answer restore (4, 1) had
+    been ignored and no further (4, 1) followed the
+    landing). So the entry answer is retried on an
+    interval until the (54, 2) housekeeping stream
+    starts - the stream only starts once an answer has
+    committed the transition - bounded by
+    AREA_LOADED_RETRY_MAX so a seat that never commits
+    does not answer forever.
 
     A player session may legitimately remain in the
     character-list lobby (no character in the vault, or the
@@ -1692,6 +1704,16 @@ class PlayerSession(DMSession):
     # sides.
     AREA_LOADED_DELAY_S = 14.0
 
+    # Entry-answer retry (2026-12-09): if the restore jump
+    # lands after the single +14 s answer, no further
+    # (4, 1) announces the landing and the transition
+    # never commits. Re-answer every interval until the
+    # (54, 2) stream starts (stream_ticks > 0 - it starts
+    # only after a committing answer), at most this many
+    # retries (~90 s past the entry answer).
+    AREA_LOADED_RETRY_INTERVAL_S = 5.0
+    AREA_LOADED_RETRY_MAX = 18
+
     def __init__(self):
         super().__init__()
         self.characters = []
@@ -1701,6 +1723,8 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        self._area_loaded_retry_due_at = None
+        self.area_loaded_retries = 0
         # Character creation (PLAYER.md, Creation): when an
         # upload is configured, the vault-list message triggers
         # a (02, 0x13) .bic upload instead of a select/load,
@@ -1736,6 +1760,8 @@ class PlayerSession(DMSession):
         self._ifo_sent = False
         self._load_sent_at = None
         self._area_loaded_due_at = None
+        self._area_loaded_retry_due_at = None
+        self.area_loaded_retries = 0
         self._upload_sent = False
         self.login_replies = []
         self.levelup_events = []
@@ -2397,6 +2423,23 @@ class PlayerSession(DMSession):
                 and now >= self._area_loaded_due_at:
             self._area_loaded_due_at = None
             self._answer_area_loaded()
+            if self.stream_ticks == 0:
+                # The restore jump may still land after this
+                # shot (2026-12-09); retry until the (54, 2)
+                # stream proves an answer committed.
+                self._area_loaded_retry_due_at = (
+                    now + self.AREA_LOADED_RETRY_INTERVAL_S)
+        if self._area_loaded_retry_due_at is not None \
+                and now >= self._area_loaded_retry_due_at:
+            if self.stream_ticks > 0 \
+                    or self.area_loaded_retries \
+                    >= self.AREA_LOADED_RETRY_MAX:
+                self._area_loaded_retry_due_at = None
+            else:
+                self.area_loaded_retries += 1
+                self._answer_area_loaded()
+                self._area_loaded_retry_due_at = (
+                    now + self.AREA_LOADED_RETRY_INTERVAL_S)
 
     def status(self) -> dict:
         st = super().status()
@@ -2405,6 +2448,7 @@ class PlayerSession(DMSession):
         st["selected_character"] = self.selected_character
         st["upload_sent"] = self._upload_sent
         st["area_loaded_answers"] = self.area_loaded_answers
+        st["area_loaded_retries"] = self.area_loaded_retries
         st["login_replies"] = [
             {"minor": m, "body": b.hex()}
             for m, b, _t in self.login_replies]
