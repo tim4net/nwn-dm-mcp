@@ -260,6 +260,20 @@ def test_ack_tracker():
     f1 = make_frame(7, 0x0A, 1, b"P\x09\x01\x0a\x00\x00\x00hey\x00")
     f2 = make_frame(8, 0x0F, 1, b"\x40\x00\x00\x00xxxx")
     assert list(_buffer_frame_ids(f1 + f2)) == [7, 8]
+    # Per-connection reset (PR #74 witness 2026-12-12):
+    # entry 1 placed with server fids to 118, entry 2 in
+    # the same daemon limbo with every (4, 3) header
+    # ack=118 against a fresh bundle running fids 2-17;
+    # the server window never accepted the stale ack,
+    # retransmitted the bundle, and the echo stayed
+    # queued. connect() resets the ack bookkeeping.
+    s._last_ack = 118
+    s._seen_server_ids = {100, 118}
+    s._reset_ack_bookkeeping()
+    assert s._last_ack == 0xFFFF, s._last_ack
+    assert s._seen_server_ids == set()
+    s._note_server_frame(17)
+    assert s._last_ack == 17, s._last_ack
     print("test_compressed_frames ack tracker: PASS")
 
 def test_orphan_continuation_counted():
