@@ -1007,6 +1007,13 @@ class DMSession:
             for fr_bytes in flood_frames:
                 sess.send_plaintext(fr_bytes)
                 self.frames_out += 1
+                # Flood frames are pre-built verbatim:
+                # type at [7], payload at [12:] (build_frame
+                # layout). Count them so the outbound census
+                # sums to frames_out.
+                if len(fr_bytes) >= 12:
+                    self._note_outbound(fr_bytes[7],
+                                        fr_bytes[12:])
                 time.sleep(0.01)
             self._next_id = len(flood_frames)
         except Exception as e:
