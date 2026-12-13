@@ -784,6 +784,71 @@ def test_area_loaded_send_headers():
     print("test_compressed_frames area-loaded headers: PASS")
 
 
+def test_inbound_fid_hash_census():
+    """State-tap witness 2026-12-12: three limbo
+    entries all promoted 1->2 server-side with
+    EchoRequest sending every ~6 s, ticks=0 -- the
+    echo is sent and never counted client-side, amid
+    a dedup retransmit storm (fids 3-16 repeating,
+    last_ack frozen). Next discriminator: is a
+    repeated fid a true retransmit (identical
+    payload) or the server reusing the fid for NEW
+    content our dedup swallows as already-seen?
+    Hash every inbound fid-bearing frame payload in
+    the expander walk; repeats split same vs diff.
+    diff>0 on a limbo entry = fid reuse eating new
+    bundles (echo included); diff=0 = true
+    retransmits only, echo never rides a deduped
+    fid and the loss is elsewhere in receive."""
+    import random
+    from nwn_dm_mcp.session import DMSession
+    rng = random.Random(20261216)
+    body = (b"Fid hash bundle. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000)))
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    assert len(frames) > 1
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+    try:
+        for fr in frames:
+            dm._dispatch_buffer(sess._expand_compressed(fr))
+        z = dm.status()["z_census"]
+        assert z["fid_frames"] == len(frames), z
+        assert z["fid_repeats"] == 0, z
+        assert z["fid_repeats_same"] == 0, z
+        assert z["fid_repeats_diff"] == 0, z
+        # True retransmit: same fids, 0x40 bit set,
+        # payloads identical -- all repeats same.
+        for fr in frames:
+            again = fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+            again = (again[:1]
+                     + frame_checksum(again).to_bytes(2, "big")
+                     + again[3:])
+            dm._dispatch_buffer(sess._expand_compressed(again))
+        z = dm.status()["z_census"]
+        assert z["fid_repeats"] == len(frames), z
+        assert z["fid_repeats_same"] == len(frames), z
+        assert z["fid_repeats_diff"] == 0, z
+        # Fid reuse: a plain data frame reusing fid 10
+        # with different payload counts diff, with an
+        # example recorded; fid 0 never counts.
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(10, 0x0A, 1, b"P\x36\x02new")))
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(0, 0x0A, 1, b"P\x36\x02zero")))
+        z = dm.status()["z_census"]
+        assert z["fid_repeats_diff"] == 1, z
+        assert z["fid_diff_examples"][0]["fid"] == 10, z
+        assert z["fid_diff_examples"][0]["new_len"] == 6, z
+    finally:
+        sess.close()
+    print("test_compressed_frames inbound fid hash: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -796,6 +861,7 @@ def main():
     test_ack_vs_dedup_census()
     test_outbound_census()
     test_area_loaded_send_headers()
+    test_inbound_fid_hash_census()
     print("test_compressed_frames: PASS")
     return 0
 

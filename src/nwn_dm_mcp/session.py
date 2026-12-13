@@ -304,6 +304,30 @@ class NWNSession:
         self.z_deduped_echo_signatures = 0
         self.z_dedup_fid_min = 0
         self.z_dedup_fid_max = 0
+        # Inbound fid-to-payload-hash census (state-tap
+        # witness 2026-12-12: three limbo entries all
+        # promoted 1->2 server-side, EchoRequest sending
+        # every ~6 s, ticks=0 -- promotion refuted, echo
+        # lost in our receive path amid the dedup storm,
+        # fids 3-16 repeating, last_ack frozen). Is a
+        # repeated fid a true retransmit (identical
+        # payload) or the server reusing the fid for new
+        # content that dedup then swallows as seen?
+        # Every fid-bearing frame the expander walk
+        # touches is hashed (crc32 + length, payload
+        # only -- the 0x40 retransmit bit is header);
+        # repeats split same vs diff. diff>0 on limbo =
+        # fid reuse eating new bundles; diff=0 = true
+        # retransmits, echo never rides a deduped fid.
+        # First hash per fid kept, bounded FIFO 4096;
+        # diff examples capped at 16.
+        self._fid_hash = {}
+        self._fid_hash_order = deque()
+        self.z_fid_frames = 0
+        self.z_fid_repeats = 0
+        self.z_fid_repeats_same = 0
+        self.z_fid_repeats_diff = 0
+        self.z_fid_diff_examples = []
 
     @property
     def local_port(self) -> int:
@@ -478,6 +502,8 @@ class NWNSession:
                 self._z_ack_pending.append(fid)
                 self.z_ack_fids_noted += 1
             payload = buf[pos + 12:pos + 12 + plen]
+            if fid:
+                self._note_fid_hash(fid, base, payload)
             if base == 0x0F and len(payload) >= 4:
                 if out is None:
                     out = bytearray(buf[:pos])
@@ -567,6 +593,41 @@ class NWNSession:
             return buf
         out += buf[pos:]
         return bytes(out)
+
+    def _note_fid_hash(self, fid, base, payload):
+        """Inbound fid census (see __init__): first
+        payload hash per fid wins; a repeat with a
+        different hash is fid reuse for new content."""
+        if not hasattr(self, "z_fid_frames"):
+            # __new__-constructed sessions in tests.
+            self._fid_hash = {}
+            self._fid_hash_order = deque()
+            self.z_fid_frames = 0
+            self.z_fid_repeats = 0
+            self.z_fid_repeats_same = 0
+            self.z_fid_repeats_diff = 0
+            self.z_fid_diff_examples = []
+        self.z_fid_frames += 1
+        sig = (zlib.crc32(payload), len(payload))
+        first = self._fid_hash.get(fid)
+        if first is None:
+            self._fid_hash[fid] = sig
+            self._fid_hash_order.append(fid)
+            while len(self._fid_hash_order) > 4096:
+                old = self._fid_hash_order.popleft()
+                self._fid_hash.pop(old, None)
+            return
+        self.z_fid_repeats += 1
+        if first == sig:
+            self.z_fid_repeats_same += 1
+        else:
+            self.z_fid_repeats_diff += 1
+            if len(self.z_fid_diff_examples) < 16:
+                self.z_fid_diff_examples.append({
+                    "fid": fid,
+                    "base": f"0x{base:02x}",
+                    "first_len": first[1],
+                    "new_len": sig[1]})
 
     def drain_ack_fids(self):
         """Fids the expander consumed since the last
@@ -664,7 +725,10 @@ def _empty_z_census():
             "ack_fids_noted": 0,
             "deduped_echo_signatures": 0,
             "dedup_fid_min": 0, "dedup_fid_max": 0,
-            "last_ack": 0xFFFF, "ack_frames_sent": 0}
+            "last_ack": 0xFFFF, "ack_frames_sent": 0,
+            "fid_frames": 0, "fid_repeats": 0,
+            "fid_repeats_same": 0, "fid_repeats_diff": 0,
+            "fid_diff_examples": []}
 
 
 class DMSession:
@@ -1246,7 +1310,15 @@ class DMSession:
                 "dedup_fid_max":
                     self._sess.z_dedup_fid_max,
                 "last_ack": self._last_ack,
-                "ack_frames_sent": self.ack_frames_sent}
+                "ack_frames_sent": self.ack_frames_sent,
+                "fid_frames": self._sess.z_fid_frames,
+                "fid_repeats": self._sess.z_fid_repeats,
+                "fid_repeats_same":
+                    self._sess.z_fid_repeats_same,
+                "fid_repeats_diff":
+                    self._sess.z_fid_repeats_diff,
+                "fid_diff_examples": list(
+                    self._sess.z_fid_diff_examples)}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
