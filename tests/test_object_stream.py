@@ -101,7 +101,26 @@ def main():
     recs = parse_object_update(SELF_SYNC_OBS)
     assert recs == [{"kind": "player_update",
                      "object_id": OBSERVER,
-                     "wire_oid": 0xFFFFFFCF}], recs
+                     "wire_oid": 0xFFFFFFCF,
+                     "rest_len": 8,
+                     "rest_hex": "0001014424000000"}], recs
+
+    # #39 blind spot (2026-12-14): a record bundled
+    # AFTER a PlayerUpdate in the same (5, 1) used to
+    # vanish - the walk broke at 0x49 and scanned the
+    # remainder only for repository G-records. The
+    # remainder is now retained whole as rest_hex, so
+    # the bundled bytes (here a synthetic 0x41 stand-in
+    # Add trailing the plain body) survive as witness.
+    bundled = (SELF_SYNC_OBS[:-1]
+               + bytes.fromhex("41efbeadde0102")
+               + SELF_SYNC_OBS[-1:])
+    recs = parse_object_update(bundled)
+    assert len(recs) == 1, recs
+    assert recs[0]["kind"] == "player_update", recs
+    assert recs[0]["rest_hex"].endswith(
+        "41efbeadde0102"), recs
+    assert recs[0]["rest_len"] == 8 + 7, recs
 
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",

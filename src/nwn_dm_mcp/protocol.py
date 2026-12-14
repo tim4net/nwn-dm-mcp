@@ -1059,7 +1059,13 @@ def parse_object_update(payload: bytes):
         {"kind": "update_object", "object_id", "wire_oid",
          "mask", "position": (x, y) | None,
          "target": (x, y) | None}
-        {"kind": "player_update", "object_id", "wire_oid"}
+        {"kind": "player_update", "object_id", "wire_oid",
+         "rest_len", "rest_hex"}  (rest = every byte after
+         the subject oid, before the trailing bit byte:
+         the undecoded PlayerUpdate body PLUS anything
+         bundled after it in the same message, retained
+         whole so a record riding after a PlayerUpdate
+         cannot vanish - #39 blind spot, 2026-12-14)
         {"kind": "repository_items", "record_type",
          "tail_len", "tail_hex", "strings", "items"}
          (0x47 'G<tag><op>' contents records, decoded
@@ -1148,17 +1154,26 @@ def parse_object_update(payload: bytes):
             # length is unpinned, so the remainder is
             # scanned for repository G-records (signature
             # + oid/grid sanity in parse_repository_items)
-            # rather than walked; anything else in the
-            # remainder stays undecoded, as before.
+            # rather than walked. Anything else in the
+            # remainder is retained whole on the
+            # player_update record (rest_hex): until
+            # 2026-12-14 it vanished, so a spawn Add
+            # bundled after a PlayerUpdate would have
+            # left no witness at all (#39 blind spot,
+            # proven synthetic). Body-vs-bundled-record
+            # split still needs the PlayerUpdate body
+            # length pinned; rest_hex is the fixture.
             if pos + 5 > end:
                 records.append(tail(pos))
                 break
             (wire,) = struct.unpack_from("<I", body, pos + 1)
+            rest = body[pos + 5:end]
             records.append({
                 "kind": "player_update",
                 "object_id": wire & 0x7FFFFFFF,
-                "wire_oid": wire})
-            rest = body[pos + 5:end]
+                "wire_oid": wire,
+                "rest_len": len(rest),
+                "rest_hex": rest.hex()})
             items = parse_repository_items(rest)
             if items is not None:
                 records.append({

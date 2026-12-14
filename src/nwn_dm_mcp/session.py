@@ -460,6 +460,12 @@ class DMSession:
         # = the server never sent it (replication gate).
         self.object_stream_unparsed = {}
         self.object_stream_unparsed_samples = deque(maxlen=10)
+        # Post-PlayerUpdate remainders (#39 witness):
+        # last few rest_hex samples, so a record bundled
+        # after a 0x49 in the same (5, 1) is diffable
+        # against the plain PlayerUpdate body shapes.
+        self.object_stream_player_update_samples = \
+            deque(maxlen=10)
         # Latest decoded (5, 1) repository contents
         # (store/container open): {"received_at", "items"}
         # with item oids from parse_repository_items.
@@ -576,6 +582,12 @@ class DMSession:
         # = the server never sent it (replication gate).
         self.object_stream_unparsed = {}
         self.object_stream_unparsed_samples = deque(maxlen=10)
+        # Post-PlayerUpdate remainders (#39 witness):
+        # last few rest_hex samples, so a record bundled
+        # after a 0x49 in the same (5, 1) is diffable
+        # against the plain PlayerUpdate body shapes.
+        self.object_stream_player_update_samples = \
+            deque(maxlen=10)
         # Latest decoded (5, 1) repository contents
         # (store/container open): {"received_at", "items"}
         # with item oids from parse_repository_items.
@@ -1278,6 +1290,15 @@ class DMSession:
                                 "strings": rec.get(
                                     "strings", [])})
                         continue
+                    if rec["kind"] == "player_update":
+                        self.object_stream_player_update_samples\
+                            .append({
+                                "received_at": now,
+                                "object_id": rec["object_id"],
+                                "rest_len": rec.get(
+                                    "rest_len", 0),
+                                "rest_hex": rec.get(
+                                    "rest_hex", "")})
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
                         entry = self.object_stream.get(oid)
@@ -1474,6 +1495,13 @@ class DMSession:
                 "strings": e.get("strings", []),
                 "age_s": round(now - e["received_at"], 1)}
                 for e in self.object_stream_unparsed_samples]
+            player_update_samples = [{
+                "object_id": e["object_id"],
+                "rest_len": e["rest_len"],
+                "rest_hex": e["rest_hex"],
+                "age_s": round(now - e["received_at"], 1)}
+                for e in
+                self.object_stream_player_update_samples]
         return {
             "state": self.state,
             "server_name": self.server_name,
@@ -1504,6 +1532,8 @@ class DMSession:
                        "unparsed_tails_5_1": unparsed,
                        "unparsed_tail_samples":
                            unparsed_samples,
+                       "player_update_rest_samples":
+                           player_update_samples,
                        "repository_items": (
                            {"age_s": round(
                                now - self.repository_items[
