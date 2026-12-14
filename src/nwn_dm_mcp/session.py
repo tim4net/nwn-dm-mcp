@@ -1298,7 +1298,12 @@ class DMSession:
                                 "rest_len": rec.get(
                                     "rest_len", 0),
                                 "rest_hex": rec.get(
-                                    "rest_hex", "")})
+                                    "rest_hex", ""),
+                                "mask": rec.get("mask"),
+                                "body_len": rec.get(
+                                    "body_len"),
+                                "bundled_hex": rec.get(
+                                    "bundled_hex")})
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
                         entry = self.object_stream.get(oid)
@@ -1499,6 +1504,9 @@ class DMSession:
                 "object_id": e["object_id"],
                 "rest_len": e["rest_len"],
                 "rest_hex": e["rest_hex"],
+                "mask": e.get("mask"),
+                "body_len": e.get("body_len"),
+                "bundled_hex": e.get("bundled_hex"),
                 "age_s": round(now - e["received_at"], 1)}
                 for e in
                 self.object_stream_player_update_samples]
