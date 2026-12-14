@@ -1,0 +1,1870 @@
+Disassembly of section .text:
+
+00000000005ab360 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)>:
+  5ab360:	55                   	push   %rbp
+  5ab361:	48 89 e5             	mov    %rsp,%rbp
+  5ab364:	41 57                	push   %r15
+  5ab366:	41 56                	push   %r14
+  5ab368:	41 55                	push   %r13
+  5ab36a:	41 54                	push   %r12
+  5ab36c:	45 89 c6             	mov    %r8d,%r14d
+  5ab36f:	53                   	push   %rbx
+  5ab370:	48 89 fb             	mov    %rdi,%rbx
+  5ab373:	48 81 ec a8 00 00 00 	sub    $0xa8,%rsp
+  5ab37a:	48 89 bd 70 ff ff ff 	mov    %rdi,-0x90(%rbp)
+  5ab381:	48 89 f7             	mov    %rsi,%rdi
+  5ab384:	48 89 b5 38 ff ff ff 	mov    %rsi,-0xc8(%rbp)
+  5ab38b:	48 89 95 78 ff ff ff 	mov    %rdx,-0x88(%rbp)
+  5ab392:	48 89 8d 30 ff ff ff 	mov    %rcx,-0xd0(%rbp)
+  5ab399:	44 89 85 54 ff ff ff 	mov    %r8d,-0xac(%rbp)
+  5ab3a0:	64 48 8b 04 25 28 00 	mov    %fs:0x28,%rax
+  5ab3a7:	00 00 
+  5ab3a9:	48 89 45 c8          	mov    %rax,-0x38(%rbp)
+  5ab3ad:	31 c0                	xor    %eax,%eax
+  5ab3af:	e8 cc 83 fe ff       	call   593780 <CNWSPlayer::GetGameObject()>
+  5ab3b4:	48 8b 10             	mov    (%rax),%rdx
+  5ab3b7:	48 89 c7             	mov    %rax,%rdi
+  5ab3ba:	ff 52 68             	call   *0x68(%rdx)
+  5ab3bd:	48 85 c0             	test   %rax,%rax
+  5ab3c0:	0f 84 41 0f 00 00    	je     5ac307 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfa7>
+  5ab3c6:	49 89 c7             	mov    %rax,%r15
+  5ab3c9:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ab3ce:	be 49 00 00 00       	mov    $0x49,%esi
+  5ab3d3:	48 89 df             	mov    %rbx,%rdi
+  5ab3d6:	e8 95 ee e4 ff       	call   3fa270 <CNWMessage::WriteCHAR(char, int)>
+  5ab3db:	41 8b 77 08          	mov    0x8(%r15),%esi
+  5ab3df:	48 89 df             	mov    %rbx,%rdi
+  5ab3e2:	e8 79 7f f9 ff       	call   543360 <CNWSMessage::WriteOBJECTIDServer(unsigned int)>
+  5ab3e7:	41 0f b7 f6          	movzwl %r14w,%esi
+  5ab3eb:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ab3f0:	48 89 df             	mov    %rbx,%rdi
+  5ab3f3:	e8 58 f0 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ab3f8:	41 83 e6 01          	and    $0x1,%r14d
+  5ab3fc:	0f 85 14 17 00 00    	jne    5acb16 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x17b6>
+  5ab402:	f6 85 54 ff ff ff 02 	testb  $0x2,-0xac(%rbp)
+  5ab409:	0f 85 4b 19 00 00    	jne    5acd5a <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x19fa>
+  5ab40f:	f6 85 54 ff ff ff 08 	testb  $0x8,-0xac(%rbp)
+  5ab416:	0f 85 6c 19 00 00    	jne    5acd88 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1a28>
+  5ab41c:	66 83 bd 54 ff ff ff 	cmpw   $0x0,-0xac(%rbp)
+  5ab423:	00 
+  5ab424:	0f 88 a0 1a 00 00    	js     5aceca <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1b6a>
+  5ab42a:	f6 85 54 ff ff ff 80 	testb  $0x80,-0xac(%rbp)
+  5ab431:	0f 84 89 02 00 00    	je     5ab6c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x360>
+  5ab437:	48 8d 4d c0          	lea    -0x40(%rbp),%rcx
+  5ab43b:	48 8d 55 b0          	lea    -0x50(%rbp),%rdx
+  5ab43f:	31 c0                	xor    %eax,%eax
+  5ab441:	48 89 8d 48 ff ff ff 	mov    %rcx,-0xb8(%rbp)
+  5ab448:	48 89 95 60 ff ff ff 	mov    %rdx,-0xa0(%rbp)
+  5ab44f:	90                   	nop
+  5ab450:	31 db                	xor    %ebx,%ebx
+  5ab452:	c6 04 01 00          	movb   $0x0,(%rcx,%rax,1)
+  5ab456:	66 89 1c 42          	mov    %bx,(%rdx,%rax,2)
+  5ab45a:	48 83 c0 01          	add    $0x1,%rax
+  5ab45e:	48 83 f8 08          	cmp    $0x8,%rax
+  5ab462:	75 ec                	jne    5ab450 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xf0>
+  5ab464:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab46b:	80 bf d8 00 00 00 00 	cmpb   $0x0,0xd8(%rdi)
+  5ab472:	0f 84 12 1e 00 00    	je     5ad28a <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f2a>
+  5ab478:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5ab47f:	45 31 ed             	xor    %r13d,%r13d
+  5ab482:	c6 85 53 ff ff ff 00 	movb   $0x0,-0xad(%rbp)
+  5ab489:	4c 89 bd 58 ff ff ff 	mov    %r15,-0xa8(%rbp)
+  5ab490:	48 05 98 06 00 00    	add    $0x698,%rax
+  5ab496:	48 89 85 40 ff ff ff 	mov    %rax,-0xc0(%rbp)
+  5ab49d:	0f 1f 00             	nopl   (%rax)
+  5ab4a0:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ab4a7:	4c 8b bd 40 ff ff ff 	mov    -0xc0(%rbp),%r15
+  5ab4ae:	45 31 f6             	xor    %r14d,%r14d
+  5ab4b1:	44 89 ad 68 ff ff ff 	mov    %r13d,-0x98(%rbp)
+  5ab4b8:	42 0f b7 1c 68       	movzwl (%rax,%r13,2),%ebx
+  5ab4bd:	44 89 f0             	mov    %r14d,%eax
+  5ab4c0:	4d 89 fe             	mov    %r15,%r14
+  5ab4c3:	41 89 c7             	mov    %eax,%r15d
+  5ab4c6:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5ab4cd:	00 00 00 
+  5ab4d0:	45 8b 26             	mov    (%r14),%r12d
+  5ab4d3:	8b b5 68 ff ff ff    	mov    -0x98(%rbp),%esi
+  5ab4d9:	44 89 fa             	mov    %r15d,%edx
+  5ab4dc:	e8 df 21 f3 ff       	call   4dd6c0 <CNWSCreatureStats::GetNumberMemorizedSpellSlots(unsigned char, unsigned char)>
+  5ab4e1:	44 38 e0             	cmp    %r12b,%al
+  5ab4e4:	74 18                	je     5ab4fe <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x19e>
+  5ab4e6:	b8 01 00 00 00       	mov    $0x1,%eax
+  5ab4eb:	44 89 f9             	mov    %r15d,%ecx
+  5ab4ee:	d3 e0                	shl    %cl,%eax
+  5ab4f0:	09 c3                	or     %eax,%ebx
+  5ab4f2:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ab4f9:	66 42 89 1c 68       	mov    %bx,(%rax,%r13,2)
+  5ab4fe:	48 8b 85 58 ff ff ff 	mov    -0xa8(%rbp),%rax
+  5ab505:	41 83 c7 01          	add    $0x1,%r15d
+  5ab509:	49 83 c6 10          	add    $0x10,%r14
+  5ab50d:	41 83 ff 0a          	cmp    $0xa,%r15d
+  5ab511:	48 8b b8 08 0b 00 00 	mov    0xb08(%rax),%rdi
+  5ab518:	75 b6                	jne    5ab4d0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x170>
+  5ab51a:	66 85 db             	test   %bx,%bx
+  5ab51d:	74 13                	je     5ab532 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1d2>
+  5ab51f:	48 8b 85 48 ff ff ff 	mov    -0xb8(%rbp),%rax
+  5ab526:	80 85 53 ff ff ff 01 	addb   $0x1,-0xad(%rbp)
+  5ab52d:	42 c6 04 28 01       	movb   $0x1,(%rax,%r13,1)
+  5ab532:	0f b6 97 d8 00 00 00 	movzbl 0xd8(%rdi),%edx
+  5ab539:	41 8d 45 01          	lea    0x1(%r13),%eax
+  5ab53d:	49 83 c5 01          	add    $0x1,%r13
+  5ab541:	48 81 85 40 ff ff ff 	addq   $0xa0,-0xc0(%rbp)
+  5ab548:	a0 00 00 00 
+  5ab54c:	39 c2                	cmp    %eax,%edx
+  5ab54e:	0f 8f 4c ff ff ff    	jg     5ab4a0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x140>
+  5ab554:	0f b6 b5 53 ff ff ff 	movzbl -0xad(%rbp),%esi
+  5ab55b:	4c 8b bd 58 ff ff ff 	mov    -0xa8(%rbp),%r15
+  5ab562:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ab569:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ab56e:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ab573:	45 31 ed             	xor    %r13d,%r13d
+  5ab576:	4d 89 ec             	mov    %r13,%r12
+  5ab579:	e8 c2 ea e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ab57e:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ab585:	80 b8 d8 00 00 00 00 	cmpb   $0x0,0xd8(%rax)
+  5ab58c:	48 89 c7             	mov    %rax,%rdi
+  5ab58f:	75 29                	jne    5ab5ba <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x25a>
+  5ab591:	e9 2a 01 00 00       	jmp    5ab6c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x360>
+  5ab596:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5ab59d:	00 00 00 
+  5ab5a0:	0f b6 8f d8 00 00 00 	movzbl 0xd8(%rdi),%ecx
+  5ab5a7:	41 8d 44 24 01       	lea    0x1(%r12),%eax
+  5ab5ac:	49 83 c4 01          	add    $0x1,%r12
+  5ab5b0:	39 c1                	cmp    %eax,%ecx
+  5ab5b2:	89 ca                	mov    %ecx,%edx
+  5ab5b4:	0f 8e a6 00 00 00    	jle    5ab660 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x300>
+  5ab5ba:	48 8b 85 48 ff ff ff 	mov    -0xb8(%rbp),%rax
+  5ab5c1:	44 89 e3             	mov    %r12d,%ebx
+  5ab5c4:	48 89 fe             	mov    %rdi,%rsi
+  5ab5c7:	42 80 3c 20 00       	cmpb   $0x0,(%rax,%r12,1)
+  5ab5cc:	74 d2                	je     5ab5a0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x240>
+  5ab5ce:	4c 8b ad 70 ff ff ff 	mov    -0x90(%rbp),%r13
+  5ab5d5:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ab5da:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ab5df:	44 89 e6             	mov    %r12d,%esi
+  5ab5e2:	4c 89 ef             	mov    %r13,%rdi
+  5ab5e5:	e8 56 ea e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ab5ea:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ab5f1:	4c 89 ef             	mov    %r13,%rdi
+  5ab5f4:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ab5f9:	45 31 ed             	xor    %r13d,%r13d
+  5ab5fc:	46 0f b7 34 60       	movzwl (%rax,%r12,2),%r14d
+  5ab601:	44 89 f6             	mov    %r14d,%esi
+  5ab604:	e8 47 ee e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ab609:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab610:	48 89 fe             	mov    %rdi,%rsi
+  5ab613:	eb 11                	jmp    5ab626 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2c6>
+  5ab615:	0f 1f 00             	nopl   (%rax)
+  5ab618:	41 83 c5 01          	add    $0x1,%r13d
+  5ab61c:	41 83 fd 0a          	cmp    $0xa,%r13d
+  5ab620:	0f 84 7a ff ff ff    	je     5ab5a0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x240>
+  5ab626:	45 0f a3 ee          	bt     %r13d,%r14d
+  5ab62a:	73 ec                	jae    5ab618 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2b8>
+  5ab62c:	44 89 ea             	mov    %r13d,%edx
+  5ab62f:	89 de                	mov    %ebx,%esi
+  5ab631:	e8 8a 20 f3 ff       	call   4dd6c0 <CNWSCreatureStats::GetNumberMemorizedSpellSlots(unsigned char, unsigned char)>
+  5ab636:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ab63d:	0f b6 f0             	movzbl %al,%esi
+  5ab640:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ab645:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ab64a:	e8 f1 e9 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ab64f:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab656:	48 89 fe             	mov    %rdi,%rsi
+  5ab659:	eb bd                	jmp    5ab618 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2b8>
+  5ab65b:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ab660:	84 d2                	test   %dl,%dl
+  5ab662:	48 89 f7             	mov    %rsi,%rdi
+  5ab665:	74 59                	je     5ab6c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x360>
+  5ab667:	4c 8b ad 78 ff ff ff 	mov    -0x88(%rbp),%r13
+  5ab66e:	45 31 e4             	xor    %r12d,%r12d
+  5ab671:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ab678:	31 db                	xor    %ebx,%ebx
+  5ab67a:	eb 0b                	jmp    5ab687 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x327>
+  5ab67c:	0f 1f 40 00          	nopl   0x0(%rax)
+  5ab680:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab687:	89 da                	mov    %ebx,%edx
+  5ab689:	44 89 e6             	mov    %r12d,%esi
+  5ab68c:	e8 2f 20 f3 ff       	call   4dd6c0 <CNWSCreatureStats::GetNumberMemorizedSpellSlots(unsigned char, unsigned char)>
+  5ab691:	89 da                	mov    %ebx,%edx
+  5ab693:	0f b6 c8             	movzbl %al,%ecx
+  5ab696:	44 89 e6             	mov    %r12d,%esi
+  5ab699:	4c 89 ef             	mov    %r13,%rdi
+  5ab69c:	83 c3 01             	add    $0x1,%ebx
+  5ab69f:	e8 0c 2c ff ff       	call   59e2b0 <CNWSPlayerLastUpdateObject::SetNumberMemorizedSpellSlots(unsigned char, unsigned char, unsigned char)>
+  5ab6a4:	83 fb 0a             	cmp    $0xa,%ebx
+  5ab6a7:	75 d7                	jne    5ab680 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x320>
+  5ab6a9:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab6b0:	41 83 c4 01          	add    $0x1,%r12d
+  5ab6b4:	0f b6 87 d8 00 00 00 	movzbl 0xd8(%rdi),%eax
+  5ab6bb:	44 39 e0             	cmp    %r12d,%eax
+  5ab6be:	7f b8                	jg     5ab678 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x318>
+  5ab6c0:	f6 85 54 ff ff ff 10 	testb  $0x10,-0xac(%rbp)
+  5ab6c7:	0f 85 ef 16 00 00    	jne    5acdbc <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1a5c>
+  5ab6cd:	f6 85 54 ff ff ff 20 	testb  $0x20,-0xac(%rbp)
+  5ab6d4:	0f 85 87 10 00 00    	jne    5ac761 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1401>
+  5ab6da:	f6 85 54 ff ff ff 40 	testb  $0x40,-0xac(%rbp)
+  5ab6e1:	0f 84 49 01 00 00    	je     5ab830 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4d0>
+  5ab6e7:	48 8d 4d c0          	lea    -0x40(%rbp),%rcx
+  5ab6eb:	48 8d 55 b0          	lea    -0x50(%rbp),%rdx
+  5ab6ef:	31 c0                	xor    %eax,%eax
+  5ab6f1:	48 89 8d 48 ff ff ff 	mov    %rcx,-0xb8(%rbp)
+  5ab6f8:	48 89 95 60 ff ff ff 	mov    %rdx,-0xa0(%rbp)
+  5ab6ff:	90                   	nop
+  5ab700:	31 f6                	xor    %esi,%esi
+  5ab702:	c6 04 01 00          	movb   $0x0,(%rcx,%rax,1)
+  5ab706:	66 89 34 42          	mov    %si,(%rdx,%rax,2)
+  5ab70a:	48 83 c0 01          	add    $0x1,%rax
+  5ab70e:	48 83 f8 08          	cmp    $0x8,%rax
+  5ab712:	75 ec                	jne    5ab700 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x3a0>
+  5ab714:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab71b:	80 bf d8 00 00 00 00 	cmpb   $0x0,0xd8(%rdi)
+  5ab722:	0f 84 54 1b 00 00    	je     5ad27c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f1c>
+  5ab728:	48 8d 05 81 8e 9a 00 	lea    0x9a8e81(%rip),%rax        # f545b0 <g_pRules>
+  5ab72f:	45 31 f6             	xor    %r14d,%r14d
+  5ab732:	c6 85 40 ff ff ff 00 	movb   $0x0,-0xc0(%rbp)
+  5ab739:	48 89 85 58 ff ff ff 	mov    %rax,-0xa8(%rbp)
+  5ab740:	eb 24                	jmp    5ab766 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x406>
+  5ab742:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+  5ab748:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab74f:	41 8d 46 01          	lea    0x1(%r14),%eax
+  5ab753:	49 83 c6 01          	add    $0x1,%r14
+  5ab757:	0f b6 97 d8 00 00 00 	movzbl 0xd8(%rdi),%edx
+  5ab75e:	39 c2                	cmp    %eax,%edx
+  5ab760:	0f 8e 0a 0e 00 00    	jle    5ac570 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1210>
+  5ab766:	48 8b 85 58 ff ff ff 	mov    -0xa8(%rbp),%rax
+  5ab76d:	44 89 f6             	mov    %r14d,%esi
+  5ab770:	44 89 f3             	mov    %r14d,%ebx
+  5ab773:	4c 8b 20             	mov    (%rax),%r12
+  5ab776:	e8 05 fc f2 ff       	call   4db380 <CNWSCreatureStats::GetClass(unsigned char)>
+  5ab77b:	0f b6 c0             	movzbl %al,%eax
+  5ab77e:	48 69 c0 30 05 00 00 	imul   $0x530,%rax,%rax
+  5ab785:	49 03 84 24 10 01 00 	add    0x110(%r12),%rax
+  5ab78c:	00 
+  5ab78d:	44 8b a8 ec 04 00 00 	mov    0x4ec(%rax),%r13d
+  5ab794:	45 85 ed             	test   %r13d,%r13d
+  5ab797:	75 af                	jne    5ab748 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x3e8>
+  5ab799:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ab7a0:	4c 89 b5 68 ff ff ff 	mov    %r14,-0x98(%rbp)
+  5ab7a7:	46 0f b7 24 70       	movzwl (%rax,%r14,2),%r12d
+  5ab7ac:	45 89 ee             	mov    %r13d,%r14d
+  5ab7af:	90                   	nop
+  5ab7b0:	48 8b bd 78 ff ff ff 	mov    -0x88(%rbp),%rdi
+  5ab7b7:	44 89 f2             	mov    %r14d,%edx
+  5ab7ba:	89 de                	mov    %ebx,%esi
+  5ab7bc:	e8 1f 2e ff ff       	call   59e5e0 <CNWSPlayerLastUpdateObject::GetKnownSpellUsesLeft(unsigned char, unsigned char)>
+  5ab7c1:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ab7c8:	41 89 c5             	mov    %eax,%r13d
+  5ab7cb:	44 89 f2             	mov    %r14d,%edx
+  5ab7ce:	89 de                	mov    %ebx,%esi
+  5ab7d0:	e8 3b 22 f3 ff       	call   4dda10 <CNWSCreatureStats::GetSpellsPerDayLeft(unsigned char, unsigned char)>
+  5ab7d5:	41 38 c5             	cmp    %al,%r13b
+  5ab7d8:	74 20                	je     5ab7fa <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x49a>
+  5ab7da:	44 89 f1             	mov    %r14d,%ecx
+  5ab7dd:	b8 01 00 00 00       	mov    $0x1,%eax
+  5ab7e2:	d3 e0                	shl    %cl,%eax
+  5ab7e4:	48 8b 8d 68 ff ff ff 	mov    -0x98(%rbp),%rcx
+  5ab7eb:	41 09 c4             	or     %eax,%r12d
+  5ab7ee:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ab7f5:	66 44 89 24 48       	mov    %r12w,(%rax,%rcx,2)
+  5ab7fa:	41 83 c6 01          	add    $0x1,%r14d
+  5ab7fe:	41 83 fe 0a          	cmp    $0xa,%r14d
+  5ab802:	75 ac                	jne    5ab7b0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x450>
+  5ab804:	66 45 85 e4          	test   %r12w,%r12w
+  5ab808:	4c 8b b5 68 ff ff ff 	mov    -0x98(%rbp),%r14
+  5ab80f:	0f 84 33 ff ff ff    	je     5ab748 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x3e8>
+  5ab815:	48 8b 85 48 ff ff ff 	mov    -0xb8(%rbp),%rax
+  5ab81c:	80 85 40 ff ff ff 01 	addb   $0x1,-0xc0(%rbp)
+  5ab823:	42 c6 04 30 01       	movb   $0x1,(%rax,%r14,1)
+  5ab828:	e9 1b ff ff ff       	jmp    5ab748 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x3e8>
+  5ab82d:	0f 1f 00             	nopl   (%rax)
+  5ab830:	f7 85 54 ff ff ff 00 	testl  $0x400,-0xac(%rbp)
+  5ab837:	04 00 00 
+  5ab83a:	0f 85 26 10 00 00    	jne    5ac866 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1506>
+  5ab840:	f6 85 54 ff ff ff 04 	testb  $0x4,-0xac(%rbp)
+  5ab847:	0f 84 b1 03 00 00    	je     5abbfe <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x89e>
+  5ab84d:	48 c7 45 90 00 00 00 	movq   $0x0,-0x70(%rbp)
+  5ab854:	00 
+  5ab855:	48 c7 45 98 00 00 00 	movq   $0x0,-0x68(%rbp)
+  5ab85c:	00 
+  5ab85d:	45 31 e4             	xor    %r12d,%r12d
+  5ab860:	48 c7 45 a0 00 00 00 	movq   $0x0,-0x60(%rbp)
+  5ab867:	00 
+  5ab868:	48 c7 45 a8 00 00 00 	movq   $0x0,-0x58(%rbp)
+  5ab86f:	00 
+  5ab870:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ab877:	66 83 78 08 00       	cmpw   $0x0,0x8(%rax)
+  5ab87c:	74 76                	je     5ab8f4 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x594>
+  5ab87e:	4c 8d 6d a0          	lea    -0x60(%rbp),%r13
+  5ab882:	4c 8d 75 90          	lea    -0x70(%rbp),%r14
+  5ab886:	bb 01 00 00 00       	mov    $0x1,%ebx
+  5ab88b:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ab890:	41 0f b7 f4          	movzwl %r12w,%esi
+  5ab894:	48 89 c7             	mov    %rax,%rdi
+  5ab897:	e8 f4 48 f3 ff       	call   4e0190 <CNWSCreatureStats::GetFeat(unsigned short)>
+  5ab89c:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5ab8a3:	8b 51 20             	mov    0x20(%rcx),%edx
+  5ab8a6:	85 d2                	test   %edx,%edx
+  5ab8a8:	0f 8e 12 0b 00 00    	jle    5ac3c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1060>
+  5ab8ae:	48 8b 79 18          	mov    0x18(%rcx),%rdi
+  5ab8b2:	8d 4a ff             	lea    -0x1(%rdx),%ecx
+  5ab8b5:	48 8d 57 02          	lea    0x2(%rdi),%rdx
+  5ab8b9:	48 8d 34 4a          	lea    (%rdx,%rcx,2),%rsi
+  5ab8bd:	31 c9                	xor    %ecx,%ecx
+  5ab8bf:	eb 0b                	jmp    5ab8cc <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x56c>
+  5ab8c1:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ab8c8:	48 83 c2 02          	add    $0x2,%rdx
+  5ab8cc:	66 39 07             	cmp    %ax,(%rdi)
+  5ab8cf:	48 89 d7             	mov    %rdx,%rdi
+  5ab8d2:	0f 44 cb             	cmove  %ebx,%ecx
+  5ab8d5:	48 39 d6             	cmp    %rdx,%rsi
+  5ab8d8:	75 ee                	jne    5ab8c8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x568>
+  5ab8da:	85 c9                	test   %ecx,%ecx
+  5ab8dc:	0f 84 de 0a 00 00    	je     5ac3c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1060>
+  5ab8e2:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ab8e9:	41 83 c4 01          	add    $0x1,%r12d
+  5ab8ed:	66 44 3b 60 08       	cmp    0x8(%rax),%r12w
+  5ab8f2:	72 9c                	jb     5ab890 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x530>
+  5ab8f4:	48 8b 9d 78 ff ff ff 	mov    -0x88(%rbp),%rbx
+  5ab8fb:	48 c7 85 60 ff ff ff 	movq   $0x0,-0xa0(%rbp)
+  5ab902:	00 00 00 00 
+  5ab906:	c7 85 68 ff ff ff 00 	movl   $0x0,-0x98(%rbp)
+  5ab90d:	00 00 00 
+  5ab910:	8b 4b 20             	mov    0x20(%rbx),%ecx
+  5ab913:	85 c9                	test   %ecx,%ecx
+  5ab915:	0f 8e a2 00 00 00    	jle    5ab9bd <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x65d>
+  5ab91b:	48 8d 5d a0          	lea    -0x60(%rbp),%rbx
+  5ab91f:	41 be 01 00 00 00    	mov    $0x1,%r14d
+  5ab925:	48 89 9d 58 ff ff ff 	mov    %rbx,-0xa8(%rbp)
+  5ab92c:	48 8d 5d 90          	lea    -0x70(%rbp),%rbx
+  5ab930:	48 89 9d 48 ff ff ff 	mov    %rbx,-0xb8(%rbp)
+  5ab937:	66 0f 1f 84 00 00 00 	nopw   0x0(%rax,%rax,1)
+  5ab93e:	00 00 
+  5ab940:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5ab947:	45 31 e4             	xor    %r12d,%r12d
+  5ab94a:	31 db                	xor    %ebx,%ebx
+  5ab94c:	66 83 78 08 00       	cmpw   $0x0,0x8(%rax)
+  5ab951:	48 8b 51 18          	mov    0x18(%rcx),%rdx
+  5ab955:	48 8b 8d 60 ff ff ff 	mov    -0xa0(%rbp),%rcx
+  5ab95c:	44 0f b7 2c 0a       	movzwl (%rdx,%rcx,1),%r13d
+  5ab961:	0f 84 e9 0a 00 00    	je     5ac450 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x10f0>
+  5ab967:	66 0f 1f 84 00 00 00 	nopw   0x0(%rax,%rax,1)
+  5ab96e:	00 00 
+  5ab970:	0f b7 f3             	movzwl %bx,%esi
+  5ab973:	48 89 c7             	mov    %rax,%rdi
+  5ab976:	e8 15 48 f3 ff       	call   4e0190 <CNWSCreatureStats::GetFeat(unsigned short)>
+  5ab97b:	66 41 39 c5          	cmp    %ax,%r13w
+  5ab97f:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ab986:	45 0f 44 e6          	cmove  %r14d,%r12d
+  5ab98a:	83 c3 01             	add    $0x1,%ebx
+  5ab98d:	66 3b 58 08          	cmp    0x8(%rax),%bx
+  5ab991:	72 dd                	jb     5ab970 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x610>
+  5ab993:	45 85 e4             	test   %r12d,%r12d
+  5ab996:	0f 84 b4 0a 00 00    	je     5ac450 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x10f0>
+  5ab99c:	48 8b 9d 78 ff ff ff 	mov    -0x88(%rbp),%rbx
+  5ab9a3:	83 85 68 ff ff ff 01 	addl   $0x1,-0x98(%rbp)
+  5ab9aa:	8b 8d 68 ff ff ff    	mov    -0x98(%rbp),%ecx
+  5ab9b0:	48 83 85 60 ff ff ff 	addq   $0x2,-0xa0(%rbp)
+  5ab9b7:	02 
+  5ab9b8:	3b 4b 20             	cmp    0x20(%rbx),%ecx
+  5ab9bb:	7c 83                	jl     5ab940 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x5e0>
+  5ab9bd:	45 31 e4             	xor    %r12d,%r12d
+  5ab9c0:	66 83 78 28 00       	cmpw   $0x0,0x28(%rax)
+  5ab9c5:	74 75                	je     5aba3c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x6dc>
+  5ab9c7:	4c 8d 6d a0          	lea    -0x60(%rbp),%r13
+  5ab9cb:	4c 8d 75 90          	lea    -0x70(%rbp),%r14
+  5ab9cf:	bb 01 00 00 00       	mov    $0x1,%ebx
+  5ab9d4:	0f 1f 40 00          	nopl   0x0(%rax)
+  5ab9d8:	41 0f b7 f4          	movzwl %r12w,%esi
+  5ab9dc:	48 89 c7             	mov    %rax,%rdi
+  5ab9df:	e8 6c 48 f3 ff       	call   4e0250 <CNWSCreatureStats::GetBonusFeat(unsigned short)>
+  5ab9e4:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5ab9eb:	8b 51 30             	mov    0x30(%rcx),%edx
+  5ab9ee:	85 d2                	test   %edx,%edx
+  5ab9f0:	0f 8e 2a 0a 00 00    	jle    5ac420 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x10c0>
+  5ab9f6:	48 8b 79 28          	mov    0x28(%rcx),%rdi
+  5ab9fa:	8d 4a ff             	lea    -0x1(%rdx),%ecx
+  5ab9fd:	48 8d 57 02          	lea    0x2(%rdi),%rdx
+  5aba01:	48 8d 34 4a          	lea    (%rdx,%rcx,2),%rsi
+  5aba05:	31 c9                	xor    %ecx,%ecx
+  5aba07:	eb 0b                	jmp    5aba14 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x6b4>
+  5aba09:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5aba10:	48 83 c2 02          	add    $0x2,%rdx
+  5aba14:	66 39 07             	cmp    %ax,(%rdi)
+  5aba17:	48 89 d7             	mov    %rdx,%rdi
+  5aba1a:	0f 44 cb             	cmove  %ebx,%ecx
+  5aba1d:	48 39 d6             	cmp    %rdx,%rsi
+  5aba20:	75 ee                	jne    5aba10 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x6b0>
+  5aba22:	85 c9                	test   %ecx,%ecx
+  5aba24:	0f 84 f6 09 00 00    	je     5ac420 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x10c0>
+  5aba2a:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5aba31:	41 83 c4 01          	add    $0x1,%r12d
+  5aba35:	66 44 3b 60 28       	cmp    0x28(%rax),%r12w
+  5aba3a:	72 9c                	jb     5ab9d8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x678>
+  5aba3c:	48 8b 9d 78 ff ff ff 	mov    -0x88(%rbp),%rbx
+  5aba43:	48 c7 85 68 ff ff ff 	movq   $0x0,-0x98(%rbp)
+  5aba4a:	00 00 00 00 
+  5aba4e:	8b 53 30             	mov    0x30(%rbx),%edx
+  5aba51:	85 d2                	test   %edx,%edx
+  5aba53:	0f 8e a7 00 00 00    	jle    5abb00 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x7a0>
+  5aba59:	48 8d 5d a0          	lea    -0x60(%rbp),%rbx
+  5aba5d:	48 8d 4d 90          	lea    -0x70(%rbp),%rcx
+  5aba61:	41 be 01 00 00 00    	mov    $0x1,%r14d
+  5aba67:	48 89 9d 60 ff ff ff 	mov    %rbx,-0xa0(%rbp)
+  5aba6e:	48 89 8d 58 ff ff ff 	mov    %rcx,-0xa8(%rbp)
+  5aba75:	0f 1f 00             	nopl   (%rax)
+  5aba78:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5aba7f:	45 31 e4             	xor    %r12d,%r12d
+  5aba82:	31 db                	xor    %ebx,%ebx
+  5aba84:	66 83 78 28 00       	cmpw   $0x0,0x28(%rax)
+  5aba89:	48 8b 51 28          	mov    0x28(%rcx),%rdx
+  5aba8d:	48 8b 8d 68 ff ff ff 	mov    -0x98(%rbp),%rcx
+  5aba94:	44 0f b7 2c 4a       	movzwl (%rdx,%rcx,2),%r13d
+  5aba99:	0f 84 51 09 00 00    	je     5ac3f0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1090>
+  5aba9f:	90                   	nop
+  5abaa0:	0f b7 f3             	movzwl %bx,%esi
+  5abaa3:	48 89 c7             	mov    %rax,%rdi
+  5abaa6:	e8 a5 47 f3 ff       	call   4e0250 <CNWSCreatureStats::GetBonusFeat(unsigned short)>
+  5abaab:	66 41 39 c5          	cmp    %ax,%r13w
+  5abaaf:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5abab6:	45 0f 44 e6          	cmove  %r14d,%r12d
+  5ababa:	83 c3 01             	add    $0x1,%ebx
+  5ababd:	66 3b 58 28          	cmp    0x28(%rax),%bx
+  5abac1:	72 dd                	jb     5abaa0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x740>
+  5abac3:	45 85 e4             	test   %r12d,%r12d
+  5abac6:	0f 84 24 09 00 00    	je     5ac3f0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1090>
+  5abacc:	48 8b 8d 68 ff ff ff 	mov    -0x98(%rbp),%rcx
+  5abad3:	89 c8                	mov    %ecx,%eax
+  5abad5:	48 83 c1 01          	add    $0x1,%rcx
+  5abad9:	48 89 8d 68 ff ff ff 	mov    %rcx,-0x98(%rbp)
+  5abae0:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5abae7:	83 c0 01             	add    $0x1,%eax
+  5abaea:	39 41 30             	cmp    %eax,0x30(%rcx)
+  5abaed:	7e 11                	jle    5abb00 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x7a0>
+  5abaef:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5abaf6:	eb 80                	jmp    5aba78 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x718>
+  5abaf8:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5abaff:	00 
+  5abb00:	0f b7 75 a8          	movzwl -0x58(%rbp),%esi
+  5abb04:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abb0b:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abb10:	e8 3b e9 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abb15:	8b 45 a8             	mov    -0x58(%rbp),%eax
+  5abb18:	85 c0                	test   %eax,%eax
+  5abb1a:	7e 41                	jle    5abb5d <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x7fd>
+  5abb1c:	31 db                	xor    %ebx,%ebx
+  5abb1e:	66 90                	xchg   %ax,%ax
+  5abb20:	48 8b 45 a0          	mov    -0x60(%rbp),%rax
+  5abb24:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5abb2b:	ba 08 00 00 00       	mov    $0x8,%edx
+  5abb30:	0f be 34 18          	movsbl (%rax,%rbx,1),%esi
+  5abb34:	4c 89 f7             	mov    %r14,%rdi
+  5abb37:	e8 34 e7 e4 ff       	call   3fa270 <CNWMessage::WriteCHAR(char, int)>
+  5abb3c:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+  5abb40:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abb45:	4c 89 f7             	mov    %r14,%rdi
+  5abb48:	0f b7 34 58          	movzwl (%rax,%rbx,2),%esi
+  5abb4c:	e8 ff e8 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abb51:	8d 43 01             	lea    0x1(%rbx),%eax
+  5abb54:	48 83 c3 01          	add    $0x1,%rbx
+  5abb58:	39 45 a8             	cmp    %eax,-0x58(%rbp)
+  5abb5b:	7f c3                	jg     5abb20 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x7c0>
+  5abb5d:	4d 8b a7 08 0b 00 00 	mov    0xb08(%r15),%r12
+  5abb64:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abb6b:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abb70:	41 0f b7 74 24 18    	movzwl 0x18(%r12),%esi
+  5abb76:	e8 d5 e8 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abb7b:	41 8b 44 24 18       	mov    0x18(%r12),%eax
+  5abb80:	85 c0                	test   %eax,%eax
+  5abb82:	7e 68                	jle    5abbec <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x88c>
+  5abb84:	31 db                	xor    %ebx,%ebx
+  5abb86:	45 31 ed             	xor    %r13d,%r13d
+  5abb89:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5abb90:	49 8b 44 24 10       	mov    0x10(%r12),%rax
+  5abb95:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5abb9c:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abba1:	48 8b 04 18          	mov    (%rax,%rbx,1),%rax
+  5abba5:	4c 89 f7             	mov    %r14,%rdi
+  5abba8:	0f b7 30             	movzwl (%rax),%esi
+  5abbab:	e8 a0 e8 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abbb0:	49 8b 44 24 10       	mov    0x10(%r12),%rax
+  5abbb5:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5abbbc:	48 8b 04 18          	mov    (%rax,%rbx,1),%rax
+  5abbc0:	0f b7 30             	movzwl (%rax),%esi
+  5abbc3:	e8 38 f5 f3 ff       	call   4eb100 <CNWSCreatureStats::GetFeatRemainingUses(unsigned short)>
+  5abbc8:	0f b6 f0             	movzbl %al,%esi
+  5abbcb:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5abbd0:	ba 08 00 00 00       	mov    $0x8,%edx
+  5abbd5:	4c 89 f7             	mov    %r14,%rdi
+  5abbd8:	e8 63 e4 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5abbdd:	41 83 c5 01          	add    $0x1,%r13d
+  5abbe1:	48 83 c3 08          	add    $0x8,%rbx
+  5abbe5:	45 3b 6c 24 18       	cmp    0x18(%r12),%r13d
+  5abbea:	7c a4                	jl     5abb90 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x830>
+  5abbec:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5abbf0:	e8 4b b7 c3 ff       	call   1e7340 <free@plt>
+  5abbf5:	48 8b 7d 90          	mov    -0x70(%rbp),%rdi
+  5abbf9:	e8 42 b7 c3 ff       	call   1e7340 <free@plt>
+  5abbfe:	f7 85 54 ff ff ff 00 	testl  $0x200,-0xac(%rbp)
+  5abc05:	02 00 00 
+  5abc08:	0f 85 90 0c 00 00    	jne    5ac89e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x153e>
+  5abc0e:	f7 85 54 ff ff ff 00 	testl  $0x100,-0xac(%rbp)
+  5abc15:	01 00 00 
+  5abc18:	0f 84 86 02 00 00    	je     5abea4 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xb44>
+  5abc1e:	49 8d 87 94 05 00 00 	lea    0x594(%r15),%rax
+  5abc25:	4d 8d b7 ac 06 00 00 	lea    0x6ac(%r15),%r14
+  5abc2c:	48 8d 4d a0          	lea    -0x60(%rbp),%rcx
+  5abc30:	4c 89 bd 60 ff ff ff 	mov    %r15,-0xa0(%rbp)
+  5abc37:	48 c7 45 90 00 00 00 	movq   $0x0,-0x70(%rbp)
+  5abc3e:	00 
+  5abc3f:	31 db                	xor    %ebx,%ebx
+  5abc41:	48 89 85 68 ff ff ff 	mov    %rax,-0x98(%rbp)
+  5abc48:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5abc4f:	4d 89 f7             	mov    %r14,%r15
+  5abc52:	48 c7 45 98 00 00 00 	movq   $0x0,-0x68(%rbp)
+  5abc59:	00 
+  5abc5a:	48 c7 45 a0 00 00 00 	movq   $0x0,-0x60(%rbp)
+  5abc61:	00 
+  5abc62:	49 89 ce             	mov    %rcx,%r14
+  5abc65:	48 c7 45 a8 00 00 00 	movq   $0x0,-0x58(%rbp)
+  5abc6c:	00 
+  5abc6d:	4c 8d 68 58          	lea    0x58(%rax),%r13
+  5abc71:	48 8d 45 90          	lea    -0x70(%rbp),%rax
+  5abc75:	4c 89 ad 58 ff ff ff 	mov    %r13,-0xa8(%rbp)
+  5abc7c:	49 89 c4             	mov    %rax,%r12
+  5abc7f:	90                   	nop
+  5abc80:	41 0f b7 75 00       	movzwl 0x0(%r13),%esi
+  5abc85:	66 83 fe ff          	cmp    $0xffff,%si
+  5abc89:	74 3d                	je     5abcc8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x968>
+  5abc8b:	41 0f b7 55 02       	movzwl 0x2(%r13),%edx
+  5abc90:	48 8b 85 68 ff ff ff 	mov    -0x98(%rbp),%rax
+  5abc97:	eb 14                	jmp    5abcad <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x94d>
+  5abc99:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5abca0:	48 83 c0 1c          	add    $0x1c,%rax
+  5abca4:	49 39 c7             	cmp    %rax,%r15
+  5abca7:	0f 84 93 06 00 00    	je     5ac340 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfe0>
+  5abcad:	66 39 50 02          	cmp    %dx,0x2(%rax)
+  5abcb1:	75 ed                	jne    5abca0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x940>
+  5abcb3:	66 3b 30             	cmp    (%rax),%si
+  5abcb6:	75 e8                	jne    5abca0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x940>
+  5abcb8:	41 0f b7 4d 04       	movzwl 0x4(%r13),%ecx
+  5abcbd:	66 39 48 04          	cmp    %cx,0x4(%rax)
+  5abcc1:	75 dd                	jne    5abca0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x940>
+  5abcc3:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5abcc8:	83 c3 01             	add    $0x1,%ebx
+  5abccb:	49 83 c5 1c          	add    $0x1c,%r13
+  5abccf:	83 fb 0a             	cmp    $0xa,%ebx
+  5abcd2:	75 ac                	jne    5abc80 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x920>
+  5abcd4:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5abcdb:	4c 8b bd 60 ff ff ff 	mov    -0xa0(%rbp),%r15
+  5abce2:	31 db                	xor    %ebx,%ebx
+  5abce4:	4c 8b a5 68 ff ff ff 	mov    -0x98(%rbp),%r12
+  5abceb:	4c 8b ad 58 ff ff ff 	mov    -0xa8(%rbp),%r13
+  5abcf2:	4c 8d b0 70 01 00 00 	lea    0x170(%rax),%r14
+  5abcf9:	48 8d 45 90          	lea    -0x70(%rbp),%rax
+  5abcfd:	48 89 85 60 ff ff ff 	mov    %rax,-0xa0(%rbp)
+  5abd04:	48 8d 45 a0          	lea    -0x60(%rbp),%rax
+  5abd08:	48 89 85 58 ff ff ff 	mov    %rax,-0xa8(%rbp)
+  5abd0f:	90                   	nop
+  5abd10:	41 0f b7 34 24       	movzwl (%r12),%esi
+  5abd15:	66 83 fe ff          	cmp    $0xffff,%si
+  5abd19:	74 3d                	je     5abd58 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9f8>
+  5abd1b:	41 0f b7 54 24 02    	movzwl 0x2(%r12),%edx
+  5abd21:	4c 89 e8             	mov    %r13,%rax
+  5abd24:	eb 17                	jmp    5abd3d <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9dd>
+  5abd26:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5abd2d:	00 00 00 
+  5abd30:	48 83 c0 1c          	add    $0x1c,%rax
+  5abd34:	49 39 c6             	cmp    %rax,%r14
+  5abd37:	0f 84 33 06 00 00    	je     5ac370 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1010>
+  5abd3d:	66 3b 50 02          	cmp    0x2(%rax),%dx
+  5abd41:	75 ed                	jne    5abd30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9d0>
+  5abd43:	66 3b 30             	cmp    (%rax),%si
+  5abd46:	75 e8                	jne    5abd30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9d0>
+  5abd48:	0f b7 48 04          	movzwl 0x4(%rax),%ecx
+  5abd4c:	66 41 39 4c 24 04    	cmp    %cx,0x4(%r12)
+  5abd52:	75 dc                	jne    5abd30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9d0>
+  5abd54:	0f 1f 40 00          	nopl   0x0(%rax)
+  5abd58:	83 c3 01             	add    $0x1,%ebx
+  5abd5b:	49 83 c4 1c          	add    $0x1c,%r12
+  5abd5f:	83 fb 0a             	cmp    $0xa,%ebx
+  5abd62:	75 ac                	jne    5abd10 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9b0>
+  5abd64:	0f b6 75 98          	movzbl -0x68(%rbp),%esi
+  5abd68:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abd6f:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5abd74:	ba 08 00 00 00       	mov    $0x8,%edx
+  5abd79:	e8 c2 e2 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5abd7e:	8b 45 98             	mov    -0x68(%rbp),%eax
+  5abd81:	85 c0                	test   %eax,%eax
+  5abd83:	0f 8e 09 01 00 00    	jle    5abe92 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xb32>
+  5abd89:	31 db                	xor    %ebx,%ebx
+  5abd8b:	4c 8d 35 40 72 5a 00 	lea    0x5a7240(%rip),%r14        # b52fd2 <typeinfo name for std::_Sp_counted_ptr_inplace<SqlQueryEngineStructureShared, std::allocator<SqlQueryEngineStructureShared>, (__gnu_cxx::_Lock_policy)2>+0x552>
+  5abd92:	4c 8d 2d 9f 7f 59 00 	lea    0x597f9f(%rip),%r13        # b43d38 <typeinfo name for CNWSPlayerTURD+0x88>
+  5abd99:	eb 58                	jmp    5abdf3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa93>
+  5abd9b:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5abda0:	3c 53                	cmp    $0x53,%al
+  5abda2:	0f 84 60 09 00 00    	je     5ac708 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x13a8>
+  5abda8:	3c 41                	cmp    $0x41,%al
+  5abdaa:	0f 84 d0 06 00 00    	je     5ac480 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1120>
+  5abdb0:	41 56                	push   %r14
+  5abdb2:	4c 8d 0d 97 f8 55 00 	lea    0x55f897(%rip),%r9        # b0b650 <typeinfo name for SimplyCopyingHttpBufferReceiver+0x50>
+  5abdb9:	41 55                	push   %r13
+  5abdbb:	48 8d 0d 13 7f 59 00 	lea    0x597f13(%rip),%rcx        # b43cd5 <typeinfo name for CNWSPlayerTURD+0x25>
+  5abdc2:	48 8d 15 37 88 59 00 	lea    0x598837(%rip),%rdx        # b44600 <typeinfo name for CNWSPlayerTURD+0x950>
+  5abdc9:	41 b8 2f 1f 00 00    	mov    $0x1f2f,%r8d
+  5abdcf:	be 07 00 00 00       	mov    $0x7,%esi
+  5abdd4:	bf 03 00 00 00       	mov    $0x3,%edi
+  5abdd9:	31 c0                	xor    %eax,%eax
+  5abddb:	e8 a0 41 c7 ff       	call   21ff80 <ExoLog::Emit(LogSeverity, LogCategory, char const*, char const*, int, char const*, ...)>
+  5abde0:	41 5c                	pop    %r12
+  5abde2:	58                   	pop    %rax
+  5abde3:	8d 43 01             	lea    0x1(%rbx),%eax
+  5abde6:	48 83 c3 01          	add    $0x1,%rbx
+  5abdea:	39 45 98             	cmp    %eax,-0x68(%rbp)
+  5abded:	0f 8e 9f 00 00 00    	jle    5abe92 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xb32>
+  5abdf3:	48 8b 45 a0          	mov    -0x60(%rbp),%rax
+  5abdf7:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abdfe:	ba 08 00 00 00       	mov    $0x8,%edx
+  5abe03:	44 0f b6 24 18       	movzbl (%rax,%rbx,1),%r12d
+  5abe08:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+  5abe0c:	0f be 34 18          	movsbl (%rax,%rbx,1),%esi
+  5abe10:	e8 5b e4 e4 ff       	call   3fa270 <CNWMessage::WriteCHAR(char, int)>
+  5abe15:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+  5abe19:	0f b6 04 18          	movzbl (%rax,%rbx,1),%eax
+  5abe1d:	3c 44                	cmp    $0x44,%al
+  5abe1f:	0f 85 7b ff ff ff    	jne    5abda0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa40>
+  5abe25:	4a 8d 04 e5 00 00 00 	lea    0x0(,%r12,8),%rax
+  5abe2c:	00 
+  5abe2d:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5abe34:	4c 29 e0             	sub    %r12,%rax
+  5abe37:	48 8d 04 81          	lea    (%rcx,%rax,4),%rax
+  5abe3b:	0f b7 70 5a          	movzwl 0x5a(%rax),%esi
+  5abe3f:	66 83 fe ff          	cmp    $0xffff,%si
+  5abe43:	75 04                	jne    5abe49 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xae9>
+  5abe45:	0f b7 70 5c          	movzwl 0x5c(%rax),%esi
+  5abe49:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abe50:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abe55:	e8 f6 e5 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abe5a:	4a 8d 04 e5 00 00 00 	lea    0x0(,%r12,8),%rax
+  5abe61:	00 
+  5abe62:	48 8b 8d 78 ff ff ff 	mov    -0x88(%rbp),%rcx
+  5abe69:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abe70:	ba 10 00 00 00       	mov    $0x10,%edx
+  5abe75:	4c 29 e0             	sub    %r12,%rax
+  5abe78:	0f b7 74 81 58       	movzwl 0x58(%rcx,%rax,4),%esi
+  5abe7d:	e8 ce e5 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5abe82:	8d 43 01             	lea    0x1(%rbx),%eax
+  5abe85:	48 83 c3 01          	add    $0x1,%rbx
+  5abe89:	39 45 98             	cmp    %eax,-0x68(%rbp)
+  5abe8c:	0f 8f 61 ff ff ff    	jg     5abdf3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa93>
+  5abe92:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5abe96:	e8 a5 b4 c3 ff       	call   1e7340 <free@plt>
+  5abe9b:	48 8b 7d 90          	mov    -0x70(%rbp),%rdi
+  5abe9f:	e8 9c b4 c3 ff       	call   1e7340 <free@plt>
+  5abea4:	f7 85 54 ff ff ff 00 	testl  $0x2000,-0xac(%rbp)
+  5abeab:	20 00 00 
+  5abeae:	0f 84 39 02 00 00    	je     5ac0ed <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xd8d>
+  5abeb4:	4c 8b ad 78 ff ff ff 	mov    -0x88(%rbp),%r13
+  5abebb:	48 c7 45 90 00 00 00 	movq   $0x0,-0x70(%rbp)
+  5abec2:	00 
+  5abec3:	48 c7 45 98 00 00 00 	movq   $0x0,-0x68(%rbp)
+  5abeca:	00 
+  5abecb:	48 c7 45 a0 00 00 00 	movq   $0x0,-0x60(%rbp)
+  5abed2:	00 
+  5abed3:	48 c7 45 a8 00 00 00 	movq   $0x0,-0x58(%rbp)
+  5abeda:	00 
+  5abedb:	45 8b 9d 88 01 00 00 	mov    0x188(%r13),%r11d
+  5abee2:	45 85 db             	test   %r11d,%r11d
+  5abee5:	0f 8e 98 13 00 00    	jle    5ad283 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f23>
+  5abeeb:	48 8d 5d a0          	lea    -0x60(%rbp),%rbx
+  5abeef:	45 31 e4             	xor    %r12d,%r12d
+  5abef2:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+  5abef8:	41 8b 8f c8 07 00 00 	mov    0x7c8(%r15),%ecx
+  5abeff:	49 8b 85 80 01 00 00 	mov    0x180(%r13),%rax
+  5abf06:	85 c9                	test   %ecx,%ecx
+  5abf08:	4a 8d 34 e0          	lea    (%rax,%r12,8),%rsi
+  5abf0c:	7e 30                	jle    5abf3e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbde>
+  5abf0e:	49 8b 87 c0 07 00 00 	mov    0x7c0(%r15),%rax
+  5abf15:	8b 16                	mov    (%rsi),%edx
+  5abf17:	39 10                	cmp    %edx,(%rax)
+  5abf19:	74 2b                	je     5abf46 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbe6>
+  5abf1b:	48 83 c0 08          	add    $0x8,%rax
+  5abf1f:	83 e9 01             	sub    $0x1,%ecx
+  5abf22:	48 8d 0c c8          	lea    (%rax,%rcx,8),%rcx
+  5abf26:	eb 11                	jmp    5abf39 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbd9>
+  5abf28:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5abf2f:	00 
+  5abf30:	48 83 c0 08          	add    $0x8,%rax
+  5abf34:	3b 50 f8             	cmp    -0x8(%rax),%edx
+  5abf37:	74 0d                	je     5abf46 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbe6>
+  5abf39:	48 39 c1             	cmp    %rax,%rcx
+  5abf3c:	75 f2                	jne    5abf30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbd0>
+  5abf3e:	48 89 df             	mov    %rbx,%rdi
+  5abf41:	e8 9a 3b 02 00       	call   5cfae0 <CExoArrayList<CNWVisibilityNode*>::Add(CNWVisibilityNode*)>
+  5abf46:	41 8d 44 24 01       	lea    0x1(%r12),%eax
+  5abf4b:	49 83 c4 01          	add    $0x1,%r12
+  5abf4f:	41 39 85 88 01 00 00 	cmp    %eax,0x188(%r13)
+  5abf56:	7f a0                	jg     5abef8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xb98>
+  5abf58:	8b 75 a8             	mov    -0x58(%rbp),%esi
+  5abf5b:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abf62:	ba 20 00 00 00       	mov    $0x20,%edx
+  5abf67:	e8 74 e5 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5abf6c:	44 8b 55 a8          	mov    -0x58(%rbp),%r10d
+  5abf70:	45 31 e4             	xor    %r12d,%r12d
+  5abf73:	31 db                	xor    %ebx,%ebx
+  5abf75:	45 85 d2             	test   %r10d,%r10d
+  5abf78:	7e 28                	jle    5abfa2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc42>
+  5abf7a:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+  5abf80:	48 8b 45 a0          	mov    -0x60(%rbp),%rax
+  5abf84:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5abf8b:	4a 8b 04 20          	mov    (%rax,%r12,1),%rax
+  5abf8f:	8b 30                	mov    (%rax),%esi
+  5abf91:	e8 ca 73 f9 ff       	call   543360 <CNWSMessage::WriteOBJECTIDServer(unsigned int)>
+  5abf96:	83 c3 01             	add    $0x1,%ebx
+  5abf99:	49 83 c4 08          	add    $0x8,%r12
+  5abf9d:	3b 5d a8             	cmp    -0x58(%rbp),%ebx
+  5abfa0:	7c de                	jl     5abf80 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc20>
+  5abfa2:	45 8b 8f c8 07 00 00 	mov    0x7c8(%r15),%r9d
+  5abfa9:	45 31 e4             	xor    %r12d,%r12d
+  5abfac:	48 8d 5d 90          	lea    -0x70(%rbp),%rbx
+  5abfb0:	4c 8b ad 78 ff ff ff 	mov    -0x88(%rbp),%r13
+  5abfb7:	45 85 c9             	test   %r9d,%r9d
+  5abfba:	0f 8e 9e 00 00 00    	jle    5ac05e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xcfe>
+  5abfc0:	41 8b 95 88 01 00 00 	mov    0x188(%r13),%edx
+  5abfc7:	49 8b 87 c0 07 00 00 	mov    0x7c0(%r15),%rax
+  5abfce:	85 d2                	test   %edx,%edx
+  5abfd0:	4a 8d 34 e0          	lea    (%rax,%r12,8),%rsi
+  5abfd4:	0f 8e 56 03 00 00    	jle    5ac330 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfd0>
+  5abfda:	49 8b 85 80 01 00 00 	mov    0x180(%r13),%rax
+  5abfe1:	83 ea 01             	sub    $0x1,%edx
+  5abfe4:	8b 3e                	mov    (%rsi),%edi
+  5abfe6:	4c 8d 44 d0 08       	lea    0x8(%rax,%rdx,8),%r8
+  5abfeb:	eb 10                	jmp    5abffd <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc9d>
+  5abfed:	0f 1f 00             	nopl   (%rax)
+  5abff0:	48 83 c0 08          	add    $0x8,%rax
+  5abff4:	49 39 c0             	cmp    %rax,%r8
+  5abff7:	0f 84 33 03 00 00    	je     5ac330 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfd0>
+  5abffd:	3b 38                	cmp    (%rax),%edi
+  5abfff:	75 ef                	jne    5abff0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc90>
+  5ac001:	44 0f b6 50 04       	movzbl 0x4(%rax),%r10d
+  5ac006:	44 0f b6 4e 04       	movzbl 0x4(%rsi),%r9d
+  5ac00b:	44 89 d1             	mov    %r10d,%ecx
+  5ac00e:	44 89 ca             	mov    %r9d,%edx
+  5ac011:	d0 e9                	shr    $1,%cl
+  5ac013:	d0 ea                	shr    $1,%dl
+  5ac015:	83 e1 01             	and    $0x1,%ecx
+  5ac018:	83 e2 01             	and    $0x1,%edx
+  5ac01b:	38 d1                	cmp    %dl,%cl
+  5ac01d:	75 d1                	jne    5abff0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc90>
+  5ac01f:	44 89 d1             	mov    %r10d,%ecx
+  5ac022:	44 89 ca             	mov    %r9d,%edx
+  5ac025:	83 e1 01             	and    $0x1,%ecx
+  5ac028:	83 e2 01             	and    $0x1,%edx
+  5ac02b:	38 d1                	cmp    %dl,%cl
+  5ac02d:	75 c1                	jne    5abff0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc90>
+  5ac02f:	41 c0 ea 04          	shr    $0x4,%r10b
+  5ac033:	41 c0 e9 04          	shr    $0x4,%r9b
+  5ac037:	41 83 e2 01          	and    $0x1,%r10d
+  5ac03b:	41 83 e1 01          	and    $0x1,%r9d
+  5ac03f:	45 38 ca             	cmp    %r9b,%r10b
+  5ac042:	75 ac                	jne    5abff0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc90>
+  5ac044:	0f 1f 40 00          	nopl   0x0(%rax)
+  5ac048:	41 8d 44 24 01       	lea    0x1(%r12),%eax
+  5ac04d:	49 83 c4 01          	add    $0x1,%r12
+  5ac051:	41 39 87 c8 07 00 00 	cmp    %eax,0x7c8(%r15)
+  5ac058:	0f 8f 62 ff ff ff    	jg     5abfc0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xc60>
+  5ac05e:	8b 75 98             	mov    -0x68(%rbp),%esi
+  5ac061:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac068:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ac06d:	e8 6e e4 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ac072:	44 8b 45 98          	mov    -0x68(%rbp),%r8d
+  5ac076:	45 85 c0             	test   %r8d,%r8d
+  5ac079:	7e 60                	jle    5ac0db <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xd7b>
+  5ac07b:	45 31 e4             	xor    %r12d,%r12d
+  5ac07e:	66 90                	xchg   %ax,%ax
+  5ac080:	48 8b 45 90          	mov    -0x70(%rbp),%rax
+  5ac084:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5ac08b:	4a 8b 1c e0          	mov    (%rax,%r12,8),%rbx
+  5ac08f:	4c 89 f7             	mov    %r14,%rdi
+  5ac092:	8b 33                	mov    (%rbx),%esi
+  5ac094:	e8 c7 72 f9 ff       	call   543360 <CNWSMessage::WriteOBJECTIDServer(unsigned int)>
+  5ac099:	0f b6 73 04          	movzbl 0x4(%rbx),%esi
+  5ac09d:	4c 89 f7             	mov    %r14,%rdi
+  5ac0a0:	40 d0 ee             	shr    $1,%sil
+  5ac0a3:	83 e6 01             	and    $0x1,%esi
+  5ac0a6:	e8 75 e3 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac0ab:	0f b6 73 04          	movzbl 0x4(%rbx),%esi
+  5ac0af:	4c 89 f7             	mov    %r14,%rdi
+  5ac0b2:	83 e6 01             	and    $0x1,%esi
+  5ac0b5:	e8 66 e3 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac0ba:	0f b6 73 04          	movzbl 0x4(%rbx),%esi
+  5ac0be:	4c 89 f7             	mov    %r14,%rdi
+  5ac0c1:	40 c0 ee 04          	shr    $0x4,%sil
+  5ac0c5:	83 e6 01             	and    $0x1,%esi
+  5ac0c8:	e8 53 e3 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac0cd:	41 8d 44 24 01       	lea    0x1(%r12),%eax
+  5ac0d2:	49 83 c4 01          	add    $0x1,%r12
+  5ac0d6:	39 45 98             	cmp    %eax,-0x68(%rbp)
+  5ac0d9:	7f a5                	jg     5ac080 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xd20>
+  5ac0db:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5ac0df:	e8 5c b2 c3 ff       	call   1e7340 <free@plt>
+  5ac0e4:	48 8b 7d 90          	mov    -0x70(%rbp),%rdi
+  5ac0e8:	e8 53 b2 c3 ff       	call   1e7340 <free@plt>
+  5ac0ed:	f7 85 54 ff ff ff 00 	testl  $0x800,-0xac(%rbp)
+  5ac0f4:	08 00 00 
+  5ac0f7:	0f 84 e6 01 00 00    	je     5ac2e3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xf83>
+  5ac0fd:	48 83 bd 30 ff ff ff 	cmpq   $0x0,-0xd0(%rbp)
+  5ac104:	00 
+  5ac105:	0f 84 3d 0e 00 00    	je     5acf48 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1be8>
+  5ac10b:	49 83 bf 08 0b 00 00 	cmpq   $0x0,0xb08(%r15)
+  5ac112:	00 
+  5ac113:	0f 84 2f 0e 00 00    	je     5acf48 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1be8>
+  5ac119:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac120:	be 01 00 00 00       	mov    $0x1,%esi
+  5ac125:	e8 f6 e2 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac12a:	41 8b bf 74 09 00 00 	mov    0x974(%r15),%edi
+  5ac131:	85 ff                	test   %edi,%edi
+  5ac133:	0f 84 f9 0f 00 00    	je     5ad132 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1dd2>
+  5ac139:	41 0f b6 87 d6 09 00 	movzbl 0x9d6(%r15),%eax
+  5ac140:	00 
+  5ac141:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac148:	0f b6 f0             	movzbl %al,%esi
+  5ac14b:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac150:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac155:	e8 e6 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac15a:	41 8b b7 74 09 00 00 	mov    0x974(%r15),%esi
+  5ac161:	85 f6                	test   %esi,%esi
+  5ac163:	0f 84 b6 0f 00 00    	je     5ad11f <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1dbf>
+  5ac169:	41 0f b6 87 d8 09 00 	movzbl 0x9d8(%r15),%eax
+  5ac170:	00 
+  5ac171:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac178:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac17d:	0f b6 f0             	movzbl %al,%esi
+  5ac180:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac185:	e8 b6 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac18a:	41 8b 8f 74 09 00 00 	mov    0x974(%r15),%ecx
+  5ac191:	85 c9                	test   %ecx,%ecx
+  5ac193:	0f 84 73 0f 00 00    	je     5ad10c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1dac>
+  5ac199:	41 0f b6 87 d7 09 00 	movzbl 0x9d7(%r15),%eax
+  5ac1a0:	00 
+  5ac1a1:	48 8b 9d 70 ff ff ff 	mov    -0x90(%rbp),%rbx
+  5ac1a8:	0f b6 f0             	movzbl %al,%esi
+  5ac1ab:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac1b0:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac1b5:	48 89 df             	mov    %rbx,%rdi
+  5ac1b8:	e8 83 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac1bd:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ac1c4:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac1c9:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac1ce:	48 89 df             	mov    %rbx,%rdi
+  5ac1d1:	0f b6 b0 3e 0d 00 00 	movzbl 0xd3e(%rax),%esi
+  5ac1d8:	e8 63 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac1dd:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ac1e4:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac1e9:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac1ee:	48 89 df             	mov    %rbx,%rdi
+  5ac1f1:	0f b6 b0 40 0d 00 00 	movzbl 0xd40(%rax),%esi
+  5ac1f8:	e8 43 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac1fd:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ac204:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac209:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac20e:	48 89 df             	mov    %rbx,%rdi
+  5ac211:	0f b6 b0 42 0d 00 00 	movzbl 0xd42(%rax),%esi
+  5ac218:	e8 23 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac21d:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac224:	e8 17 28 f3 ff       	call   4dea40 <CNWSCreatureStats::GetSTRStat()>
+  5ac229:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac22e:	0f b6 f0             	movzbl %al,%esi
+  5ac231:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac236:	48 89 df             	mov    %rbx,%rdi
+  5ac239:	e8 02 de e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac23e:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac245:	e8 d6 28 f3 ff       	call   4deb20 <CNWSCreatureStats::GetDEXStat()>
+  5ac24a:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac24f:	0f b6 f0             	movzbl %al,%esi
+  5ac252:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac257:	48 89 df             	mov    %rbx,%rdi
+  5ac25a:	e8 e1 dd e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac25f:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac266:	e8 b5 29 f3 ff       	call   4dec20 <CNWSCreatureStats::GetCONStat()>
+  5ac26b:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac270:	0f b6 f0             	movzbl %al,%esi
+  5ac273:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac278:	48 89 df             	mov    %rbx,%rdi
+  5ac27b:	e8 c0 dd e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac280:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac287:	e8 f4 2a f3 ff       	call   4ded80 <CNWSCreatureStats::GetINTStat()>
+  5ac28c:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac291:	0f b6 f0             	movzbl %al,%esi
+  5ac294:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac299:	48 89 df             	mov    %rbx,%rdi
+  5ac29c:	e8 9f dd e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac2a1:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac2a8:	e8 b3 2b f3 ff       	call   4dee60 <CNWSCreatureStats::GetWISStat()>
+  5ac2ad:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac2b2:	0f b6 f0             	movzbl %al,%esi
+  5ac2b5:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac2ba:	48 89 df             	mov    %rbx,%rdi
+  5ac2bd:	e8 7e dd e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac2c2:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac2c9:	e8 72 2c f3 ff       	call   4def40 <CNWSCreatureStats::GetCHAStat()>
+  5ac2ce:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac2d3:	0f b6 f0             	movzbl %al,%esi
+  5ac2d6:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac2db:	48 89 df             	mov    %rbx,%rdi
+  5ac2de:	e8 5d dd e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac2e3:	f7 85 54 ff ff ff 00 	testl  $0x4000,-0xac(%rbp)
+  5ac2ea:	40 00 00 
+  5ac2ed:	0f 85 48 05 00 00    	jne    5ac83b <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x14db>
+  5ac2f3:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5ac2fa:	48 85 c0             	test   %rax,%rax
+  5ac2fd:	74 08                	je     5ac307 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfa7>
+  5ac2ff:	48 89 c7             	mov    %rax,%rdi
+  5ac302:	e8 49 21 ff ff       	call   59e450 <CNWSPlayerLastUpdateObject::ClearSpellAddDeleteLists()>
+  5ac307:	48 8b 45 c8          	mov    -0x38(%rbp),%rax
+  5ac30b:	64 48 33 04 25 28 00 	xor    %fs:0x28,%rax
+  5ac312:	00 00 
+  5ac314:	0f 85 ba 10 00 00    	jne    5ad3d4 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2074>
+  5ac31a:	48 8d 65 d8          	lea    -0x28(%rbp),%rsp
+  5ac31e:	5b                   	pop    %rbx
+  5ac31f:	41 5c                	pop    %r12
+  5ac321:	41 5d                	pop    %r13
+  5ac323:	41 5e                	pop    %r14
+  5ac325:	41 5f                	pop    %r15
+  5ac327:	5d                   	pop    %rbp
+  5ac328:	c3                   	ret
+  5ac329:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ac330:	48 89 df             	mov    %rbx,%rdi
+  5ac333:	e8 a8 37 02 00       	call   5cfae0 <CExoArrayList<CNWVisibilityNode*>::Add(CNWVisibilityNode*)>
+  5ac338:	e9 0b fd ff ff       	jmp    5ac048 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xce8>
+  5ac33d:	0f 1f 00             	nopl   (%rax)
+  5ac340:	be 44 00 00 00       	mov    $0x44,%esi
+  5ac345:	4c 89 e7             	mov    %r12,%rdi
+  5ac348:	49 83 c5 1c          	add    $0x1c,%r13
+  5ac34c:	e8 1f 37 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac351:	89 de                	mov    %ebx,%esi
+  5ac353:	4c 89 f7             	mov    %r14,%rdi
+  5ac356:	83 c3 01             	add    $0x1,%ebx
+  5ac359:	e8 e2 a8 f5 ff       	call   506c40 <CExoArrayList<unsigned char>::Add(unsigned char)>
+  5ac35e:	83 fb 0a             	cmp    $0xa,%ebx
+  5ac361:	0f 85 19 f9 ff ff    	jne    5abc80 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x920>
+  5ac367:	e9 68 f9 ff ff       	jmp    5abcd4 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x974>
+  5ac36c:	0f 1f 40 00          	nopl   0x0(%rax)
+  5ac370:	66 83 fa ff          	cmp    $0xffff,%dx
+  5ac374:	75 0e                	jne    5ac384 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1024>
+  5ac376:	66 41 83 7c 24 04 ff 	cmpw   $0xffff,0x4(%r12)
+  5ac37d:	be 53 00 00 00       	mov    $0x53,%esi
+  5ac382:	75 05                	jne    5ac389 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1029>
+  5ac384:	be 41 00 00 00       	mov    $0x41,%esi
+  5ac389:	48 8b bd 60 ff ff ff 	mov    -0xa0(%rbp),%rdi
+  5ac390:	49 83 c4 1c          	add    $0x1c,%r12
+  5ac394:	e8 d7 36 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac399:	48 8b bd 58 ff ff ff 	mov    -0xa8(%rbp),%rdi
+  5ac3a0:	89 de                	mov    %ebx,%esi
+  5ac3a2:	83 c3 01             	add    $0x1,%ebx
+  5ac3a5:	e8 96 a8 f5 ff       	call   506c40 <CExoArrayList<unsigned char>::Add(unsigned char)>
+  5ac3aa:	83 fb 0a             	cmp    $0xa,%ebx
+  5ac3ad:	0f 85 5d f9 ff ff    	jne    5abd10 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x9b0>
+  5ac3b3:	e9 ac f9 ff ff       	jmp    5abd64 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa04>
+  5ac3b8:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5ac3bf:	00 
+  5ac3c0:	4c 89 ef             	mov    %r13,%rdi
+  5ac3c3:	be 41 00 00 00       	mov    $0x41,%esi
+  5ac3c8:	89 85 68 ff ff ff    	mov    %eax,-0x98(%rbp)
+  5ac3ce:	e8 9d 36 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac3d3:	8b 85 68 ff ff ff    	mov    -0x98(%rbp),%eax
+  5ac3d9:	4c 89 f7             	mov    %r14,%rdi
+  5ac3dc:	0f b7 f0             	movzwl %ax,%esi
+  5ac3df:	e8 3c d7 d0 ff       	call   2b9b20 <CExoArrayList<unsigned short>::Add(unsigned short)>
+  5ac3e4:	e9 f9 f4 ff ff       	jmp    5ab8e2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x582>
+  5ac3e9:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ac3f0:	48 8b bd 60 ff ff ff 	mov    -0xa0(%rbp),%rdi
+  5ac3f7:	be 58 00 00 00       	mov    $0x58,%esi
+  5ac3fc:	e8 6f 36 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac401:	48 8b bd 58 ff ff ff 	mov    -0xa8(%rbp),%rdi
+  5ac408:	41 0f b7 f5          	movzwl %r13w,%esi
+  5ac40c:	e8 0f d7 d0 ff       	call   2b9b20 <CExoArrayList<unsigned short>::Add(unsigned short)>
+  5ac411:	e9 b6 f6 ff ff       	jmp    5abacc <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x76c>
+  5ac416:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5ac41d:	00 00 00 
+  5ac420:	4c 89 ef             	mov    %r13,%rdi
+  5ac423:	be 42 00 00 00       	mov    $0x42,%esi
+  5ac428:	89 85 68 ff ff ff    	mov    %eax,-0x98(%rbp)
+  5ac42e:	e8 3d 36 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac433:	8b 85 68 ff ff ff    	mov    -0x98(%rbp),%eax
+  5ac439:	4c 89 f7             	mov    %r14,%rdi
+  5ac43c:	0f b7 f0             	movzwl %ax,%esi
+  5ac43f:	e8 dc d6 d0 ff       	call   2b9b20 <CExoArrayList<unsigned short>::Add(unsigned short)>
+  5ac444:	e9 e1 f5 ff ff       	jmp    5aba2a <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x6ca>
+  5ac449:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ac450:	48 8b bd 58 ff ff ff 	mov    -0xa8(%rbp),%rdi
+  5ac457:	be 44 00 00 00       	mov    $0x44,%esi
+  5ac45c:	e8 0f 36 02 00       	call   5cfa70 <CExoArrayList<char>::Add(char)>
+  5ac461:	48 8b bd 48 ff ff ff 	mov    -0xb8(%rbp),%rdi
+  5ac468:	41 0f b7 f5          	movzwl %r13w,%esi
+  5ac46c:	e8 af d6 d0 ff       	call   2b9b20 <CExoArrayList<unsigned short>::Add(unsigned short)>
+  5ac471:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ac478:	e9 1f f5 ff ff       	jmp    5ab99c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x63c>
+  5ac47d:	0f 1f 00             	nopl   (%rax)
+  5ac480:	4a 8d 04 e5 00 00 00 	lea    0x0(,%r12,8),%rax
+  5ac487:	00 
+  5ac488:	48 8b 8d 68 ff ff ff 	mov    -0x98(%rbp),%rcx
+  5ac48f:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac496:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac49b:	4c 29 e0             	sub    %r12,%rax
+  5ac49e:	4c 8d 24 81          	lea    (%rcx,%rax,4),%r12
+  5ac4a2:	41 0f b7 74 24 02    	movzwl 0x2(%r12),%esi
+  5ac4a8:	e8 a3 df e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac4ad:	41 0f b7 34 24       	movzwl (%r12),%esi
+  5ac4b2:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac4b9:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac4be:	e8 8d df e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac4c3:	41 0f b7 44 24 02    	movzwl 0x2(%r12),%eax
+  5ac4c9:	66 a9 fd ff          	test   $0xfffd,%ax
+  5ac4cd:	0f 85 4c 0a 00 00    	jne    5acf1f <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1bbf>
+  5ac4d3:	ba 15 10 08 00       	mov    $0x81015,%edx
+  5ac4d8:	48 0f a3 c2          	bt     %rax,%rdx
+  5ac4dc:	73 66                	jae    5ac544 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x11e4>
+  5ac4de:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac4e5:	be 20 00 00 00       	mov    $0x20,%esi
+  5ac4ea:	f3 0f 10 0d 52 9b 56 	movss  0x569b52(%rip),%xmm1        # b16044 <CNetLayerWindow::MAX_SEQUENCE+0x10>
+  5ac4f1:	00 
+  5ac4f2:	f3 41 0f 10 44 24 0c 	movss  0xc(%r12),%xmm0
+  5ac4f9:	e8 02 e1 e4 ff       	call   3fa600 <CNWMessage::WriteFLOAT(float, float, int)>
+  5ac4fe:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac505:	be 20 00 00 00       	mov    $0x20,%esi
+  5ac50a:	f3 0f 10 0d 32 9b 56 	movss  0x569b32(%rip),%xmm1        # b16044 <CNetLayerWindow::MAX_SEQUENCE+0x10>
+  5ac511:	00 
+  5ac512:	f3 41 0f 10 44 24 10 	movss  0x10(%r12),%xmm0
+  5ac519:	e8 e2 e0 e4 ff       	call   3fa600 <CNWMessage::WriteFLOAT(float, float, int)>
+  5ac51e:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac525:	be 20 00 00 00       	mov    $0x20,%esi
+  5ac52a:	f3 0f 10 0d 12 9b 56 	movss  0x569b12(%rip),%xmm1        # b16044 <CNetLayerWindow::MAX_SEQUENCE+0x10>
+  5ac531:	00 
+  5ac532:	f3 41 0f 10 44 24 14 	movss  0x14(%r12),%xmm0
+  5ac539:	e8 c2 e0 e4 ff       	call   3fa600 <CNWMessage::WriteFLOAT(float, float, int)>
+  5ac53e:	41 0f b7 44 24 02    	movzwl 0x2(%r12),%eax
+  5ac544:	66 83 f8 04          	cmp    $0x4,%ax
+  5ac548:	74 0a                	je     5ac554 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x11f4>
+  5ac54a:	66 83 f8 13          	cmp    $0x13,%ax
+  5ac54e:	0f 85 8f f8 ff ff    	jne    5abde3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa83>
+  5ac554:	41 8b 74 24 08       	mov    0x8(%r12),%esi
+  5ac559:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac560:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ac565:	e8 76 df e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ac56a:	e9 74 f8 ff ff       	jmp    5abde3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa83>
+  5ac56f:	90                   	nop
+  5ac570:	0f b6 b5 40 ff ff ff 	movzbl -0xc0(%rbp),%esi
+  5ac577:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac57e:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac583:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac588:	45 31 ed             	xor    %r13d,%r13d
+  5ac58b:	4d 89 ec             	mov    %r13,%r12
+  5ac58e:	e8 ad da e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac593:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ac59a:	80 b8 d8 00 00 00 00 	cmpb   $0x0,0xd8(%rax)
+  5ac5a1:	48 89 c7             	mov    %rax,%rdi
+  5ac5a4:	75 24                	jne    5ac5ca <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x126a>
+  5ac5a6:	e9 85 f2 ff ff       	jmp    5ab830 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4d0>
+  5ac5ab:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ac5b0:	0f b6 8f d8 00 00 00 	movzbl 0xd8(%rdi),%ecx
+  5ac5b7:	41 8d 44 24 01       	lea    0x1(%r12),%eax
+  5ac5bc:	49 83 c4 01          	add    $0x1,%r12
+  5ac5c0:	39 c1                	cmp    %eax,%ecx
+  5ac5c2:	89 ca                	mov    %ecx,%edx
+  5ac5c4:	0f 8e a6 00 00 00    	jle    5ac670 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1310>
+  5ac5ca:	48 8b 85 48 ff ff ff 	mov    -0xb8(%rbp),%rax
+  5ac5d1:	44 89 e3             	mov    %r12d,%ebx
+  5ac5d4:	48 89 fe             	mov    %rdi,%rsi
+  5ac5d7:	42 80 3c 20 00       	cmpb   $0x0,(%rax,%r12,1)
+  5ac5dc:	74 d2                	je     5ac5b0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1250>
+  5ac5de:	4c 8b ad 70 ff ff ff 	mov    -0x90(%rbp),%r13
+  5ac5e5:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac5ea:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac5ef:	44 89 e6             	mov    %r12d,%esi
+  5ac5f2:	4c 89 ef             	mov    %r13,%rdi
+  5ac5f5:	e8 46 da e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac5fa:	48 8b 85 60 ff ff ff 	mov    -0xa0(%rbp),%rax
+  5ac601:	4c 89 ef             	mov    %r13,%rdi
+  5ac604:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac609:	45 31 ed             	xor    %r13d,%r13d
+  5ac60c:	46 0f b7 34 60       	movzwl (%rax,%r12,2),%r14d
+  5ac611:	44 89 f6             	mov    %r14d,%esi
+  5ac614:	e8 37 de e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac619:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac620:	48 89 fe             	mov    %rdi,%rsi
+  5ac623:	eb 11                	jmp    5ac636 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x12d6>
+  5ac625:	0f 1f 00             	nopl   (%rax)
+  5ac628:	41 83 c5 01          	add    $0x1,%r13d
+  5ac62c:	41 83 fd 0a          	cmp    $0xa,%r13d
+  5ac630:	0f 84 7a ff ff ff    	je     5ac5b0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1250>
+  5ac636:	45 0f a3 ee          	bt     %r13d,%r14d
+  5ac63a:	73 ec                	jae    5ac628 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x12c8>
+  5ac63c:	44 89 ea             	mov    %r13d,%edx
+  5ac63f:	89 de                	mov    %ebx,%esi
+  5ac641:	e8 ca 13 f3 ff       	call   4dda10 <CNWSCreatureStats::GetSpellsPerDayLeft(unsigned char, unsigned char)>
+  5ac646:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac64d:	0f b6 f0             	movzbl %al,%esi
+  5ac650:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ac655:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ac65a:	e8 e1 d9 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ac65f:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac666:	48 89 fe             	mov    %rdi,%rsi
+  5ac669:	eb bd                	jmp    5ac628 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x12c8>
+  5ac66b:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ac670:	84 d2                	test   %dl,%dl
+  5ac672:	48 89 f7             	mov    %rsi,%rdi
+  5ac675:	0f 84 b5 f1 ff ff    	je     5ab830 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4d0>
+  5ac67b:	31 db                	xor    %ebx,%ebx
+  5ac67d:	4c 8d 35 2c 7f 9a 00 	lea    0x9a7f2c(%rip),%r14        # f545b0 <g_pRules>
+  5ac684:	4c 8b ad 78 ff ff ff 	mov    -0x88(%rbp),%r13
+  5ac68b:	eb 1c                	jmp    5ac6a9 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1349>
+  5ac68d:	0f 1f 00             	nopl   (%rax)
+  5ac690:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac697:	83 c3 01             	add    $0x1,%ebx
+  5ac69a:	0f b6 87 d8 00 00 00 	movzbl 0xd8(%rdi),%eax
+  5ac6a1:	39 d8                	cmp    %ebx,%eax
+  5ac6a3:	0f 8e 87 f1 ff ff    	jle    5ab830 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4d0>
+  5ac6a9:	4d 8b 26             	mov    (%r14),%r12
+  5ac6ac:	89 de                	mov    %ebx,%esi
+  5ac6ae:	e8 cd ec f2 ff       	call   4db380 <CNWSCreatureStats::GetClass(unsigned char)>
+  5ac6b3:	0f b6 c0             	movzbl %al,%eax
+  5ac6b6:	48 69 c0 30 05 00 00 	imul   $0x530,%rax,%rax
+  5ac6bd:	49 03 84 24 10 01 00 	add    0x110(%r12),%rax
+  5ac6c4:	00 
+  5ac6c5:	44 8b a0 ec 04 00 00 	mov    0x4ec(%rax),%r12d
+  5ac6cc:	45 85 e4             	test   %r12d,%r12d
+  5ac6cf:	75 bf                	jne    5ac690 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1330>
+  5ac6d1:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ac6d8:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac6df:	44 89 e2             	mov    %r12d,%edx
+  5ac6e2:	89 de                	mov    %ebx,%esi
+  5ac6e4:	e8 27 13 f3 ff       	call   4dda10 <CNWSCreatureStats::GetSpellsPerDayLeft(unsigned char, unsigned char)>
+  5ac6e9:	44 89 e2             	mov    %r12d,%edx
+  5ac6ec:	0f b6 c8             	movzbl %al,%ecx
+  5ac6ef:	89 de                	mov    %ebx,%esi
+  5ac6f1:	4c 89 ef             	mov    %r13,%rdi
+  5ac6f4:	41 83 c4 01          	add    $0x1,%r12d
+  5ac6f8:	e8 23 1f ff ff       	call   59e620 <CNWSPlayerLastUpdateObject::SetKnownSpellUsesLeft(unsigned char, unsigned char, unsigned char)>
+  5ac6fd:	41 83 fc 0a          	cmp    $0xa,%r12d
+  5ac701:	75 d5                	jne    5ac6d8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1378>
+  5ac703:	eb 8b                	jmp    5ac690 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1330>
+  5ac705:	0f 1f 00             	nopl   (%rax)
+  5ac708:	4a 8d 04 e5 00 00 00 	lea    0x0(,%r12,8),%rax
+  5ac70f:	00 
+  5ac710:	48 8b 8d 68 ff ff ff 	mov    -0x98(%rbp),%rcx
+  5ac717:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac71e:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac723:	4c 29 e0             	sub    %r12,%rax
+  5ac726:	4c 8d 24 81          	lea    (%rcx,%rax,4),%r12
+  5ac72a:	41 0f b7 74 24 04    	movzwl 0x4(%r12),%esi
+  5ac730:	e8 1b dd e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac735:	41 0f b7 34 24       	movzwl (%r12),%esi
+  5ac73a:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac741:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac746:	e8 05 dd e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac74b:	41 8b 74 24 18       	mov    0x18(%r12),%esi
+  5ac750:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac757:	e8 04 6c f9 ff       	call   543360 <CNWSMessage::WriteOBJECTIDServer(unsigned int)>
+  5ac75c:	e9 82 f6 ff ff       	jmp    5abde3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa83>
+  5ac761:	48 8b bd 38 ff ff ff 	mov    -0xc8(%rbp),%rdi
+  5ac768:	31 c9                	xor    %ecx,%ecx
+  5ac76a:	ba 23 00 00 00       	mov    $0x23,%edx
+  5ac76f:	be 01 20 00 00       	mov    $0x2001,%esi
+  5ac774:	e8 87 87 fe ff       	call   594f00 <CNWSPlayer::SatisfiesBuild(int, int, int)>
+  5ac779:	83 f8 01             	cmp    $0x1,%eax
+  5ac77c:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5ac783:	4c 8b a5 70 ff ff ff 	mov    -0x90(%rbp),%r12
+  5ac78a:	45 19 f6             	sbb    %r14d,%r14d
+  5ac78d:	45 31 ed             	xor    %r13d,%r13d
+  5ac790:	41 83 e6 fb          	and    $0xfffffffb,%r14d
+  5ac794:	48 8d 98 90 0c 00 00 	lea    0xc90(%rax),%rbx
+  5ac79b:	48 8d 05 0e 7e 9a 00 	lea    0x9a7e0e(%rip),%rax        # f545b0 <g_pRules>
+  5ac7a2:	41 83 c6 08          	add    $0x8,%r14d
+  5ac7a6:	44 88 b5 68 ff ff ff 	mov    %r14b,-0x98(%rbp)
+  5ac7ad:	48 89 85 58 ff ff ff 	mov    %rax,-0xa8(%rbp)
+  5ac7b4:	0f 1f 40 00          	nopl   0x0(%rax)
+  5ac7b8:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5ac7bf:	44 89 ee             	mov    %r13d,%esi
+  5ac7c2:	e8 b9 eb f2 ff       	call   4db380 <CNWSCreatureStats::GetClass(unsigned char)>
+  5ac7c7:	48 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%rcx
+  5ac7ce:	48 8b 11             	mov    (%rcx),%rdx
+  5ac7d1:	3a 82 05 01 00 00    	cmp    0x105(%rdx),%al
+  5ac7d7:	73 21                	jae    5ac7fa <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x149a>
+  5ac7d9:	0f b6 c0             	movzbl %al,%eax
+  5ac7dc:	48 69 c0 30 05 00 00 	imul   $0x530,%rax,%rax
+  5ac7e3:	48 03 82 10 01 00 00 	add    0x110(%rdx),%rax
+  5ac7ea:	44 8b 88 ec 04 00 00 	mov    0x4ec(%rax),%r9d
+  5ac7f1:	45 85 c9             	test   %r9d,%r9d
+  5ac7f4:	0f 85 71 07 00 00    	jne    5acf6b <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1c0b>
+  5ac7fa:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac7ff:	31 f6                	xor    %esi,%esi
+  5ac801:	4c 89 e7             	mov    %r12,%rdi
+  5ac804:	e8 47 dc e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac809:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ac80e:	31 f6                	xor    %esi,%esi
+  5ac810:	4c 89 e7             	mov    %r12,%rdi
+  5ac813:	e8 38 dc e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ac818:	41 83 c5 01          	add    $0x1,%r13d
+  5ac81c:	48 83 c3 10          	add    $0x10,%rbx
+  5ac820:	44 38 ad 68 ff ff ff 	cmp    %r13b,-0x98(%rbp)
+  5ac827:	77 8f                	ja     5ac7b8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1458>
+  5ac829:	f6 85 54 ff ff ff 40 	testb  $0x40,-0xac(%rbp)
+  5ac830:	0f 84 fa ef ff ff    	je     5ab830 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4d0>
+  5ac836:	e9 ac ee ff ff       	jmp    5ab6e7 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x387>
+  5ac83b:	48 8b 95 78 ff ff ff 	mov    -0x88(%rbp),%rdx
+  5ac842:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac849:	4c 89 fe             	mov    %r15,%rsi
+  5ac84c:	e8 3f 73 ff ff       	call   5a3b90 <CNWSMessage::ComputeLastUpdate_WriteSpellLikeAbility(CNWSCreature*, CNWSPlayerLastUpdateObject*)>
+  5ac851:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5ac858:	48 85 c0             	test   %rax,%rax
+  5ac85b:	0f 85 9e fa ff ff    	jne    5ac2ff <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xf9f>
+  5ac861:	e9 a1 fa ff ff       	jmp    5ac307 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xfa7>
+  5ac866:	48 8b 85 78 ff ff ff 	mov    -0x88(%rbp),%rax
+  5ac86d:	4c 8b 85 38 ff ff ff 	mov    -0xc8(%rbp),%r8
+  5ac874:	31 c9                	xor    %ecx,%ecx
+  5ac876:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac87d:	4c 89 fe             	mov    %r15,%rsi
+  5ac880:	48 8d 90 e0 0d 00 00 	lea    0xde0(%rax),%rdx
+  5ac887:	e8 64 af ff ff       	call   5a77f0 <CNWSMessage::WriteGuiEffectIconsUpdate(CNWSCreature*, CExoArrayList<CEffectIconObject*>*, int, CNWSPlayer*)>
+  5ac88c:	f6 85 54 ff ff ff 04 	testb  $0x4,-0xac(%rbp)
+  5ac893:	0f 84 65 f3 ff ff    	je     5abbfe <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x89e>
+  5ac899:	e9 af ef ff ff       	jmp    5ab84d <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x4ed>
+  5ac89e:	48 8b 95 78 ff ff ff 	mov    -0x88(%rbp),%rdx
+  5ac8a5:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ac8ac:	48 8d 4d a0          	lea    -0x60(%rbp),%rcx
+  5ac8b0:	4c 89 fe             	mov    %r15,%rsi
+  5ac8b3:	c7 45 a0 00 00 00 00 	movl   $0x0,-0x60(%rbp)
+  5ac8ba:	e8 31 78 ff ff       	call   5a40f0 <CNWSMessage::ComputeNumAutoMapUpdatesRequired(CNWSCreature*, CNWSPlayerLastUpdateObject*, unsigned int*)>
+  5ac8bf:	4c 89 ff             	mov    %r15,%rdi
+  5ac8c2:	41 89 c5             	mov    %eax,%r13d
+  5ac8c5:	e8 86 49 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ac8ca:	4c 89 ff             	mov    %r15,%rdi
+  5ac8cd:	44 8b 60 0c          	mov    0xc(%rax),%r12d
+  5ac8d1:	e8 7a 49 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ac8d6:	44 0f af 60 10       	imul   0x10(%rax),%r12d
+  5ac8db:	41 8b 87 c8 06 00 00 	mov    0x6c8(%r15),%eax
+  5ac8e2:	85 c0                	test   %eax,%eax
+  5ac8e4:	44 89 a5 68 ff ff ff 	mov    %r12d,-0x98(%rbp)
+  5ac8eb:	0f 8e d1 07 00 00    	jle    5ad0c2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1d62>
+  5ac8f1:	45 31 f6             	xor    %r14d,%r14d
+  5ac8f4:	eb 1f                	jmp    5ac915 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x15b5>
+  5ac8f6:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5ac8fd:	00 00 00 
+  5ac900:	41 8d 46 01          	lea    0x1(%r14),%eax
+  5ac904:	49 83 c6 01          	add    $0x1,%r14
+  5ac908:	41 39 87 c8 06 00 00 	cmp    %eax,0x6c8(%r15)
+  5ac90f:	0f 8e ad 07 00 00    	jle    5ad0c2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1d62>
+  5ac915:	49 8b 87 c0 06 00 00 	mov    0x6c0(%r15),%rax
+  5ac91c:	4c 89 ff             	mov    %r15,%rdi
+  5ac91f:	49 63 de             	movslq %r14d,%rbx
+  5ac922:	46 8b 24 b0          	mov    (%rax,%r14,4),%r12d
+  5ac926:	e8 25 49 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ac92b:	44 3b a0 40 01 00 00 	cmp    0x140(%rax),%r12d
+  5ac932:	75 cc                	jne    5ac900 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x15a0>
+  5ac934:	66 0f ef c0          	pxor   %xmm0,%xmm0
+  5ac938:	f3 0f 10 0d ec 7d 59 	movss  0x597dec(%rip),%xmm1        # b4472c <typeinfo name for CNWSPlayerTURD+0xa7c>
+  5ac93f:	00 
+  5ac940:	f3 0f 2a 85 68 ff ff 	cvtsi2ssl -0x98(%rbp),%xmm0
+  5ac947:	ff 
+  5ac948:	f3 0f 59 c8          	mulss  %xmm0,%xmm1
+  5ac94c:	f3 0f 2c c1          	cvttss2si %xmm1,%eax
+  5ac950:	44 39 e8             	cmp    %r13d,%eax
+  5ac953:	0f 8e 7f 08 00 00    	jle    5ad1d8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1e78>
+  5ac959:	f3 0f 59 05 cb d4 58 	mulss  0x58d4cb(%rip),%xmm0        # b39e2c <typeinfo name for std::thread::_State_impl<std::thread::_Invoker<std::tuple<Instrumentation::FrameTrace::FrameTrace()::{lambda(Instrumentation::FrameTrace*)#1}, Instrumentation::FrameTrace*> > >+0x6c>
+  5ac960:	00 
+  5ac961:	31 f6                	xor    %esi,%esi
+  5ac963:	f3 0f 2c c0          	cvttss2si %xmm0,%eax
+  5ac967:	44 39 e8             	cmp    %r13d,%eax
+  5ac96a:	0f 8c d5 07 00 00    	jl     5ad145 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1de5>
+  5ac970:	4c 8b a5 70 ff ff ff 	mov    -0x90(%rbp),%r12
+  5ac977:	4c 89 e7             	mov    %r12,%rdi
+  5ac97a:	e8 a1 da e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac97f:	31 f6                	xor    %esi,%esi
+  5ac981:	4c 89 e7             	mov    %r12,%rdi
+  5ac984:	e8 97 da e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ac989:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ac98e:	44 89 ee             	mov    %r13d,%esi
+  5ac991:	4c 89 e7             	mov    %r12,%rdi
+  5ac994:	e8 47 db e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ac999:	4c 89 ff             	mov    %r15,%rdi
+  5ac99c:	e8 af 48 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ac9a1:	0f b6 80 40 03 00 00 	movzbl 0x340(%rax),%eax
+  5ac9a8:	84 c0                	test   %al,%al
+  5ac9aa:	0f 84 5e f2 ff ff    	je     5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5ac9b0:	83 e8 01             	sub    $0x1,%eax
+  5ac9b3:	4c 8b 9d 78 ff ff ff 	mov    -0x88(%rbp),%r11
+  5ac9ba:	4c 8d 34 dd 00 00 00 	lea    0x0(,%rbx,8),%r14
+  5ac9c1:	00 
+  5ac9c2:	48 83 c0 01          	add    $0x1,%rax
+  5ac9c6:	48 c1 e3 02          	shl    $0x2,%rbx
+  5ac9ca:	45 31 ed             	xor    %r13d,%r13d
+  5ac9cd:	48 89 85 38 ff ff ff 	mov    %rax,-0xc8(%rbp)
+  5ac9d4:	48 8d 45 90          	lea    -0x70(%rbp),%rax
+  5ac9d8:	48 89 9d 58 ff ff ff 	mov    %rbx,-0xa8(%rbp)
+  5ac9df:	48 89 85 48 ff ff ff 	mov    %rax,-0xb8(%rbp)
+  5ac9e6:	48 8d 45 8c          	lea    -0x74(%rbp),%rax
+  5ac9ea:	48 89 85 40 ff ff ff 	mov    %rax,-0xc0(%rbp)
+  5ac9f1:	0f 1f 80 00 00 00 00 	nopl   0x0(%rax)
+  5ac9f8:	49 8b 87 d0 06 00 00 	mov    0x6d0(%r15),%rax
+  5ac9ff:	44 89 ad 60 ff ff ff 	mov    %r13d,-0xa0(%rbp)
+  5aca06:	4a 8b 04 30          	mov    (%rax,%r14,1),%rax
+  5aca0a:	42 0f b6 14 28       	movzbl (%rax,%r13,1),%edx
+  5aca0f:	49 8b 83 70 01 00 00 	mov    0x170(%r11),%rax
+  5aca16:	42 0f b6 04 28       	movzbl (%rax,%r13,1),%eax
+  5aca1b:	38 c2                	cmp    %al,%dl
+  5aca1d:	0f 84 dd 00 00 00    	je     5acb00 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x17a0>
+  5aca23:	31 db                	xor    %ebx,%ebx
+  5aca25:	eb 31                	jmp    5aca58 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x16f8>
+  5aca27:	66 0f 1f 84 00 00 00 	nopw   0x0(%rax,%rax,1)
+  5aca2e:	00 00 
+  5aca30:	83 c3 01             	add    $0x1,%ebx
+  5aca33:	83 fb 08             	cmp    $0x8,%ebx
+  5aca36:	0f 84 c4 00 00 00    	je     5acb00 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x17a0>
+  5aca3c:	49 8b 97 d0 06 00 00 	mov    0x6d0(%r15),%rdx
+  5aca43:	49 8b 83 70 01 00 00 	mov    0x170(%r11),%rax
+  5aca4a:	4a 8b 14 32          	mov    (%rdx,%r14,1),%rdx
+  5aca4e:	42 0f b6 04 28       	movzbl (%rax,%r13,1),%eax
+  5aca53:	42 0f b6 14 2a       	movzbl (%rdx,%r13,1),%edx
+  5aca58:	31 d0                	xor    %edx,%eax
+  5aca5a:	0f b6 c0             	movzbl %al,%eax
+  5aca5d:	0f a3 d8             	bt     %ebx,%eax
+  5aca60:	73 ce                	jae    5aca30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x16d0>
+  5aca62:	48 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%rcx
+  5aca69:	49 8b 87 c0 06 00 00 	mov    0x6c0(%r15),%rax
+  5aca70:	4c 89 ff             	mov    %r15,%rdi
+  5aca73:	4c 8b 8d 48 ff ff ff 	mov    -0xb8(%rbp),%r9
+  5aca7a:	4c 8b 85 40 ff ff ff 	mov    -0xc0(%rbp),%r8
+  5aca81:	8b 95 60 ff ff ff    	mov    -0xa0(%rbp),%edx
+  5aca87:	4c 89 9d 68 ff ff ff 	mov    %r11,-0x98(%rbp)
+  5aca8e:	8b 34 08             	mov    (%rax,%rcx,1),%esi
+  5aca91:	89 d9                	mov    %ebx,%ecx
+  5aca93:	e8 e8 ad ea ff       	call   457880 <CNWSCreature::TranslateAddress(unsigned int, int, int, int*, int*)>
+  5aca98:	49 8b 87 d0 06 00 00 	mov    0x6d0(%r15),%rax
+  5aca9f:	89 d9                	mov    %ebx,%ecx
+  5acaa1:	4c 89 e7             	mov    %r12,%rdi
+  5acaa4:	83 c3 01             	add    $0x1,%ebx
+  5acaa7:	4a 8b 04 30          	mov    (%rax,%r14,1),%rax
+  5acaab:	42 0f b6 34 28       	movzbl (%rax,%r13,1),%esi
+  5acab0:	d3 fe                	sar    %cl,%esi
+  5acab2:	83 e6 01             	and    $0x1,%esi
+  5acab5:	e8 66 d9 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5acaba:	0f b6 75 8c          	movzbl -0x74(%rbp),%esi
+  5acabe:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acac3:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acac8:	4c 89 e7             	mov    %r12,%rdi
+  5acacb:	e8 70 d5 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acad0:	0f b6 75 90          	movzbl -0x70(%rbp),%esi
+  5acad4:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acad9:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acade:	4c 89 e7             	mov    %r12,%rdi
+  5acae1:	e8 5a d5 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acae6:	83 fb 08             	cmp    $0x8,%ebx
+  5acae9:	4c 8b 9d 68 ff ff ff 	mov    -0x98(%rbp),%r11
+  5acaf0:	0f 85 46 ff ff ff    	jne    5aca3c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x16dc>
+  5acaf6:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+  5acafd:	00 00 00 
+  5acb00:	49 83 c5 01          	add    $0x1,%r13
+  5acb04:	4c 39 ad 38 ff ff ff 	cmp    %r13,-0xc8(%rbp)
+  5acb0b:	0f 85 e7 fe ff ff    	jne    5ac9f8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1698>
+  5acb11:	e9 f8 f0 ff ff       	jmp    5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5acb16:	4c 89 ff             	mov    %r15,%rdi
+  5acb19:	e8 d2 e0 ea ff       	call   45abf0 <CNWSCreature::GetArmorClass()>
+  5acb1e:	48 8b 9d 70 ff ff ff 	mov    -0x90(%rbp),%rbx
+  5acb25:	0f bf f0             	movswl %ax,%esi
+  5acb28:	ba 10 00 00 00       	mov    $0x10,%edx
+  5acb2d:	48 89 df             	mov    %rbx,%rdi
+  5acb30:	e8 cb d7 e4 ff       	call   3fa300 <CNWMessage::WriteSHORT(short, int)>
+  5acb35:	41 8b b7 90 08 00 00 	mov    0x890(%r15),%esi
+  5acb3c:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acb41:	48 89 df             	mov    %rbx,%rdi
+  5acb44:	e8 97 d9 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5acb49:	41 8b b7 70 09 00 00 	mov    0x970(%r15),%esi
+  5acb50:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acb55:	48 89 df             	mov    %rbx,%rdi
+  5acb58:	e8 33 d8 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acb5d:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5acb64:	e8 57 12 f3 ff       	call   4dddc0 <CNWSCreatureStats::CanLevelUp()>
+  5acb69:	48 89 df             	mov    %rbx,%rdi
+  5acb6c:	89 c6                	mov    %eax,%esi
+  5acb6e:	e8 ad d8 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5acb73:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5acb7a:	e8 41 12 f3 ff       	call   4dddc0 <CNWSCreatureStats::CanLevelUp()>
+  5acb7f:	83 f8 01             	cmp    $0x1,%eax
+  5acb82:	0f 85 7a e8 ff ff    	jne    5ab402 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa2>
+  5acb88:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acb8f:	4c 8b a5 70 ff ff ff 	mov    -0x90(%rbp),%r12
+  5acb96:	ba 10 00 00 00       	mov    $0x10,%edx
+  5acb9b:	0f b7 b0 c6 0d 00 00 	movzwl 0xdc6(%rax),%esi
+  5acba2:	4c 89 e7             	mov    %r12,%rdi
+  5acba5:	e8 a6 d8 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5acbaa:	4c 8d 2d ff 79 9a 00 	lea    0x9a79ff(%rip),%r13        # f545b0 <g_pRules>
+  5acbb1:	49 8b 45 00          	mov    0x0(%r13),%rax
+  5acbb5:	80 b8 07 01 00 00 00 	cmpb   $0x0,0x107(%rax)
+  5acbbc:	74 37                	je     5acbf5 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1895>
+  5acbbe:	31 db                	xor    %ebx,%ebx
+  5acbc0:	49 8b bf 08 0b 00 00 	mov    0xb08(%r15),%rdi
+  5acbc7:	0f b6 f3             	movzbl %bl,%esi
+  5acbca:	31 d2                	xor    %edx,%edx
+  5acbcc:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acbd1:	83 c3 01             	add    $0x1,%ebx
+  5acbd4:	e8 47 8e f3 ff       	call   4e5a20 <CNWSCreatureStats::GetSkillRank(unsigned char, CNWSObject*, int)>
+  5acbd9:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acbde:	0f be f0             	movsbl %al,%esi
+  5acbe1:	4c 89 e7             	mov    %r12,%rdi
+  5acbe4:	e8 87 d6 e4 ff       	call   3fa270 <CNWMessage::WriteCHAR(char, int)>
+  5acbe9:	49 8b 45 00          	mov    0x0(%r13),%rax
+  5acbed:	3a 98 07 01 00 00    	cmp    0x107(%rax),%bl
+  5acbf3:	72 cb                	jb     5acbc0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1860>
+  5acbf5:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acbfc:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5acc03:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acc08:	48 8d 5d a0          	lea    -0x60(%rbp),%rbx
+  5acc0c:	8b b0 34 0e 00 00    	mov    0xe34(%rax),%esi
+  5acc12:	4c 89 f7             	mov    %r14,%rdi
+  5acc15:	e8 76 d7 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acc1a:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acc21:	48 c7 45 a0 00 00 00 	movq   $0x0,-0x60(%rbp)
+  5acc28:	00 
+  5acc29:	48 89 df             	mov    %rbx,%rdi
+  5acc2c:	48 8b b0 48 0e 00 00 	mov    0xe48(%rax),%rsi
+  5acc33:	8b 90 50 0e 00 00    	mov    0xe50(%rax),%edx
+  5acc39:	48 8d 05 61 a2 5d 00 	lea    0x5da261(%rip),%rax        # b86ea1 <typeinfo name for tracy::moodycamel::ConcurrentQueue<tracy::QueueItem, tracy::moodycamel::ConcurrentQueueDefaultTraits>::ExplicitProducer+0x11621>
+  5acc40:	48 85 f6             	test   %rsi,%rsi
+  5acc43:	48 0f 44 f0          	cmove  %rax,%rsi
+  5acc47:	e8 04 6d c6 ff       	call   213950 <CExoString::InitFromCharArray(char const*, unsigned int)>
+  5acc4c:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acc51:	48 89 de             	mov    %rbx,%rsi
+  5acc54:	4c 89 f7             	mov    %r14,%rdi
+  5acc57:	e8 94 de e4 ff       	call   3faaf0 <CNWMessage::WriteCExoString(CExoString, int)>
+  5acc5c:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5acc60:	48 85 ff             	test   %rdi,%rdi
+  5acc63:	74 05                	je     5acc6a <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x190a>
+  5acc65:	e8 f6 a7 c3 ff       	call   1e7460 <operator delete[](void*)@plt>
+  5acc6a:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acc71:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5acc78:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acc7d:	8b b0 30 0e 00 00    	mov    0xe30(%rax),%esi
+  5acc83:	4c 89 f7             	mov    %r14,%rdi
+  5acc86:	e8 05 d7 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acc8b:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acc92:	48 c7 45 a0 00 00 00 	movq   $0x0,-0x60(%rbp)
+  5acc99:	00 
+  5acc9a:	48 89 df             	mov    %rbx,%rdi
+  5acc9d:	48 8b b0 38 0e 00 00 	mov    0xe38(%rax),%rsi
+  5acca4:	8b 90 40 0e 00 00    	mov    0xe40(%rax),%edx
+  5accaa:	48 8d 05 f0 a1 5d 00 	lea    0x5da1f0(%rip),%rax        # b86ea1 <typeinfo name for tracy::moodycamel::ConcurrentQueue<tracy::QueueItem, tracy::moodycamel::ConcurrentQueueDefaultTraits>::ExplicitProducer+0x11621>
+  5accb1:	48 85 f6             	test   %rsi,%rsi
+  5accb4:	48 0f 44 f0          	cmove  %rax,%rsi
+  5accb8:	e8 93 6c c6 ff       	call   213950 <CExoString::InitFromCharArray(char const*, unsigned int)>
+  5accbd:	ba 20 00 00 00       	mov    $0x20,%edx
+  5accc2:	48 89 de             	mov    %rbx,%rsi
+  5accc5:	4c 89 f7             	mov    %r14,%rdi
+  5accc8:	e8 23 de e4 ff       	call   3faaf0 <CNWMessage::WriteCExoString(CExoString, int)>
+  5acccd:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5accd1:	48 85 ff             	test   %rdi,%rdi
+  5accd4:	74 05                	je     5accdb <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x197b>
+  5accd6:	e8 85 a7 c3 ff       	call   1e7460 <operator delete[](void*)@plt>
+  5accdb:	48 8b bd 38 ff ff ff 	mov    -0xc8(%rbp),%rdi
+  5acce2:	b9 04 00 00 00       	mov    $0x4,%ecx
+  5acce7:	ba 24 00 00 00       	mov    $0x24,%edx
+  5accec:	be 01 20 00 00       	mov    $0x2001,%esi
+  5accf1:	e8 0a 82 fe ff       	call   594f00 <CNWSPlayer::SatisfiesBuild(int, int, int)>
+  5accf6:	85 c0                	test   %eax,%eax
+  5accf8:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5accff:	0f 85 81 06 00 00    	jne    5ad386 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2026>
+  5acd05:	81 b8 d4 00 00 00 ff 	cmpl   $0xff,0xd4(%rax)
+  5acd0c:	00 00 00 
+  5acd0f:	be ff 00 00 00       	mov    $0xff,%esi
+  5acd14:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5acd1b:	0f 46 b0 d4 00 00 00 	cmovbe 0xd4(%rax),%esi
+  5acd22:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acd27:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acd2c:	e8 0f d3 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acd31:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5acd38:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5acd3f:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acd44:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acd49:	0f b6 b0 c0 00 00 00 	movzbl 0xc0(%rax),%esi
+  5acd50:	e8 eb d2 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acd55:	e9 a8 e6 ff ff       	jmp    5ab402 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa2>
+  5acd5a:	48 8b 9d 70 ff ff ff 	mov    -0x90(%rbp),%rbx
+  5acd61:	4c 89 fe             	mov    %r15,%rsi
+  5acd64:	48 89 df             	mov    %rbx,%rdi
+  5acd67:	e8 64 6b ff ff       	call   5a38d0 <CNWSMessage::ComputeLastUpdate_GuiSkills(CNWSCreature*)>
+  5acd6c:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acd71:	89 c6                	mov    %eax,%esi
+  5acd73:	48 89 df             	mov    %rbx,%rdi
+  5acd76:	e8 65 d7 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5acd7b:	f6 85 54 ff ff ff 08 	testb  $0x8,-0xac(%rbp)
+  5acd82:	0f 84 94 e6 ff ff    	je     5ab41c <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbc>
+  5acd88:	48 8b 9d 70 ff ff ff 	mov    -0x90(%rbp),%rbx
+  5acd8f:	4c 89 fe             	mov    %r15,%rsi
+  5acd92:	48 89 df             	mov    %rbx,%rdi
+  5acd95:	e8 46 78 ff ff       	call   5a45e0 <CNWSMessage::ComputeLastUpdate_PlayerState(CNWSCreature*)>
+  5acd9a:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acd9f:	89 c6                	mov    %eax,%esi
+  5acda1:	48 89 df             	mov    %rbx,%rdi
+  5acda4:	e8 37 d7 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5acda9:	66 83 bd 54 ff ff ff 	cmpw   $0x0,-0xac(%rbp)
+  5acdb0:	00 
+  5acdb1:	0f 89 73 e6 ff ff    	jns    5ab42a <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xca>
+  5acdb7:	e9 0e 01 00 00       	jmp    5aceca <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1b6a>
+  5acdbc:	48 8b bd 38 ff ff ff 	mov    -0xc8(%rbp),%rdi
+  5acdc3:	31 c9                	xor    %ecx,%ecx
+  5acdc5:	ba 23 00 00 00       	mov    $0x23,%edx
+  5acdca:	be 01 20 00 00       	mov    $0x2001,%esi
+  5acdcf:	e8 2c 81 fe ff       	call   594f00 <CNWSPlayer::SatisfiesBuild(int, int, int)>
+  5acdd4:	83 f8 01             	cmp    $0x1,%eax
+  5acdd7:	48 8b 9d 78 ff ff ff 	mov    -0x88(%rbp),%rbx
+  5acdde:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5acde5:	19 c0                	sbb    %eax,%eax
+  5acde7:	83 e0 fb             	and    $0xfffffffb,%eax
+  5acdea:	83 c0 07             	add    $0x7,%eax
+  5acded:	4c 8d a3 90 0b 00 00 	lea    0xb90(%rbx),%r12
+  5acdf4:	0f b6 c0             	movzbl %al,%eax
+  5acdf7:	48 c1 e0 04          	shl    $0x4,%rax
+  5acdfb:	48 8d 9c 03 a0 0b 00 	lea    0xba0(%rbx,%rax,1),%rbx
+  5ace02:	00 
+  5ace03:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ace08:	41 0f b7 74 24 08    	movzwl 0x8(%r12),%esi
+  5ace0e:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ace13:	4c 89 f7             	mov    %r14,%rdi
+  5ace16:	e8 35 d6 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ace1b:	45 8b 5c 24 08       	mov    0x8(%r12),%r11d
+  5ace20:	45 85 db             	test   %r11d,%r11d
+  5ace23:	7e 2f                	jle    5ace54 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1af4>
+  5ace25:	45 31 ed             	xor    %r13d,%r13d
+  5ace28:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5ace2f:	00 
+  5ace30:	49 8b 04 24          	mov    (%r12),%rax
+  5ace34:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ace39:	4c 89 f7             	mov    %r14,%rdi
+  5ace3c:	42 8b 34 a8          	mov    (%rax,%r13,4),%esi
+  5ace40:	e8 9b d6 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ace45:	41 8d 45 01          	lea    0x1(%r13),%eax
+  5ace49:	49 83 c5 01          	add    $0x1,%r13
+  5ace4d:	41 3b 44 24 08       	cmp    0x8(%r12),%eax
+  5ace52:	7c dc                	jl     5ace30 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1ad0>
+  5ace54:	41 0f b7 b4 24 88 00 	movzwl 0x88(%r12),%esi
+  5ace5b:	00 00 
+  5ace5d:	ba 10 00 00 00       	mov    $0x10,%edx
+  5ace62:	4c 89 f7             	mov    %r14,%rdi
+  5ace65:	e8 e6 d5 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5ace6a:	45 8b 94 24 88 00 00 	mov    0x88(%r12),%r10d
+  5ace71:	00 
+  5ace72:	45 85 d2             	test   %r10d,%r10d
+  5ace75:	7e 34                	jle    5aceab <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1b4b>
+  5ace77:	45 31 ed             	xor    %r13d,%r13d
+  5ace7a:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+  5ace80:	49 8b 84 24 80 00 00 	mov    0x80(%r12),%rax
+  5ace87:	00 
+  5ace88:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ace8d:	4c 89 f7             	mov    %r14,%rdi
+  5ace90:	42 8b 34 a8          	mov    (%rax,%r13,4),%esi
+  5ace94:	e8 47 d6 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ace99:	41 8d 45 01          	lea    0x1(%r13),%eax
+  5ace9d:	49 83 c5 01          	add    $0x1,%r13
+  5acea1:	41 3b 84 24 88 00 00 	cmp    0x88(%r12),%eax
+  5acea8:	00 
+  5acea9:	7c d5                	jl     5ace80 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1b20>
+  5aceab:	49 83 c4 10          	add    $0x10,%r12
+  5aceaf:	4c 39 e3             	cmp    %r12,%rbx
+  5aceb2:	0f 85 50 ff ff ff    	jne    5ace08 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1aa8>
+  5aceb8:	f6 85 54 ff ff ff 20 	testb  $0x20,-0xac(%rbp)
+  5acebf:	0f 84 15 e8 ff ff    	je     5ab6da <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x37a>
+  5acec5:	e9 97 f8 ff ff       	jmp    5ac761 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1401>
+  5aceca:	48 8b 9d 70 ff ff ff 	mov    -0x90(%rbp),%rbx
+  5aced1:	41 8b b7 e0 09 00 00 	mov    0x9e0(%r15),%esi
+  5aced8:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acedd:	48 89 df             	mov    %rbx,%rdi
+  5acee0:	e8 ab d4 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acee5:	41 8b b7 e4 09 00 00 	mov    0x9e4(%r15),%esi
+  5aceec:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acef1:	48 89 df             	mov    %rbx,%rdi
+  5acef4:	e8 97 d4 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acef9:	41 8b b7 e8 09 00 00 	mov    0x9e8(%r15),%esi
+  5acf00:	ba 20 00 00 00       	mov    $0x20,%edx
+  5acf05:	48 89 df             	mov    %rbx,%rdi
+  5acf08:	e8 83 d4 e4 ff       	call   3fa390 <CNWMessage::WriteINT(int, int)>
+  5acf0d:	f6 85 54 ff ff ff 80 	testb  $0x80,-0xac(%rbp)
+  5acf14:	0f 84 a6 e7 ff ff    	je     5ab6c0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x360>
+  5acf1a:	e9 18 e5 ff ff       	jmp    5ab437 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xd7>
+  5acf1f:	41 8b 74 24 18       	mov    0x18(%r12),%esi
+  5acf24:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5acf2b:	e8 30 64 f9 ff       	call   543360 <CNWSMessage::WriteOBJECTIDServer(unsigned int)>
+  5acf30:	41 0f b7 44 24 02    	movzwl 0x2(%r12),%eax
+  5acf36:	66 83 f8 13          	cmp    $0x13,%ax
+  5acf3a:	0f 87 a3 ee ff ff    	ja     5abde3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xa83>
+  5acf40:	e9 8e f5 ff ff       	jmp    5ac4d3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1173>
+  5acf45:	0f 1f 00             	nopl   (%rax)
+  5acf48:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5acf4f:	31 f6                	xor    %esi,%esi
+  5acf51:	e8 ca d4 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5acf56:	f7 85 54 ff ff ff 00 	testl  $0x4000,-0xac(%rbp)
+  5acf5d:	40 00 00 
+  5acf60:	0f 84 8d f3 ff ff    	je     5ac2f3 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xf93>
+  5acf66:	e9 d0 f8 ff ff       	jmp    5ac83b <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x14db>
+  5acf6b:	0f b7 73 08          	movzwl 0x8(%rbx),%esi
+  5acf6f:	ba 10 00 00 00       	mov    $0x10,%edx
+  5acf74:	4c 89 e7             	mov    %r12,%rdi
+  5acf77:	e8 d4 d4 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5acf7c:	44 8b 43 08          	mov    0x8(%rbx),%r8d
+  5acf80:	45 85 c0             	test   %r8d,%r8d
+  5acf83:	7e 51                	jle    5acfd6 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1c76>
+  5acf85:	45 31 f6             	xor    %r14d,%r14d
+  5acf88:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5acf8f:	00 
+  5acf90:	48 8b 03             	mov    (%rbx),%rax
+  5acf93:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acf98:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acf9d:	4c 89 e7             	mov    %r12,%rdi
+  5acfa0:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5acfa4:	0f b6 30             	movzbl (%rax),%esi
+  5acfa7:	e8 94 d0 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acfac:	48 8b 03             	mov    (%rbx),%rax
+  5acfaf:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5acfb4:	ba 08 00 00 00       	mov    $0x8,%edx
+  5acfb9:	4c 89 e7             	mov    %r12,%rdi
+  5acfbc:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5acfc0:	0f b6 70 01          	movzbl 0x1(%rax),%esi
+  5acfc4:	e8 77 d0 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5acfc9:	41 8d 46 01          	lea    0x1(%r14),%eax
+  5acfcd:	49 83 c6 01          	add    $0x1,%r14
+  5acfd1:	39 43 08             	cmp    %eax,0x8(%rbx)
+  5acfd4:	7f ba                	jg     5acf90 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1c30>
+  5acfd6:	0f b7 b3 88 00 00 00 	movzwl 0x88(%rbx),%esi
+  5acfdd:	4c 89 e7             	mov    %r12,%rdi
+  5acfe0:	ba 10 00 00 00       	mov    $0x10,%edx
+  5acfe5:	e8 66 d4 e4 ff       	call   3fa450 <CNWMessage::WriteWORD(unsigned short, int)>
+  5acfea:	8b bb 88 00 00 00    	mov    0x88(%rbx),%edi
+  5acff0:	85 ff                	test   %edi,%edi
+  5acff2:	0f 8e 20 f8 ff ff    	jle    5ac818 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x14b8>
+  5acff8:	45 31 f6             	xor    %r14d,%r14d
+  5acffb:	0f 1f 44 00 00       	nopl   0x0(%rax,%rax,1)
+  5ad000:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad007:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ad00c:	4c 89 e7             	mov    %r12,%rdi
+  5ad00f:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad013:	8b 30                	mov    (%rax),%esi
+  5ad015:	e8 c6 d4 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ad01a:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad021:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad026:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad02b:	4c 89 e7             	mov    %r12,%rdi
+  5ad02e:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad032:	0f b6 70 0d          	movzbl 0xd(%rax),%esi
+  5ad036:	e8 05 d0 e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad03b:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad042:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad047:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad04c:	4c 89 e7             	mov    %r12,%rdi
+  5ad04f:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad053:	0f b6 70 0e          	movzbl 0xe(%rax),%esi
+  5ad057:	e8 e4 cf e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad05c:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad063:	4c 89 e7             	mov    %r12,%rdi
+  5ad066:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad06a:	8b 70 04             	mov    0x4(%rax),%esi
+  5ad06d:	e8 ae d3 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad072:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad079:	4c 89 e7             	mov    %r12,%rdi
+  5ad07c:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad080:	8b 70 08             	mov    0x8(%rax),%esi
+  5ad083:	e8 98 d3 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad088:	48 8b 83 80 00 00 00 	mov    0x80(%rbx),%rax
+  5ad08f:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad094:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad099:	4c 89 e7             	mov    %r12,%rdi
+  5ad09c:	4a 8b 04 f0          	mov    (%rax,%r14,8),%rax
+  5ad0a0:	0f b6 70 0c          	movzbl 0xc(%rax),%esi
+  5ad0a4:	e8 97 cf e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad0a9:	41 8d 46 01          	lea    0x1(%r14),%eax
+  5ad0ad:	49 83 c6 01          	add    $0x1,%r14
+  5ad0b1:	39 83 88 00 00 00    	cmp    %eax,0x88(%rbx)
+  5ad0b7:	0f 8f 43 ff ff ff    	jg     5ad000 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1ca0>
+  5ad0bd:	e9 56 f7 ff ff       	jmp    5ac818 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x14b8>
+  5ad0c2:	48 8d 05 ee 70 59 00 	lea    0x5970ee(%rip),%rax        # b441b7 <typeinfo name for CNWSPlayerTURD+0x507>
+  5ad0c9:	48 8d 15 30 75 59 00 	lea    0x597530(%rip),%rdx        # b44600 <typeinfo name for CNWSPlayerTURD+0x950>
+  5ad0d0:	4c 8d 0d 79 e5 55 00 	lea    0x55e579(%rip),%r9        # b0b650 <typeinfo name for SimplyCopyingHttpBufferReceiver+0x50>
+  5ad0d7:	48 8d 0d f7 6b 59 00 	lea    0x596bf7(%rip),%rcx        # b43cd5 <typeinfo name for CNWSPlayerTURD+0x25>
+  5ad0de:	41 b8 03 1e 00 00    	mov    $0x1e03,%r8d
+  5ad0e4:	be 07 00 00 00       	mov    $0x7,%esi
+  5ad0e9:	50                   	push   %rax
+  5ad0ea:	48 8d 05 0f 6c 59 00 	lea    0x596c0f(%rip),%rax        # b43d00 <typeinfo name for CNWSPlayerTURD+0x50>
+  5ad0f1:	bf 03 00 00 00       	mov    $0x3,%edi
+  5ad0f6:	48 c7 c3 ff ff ff ff 	mov    $0xffffffffffffffff,%rbx
+  5ad0fd:	50                   	push   %rax
+  5ad0fe:	31 c0                	xor    %eax,%eax
+  5ad100:	e8 7b 2e c7 ff       	call   21ff80 <ExoLog::Emit(LogSeverity, LogCategory, char const*, char const*, int, char const*, ...)>
+  5ad105:	58                   	pop    %rax
+  5ad106:	5a                   	pop    %rdx
+  5ad107:	e9 28 f8 ff ff       	jmp    5ac934 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x15d4>
+  5ad10c:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ad113:	0f b6 80 3c 0d 00 00 	movzbl 0xd3c(%rax),%eax
+  5ad11a:	e9 82 f0 ff ff       	jmp    5ac1a1 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xe41>
+  5ad11f:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ad126:	0f b6 80 3a 0d 00 00 	movzbl 0xd3a(%rax),%eax
+  5ad12d:	e9 3f f0 ff ff       	jmp    5ac171 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xe11>
+  5ad132:	49 8b 87 08 0b 00 00 	mov    0xb08(%r15),%rax
+  5ad139:	0f b6 80 38 0d 00 00 	movzbl 0xd38(%rax),%eax
+  5ad140:	e9 fc ef ff ff       	jmp    5ac141 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xde1>
+  5ad145:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5ad14c:	4c 89 f7             	mov    %r14,%rdi
+  5ad14f:	e8 cc d2 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad154:	be 01 00 00 00       	mov    $0x1,%esi
+  5ad159:	4c 89 f7             	mov    %r14,%rdi
+  5ad15c:	e8 bf d2 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad161:	4c 89 ff             	mov    %r15,%rdi
+  5ad164:	e8 e7 40 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ad169:	44 0f b6 a8 40 03 00 	movzbl 0x340(%rax),%r13d
+  5ad170:	00 
+  5ad171:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad176:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad17b:	4c 89 f7             	mov    %r14,%rdi
+  5ad17e:	44 89 ee             	mov    %r13d,%esi
+  5ad181:	e8 ba ce e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad186:	45 85 ed             	test   %r13d,%r13d
+  5ad189:	0f 84 7f ea ff ff    	je     5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5ad18f:	4c 8d 24 dd 00 00 00 	lea    0x0(,%rbx,8),%r12
+  5ad196:	00 
+  5ad197:	41 8d 5d ff          	lea    -0x1(%r13),%ebx
+  5ad19b:	45 31 ed             	xor    %r13d,%r13d
+  5ad19e:	48 83 c3 01          	add    $0x1,%rbx
+  5ad1a2:	66 0f 1f 44 00 00    	nopw   0x0(%rax,%rax,1)
+  5ad1a8:	49 8b 87 d0 06 00 00 	mov    0x6d0(%r15),%rax
+  5ad1af:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad1b4:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad1b9:	4c 89 f7             	mov    %r14,%rdi
+  5ad1bc:	4a 8b 04 20          	mov    (%rax,%r12,1),%rax
+  5ad1c0:	42 0f b6 34 28       	movzbl (%rax,%r13,1),%esi
+  5ad1c5:	49 83 c5 01          	add    $0x1,%r13
+  5ad1c9:	e8 72 ce e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad1ce:	4c 39 eb             	cmp    %r13,%rbx
+  5ad1d1:	75 d5                	jne    5ad1a8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1e48>
+  5ad1d3:	e9 36 ea ff ff       	jmp    5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5ad1d8:	4c 8b b5 70 ff ff ff 	mov    -0x90(%rbp),%r14
+  5ad1df:	be 01 00 00 00       	mov    $0x1,%esi
+  5ad1e4:	4c 89 f7             	mov    %r14,%rdi
+  5ad1e7:	e8 34 d2 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad1ec:	31 f6                	xor    %esi,%esi
+  5ad1ee:	4c 89 f7             	mov    %r14,%rdi
+  5ad1f1:	e8 2a d2 e4 ff       	call   3fa420 <CNWMessage::WriteBOOL(int)>
+  5ad1f6:	8b 45 a0             	mov    -0x60(%rbp),%eax
+  5ad1f9:	85 c0                	test   %eax,%eax
+  5ad1fb:	74 67                	je     5ad264 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f04>
+  5ad1fd:	4c 89 ff             	mov    %r15,%rdi
+  5ad200:	e8 4b 40 fb ff       	call   561250 <CNWSObject::GetArea()>
+  5ad205:	0f b6 90 40 03 00 00 	movzbl 0x340(%rax),%edx
+  5ad20c:	84 d2                	test   %dl,%dl
+  5ad20e:	74 54                	je     5ad264 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f04>
+  5ad210:	49 8b 87 d0 06 00 00 	mov    0x6d0(%r15),%rax
+  5ad217:	44 8d 62 ff          	lea    -0x1(%rdx),%r12d
+  5ad21b:	4c 8d 34 dd 00 00 00 	lea    0x0(,%rbx,8),%r14
+  5ad222:	00 
+  5ad223:	31 f6                	xor    %esi,%esi
+  5ad225:	48 8b 04 d8          	mov    (%rax,%rbx,8),%rax
+  5ad229:	48 8d 50 01          	lea    0x1(%rax),%rdx
+  5ad22d:	4a 8d 3c 22          	lea    (%rdx,%r12,1),%rdi
+  5ad231:	44 0f b6 00          	movzbl (%rax),%r8d
+  5ad235:	31 c9                	xor    %ecx,%ecx
+  5ad237:	66 0f 1f 84 00 00 00 	nopw   0x0(%rax,%rax,1)
+  5ad23e:	00 00 
+  5ad240:	44 89 c0             	mov    %r8d,%eax
+  5ad243:	d3 f8                	sar    %cl,%eax
+  5ad245:	83 e0 01             	and    $0x1,%eax
+  5ad248:	83 f8 01             	cmp    $0x1,%eax
+  5ad24b:	83 de ff             	sbb    $0xffffffff,%esi
+  5ad24e:	83 c1 01             	add    $0x1,%ecx
+  5ad251:	83 f9 08             	cmp    $0x8,%ecx
+  5ad254:	75 ea                	jne    5ad240 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1ee0>
+  5ad256:	48 39 d7             	cmp    %rdx,%rdi
+  5ad259:	48 89 d0             	mov    %rdx,%rax
+  5ad25c:	74 33                	je     5ad291 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f31>
+  5ad25e:	48 83 c2 01          	add    $0x1,%rdx
+  5ad262:	eb cd                	jmp    5ad231 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1ed1>
+  5ad264:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ad26b:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ad270:	31 f6                	xor    %esi,%esi
+  5ad272:	e8 69 d2 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ad277:	e9 92 e9 ff ff       	jmp    5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5ad27c:	31 f6                	xor    %esi,%esi
+  5ad27e:	e9 f4 f2 ff ff       	jmp    5ac577 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1217>
+  5ad283:	31 f6                	xor    %esi,%esi
+  5ad285:	e9 d1 ec ff ff       	jmp    5abf5b <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0xbfb>
+  5ad28a:	31 f6                	xor    %esi,%esi
+  5ad28c:	e9 d1 e2 ff ff       	jmp    5ab562 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x202>
+  5ad291:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ad298:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ad29d:	45 31 ed             	xor    %r13d,%r13d
+  5ad2a0:	e8 3b d2 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ad2a5:	48 8d 04 9d 00 00 00 	lea    0x0(,%rbx,4),%rax
+  5ad2ac:	00 
+  5ad2ad:	48 89 85 60 ff ff ff 	mov    %rax,-0xa0(%rbp)
+  5ad2b4:	49 8d 44 24 01       	lea    0x1(%r12),%rax
+  5ad2b9:	4c 8b a5 70 ff ff ff 	mov    -0x90(%rbp),%r12
+  5ad2c0:	48 89 85 40 ff ff ff 	mov    %rax,-0xc0(%rbp)
+  5ad2c7:	48 8d 45 90          	lea    -0x70(%rbp),%rax
+  5ad2cb:	48 89 85 58 ff ff ff 	mov    %rax,-0xa8(%rbp)
+  5ad2d2:	48 8d 45 8c          	lea    -0x74(%rbp),%rax
+  5ad2d6:	48 89 85 48 ff ff ff 	mov    %rax,-0xb8(%rbp)
+  5ad2dd:	44 89 ad 68 ff ff ff 	mov    %r13d,-0x98(%rbp)
+  5ad2e4:	31 db                	xor    %ebx,%ebx
+  5ad2e6:	eb 10                	jmp    5ad2f8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f98>
+  5ad2e8:	0f 1f 84 00 00 00 00 	nopl   0x0(%rax,%rax,1)
+  5ad2ef:	00 
+  5ad2f0:	83 c3 01             	add    $0x1,%ebx
+  5ad2f3:	83 fb 08             	cmp    $0x8,%ebx
+  5ad2f6:	74 78                	je     5ad370 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2010>
+  5ad2f8:	49 8b 87 d0 06 00 00 	mov    0x6d0(%r15),%rax
+  5ad2ff:	4a 8b 04 30          	mov    (%rax,%r14,1),%rax
+  5ad303:	42 0f b6 04 28       	movzbl (%rax,%r13,1),%eax
+  5ad308:	0f a3 d8             	bt     %ebx,%eax
+  5ad30b:	73 e3                	jae    5ad2f0 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f90>
+  5ad30d:	48 8b 8d 60 ff ff ff 	mov    -0xa0(%rbp),%rcx
+  5ad314:	49 8b 87 c0 06 00 00 	mov    0x6c0(%r15),%rax
+  5ad31b:	4c 89 ff             	mov    %r15,%rdi
+  5ad31e:	4c 8b 8d 58 ff ff ff 	mov    -0xa8(%rbp),%r9
+  5ad325:	4c 8b 85 48 ff ff ff 	mov    -0xb8(%rbp),%r8
+  5ad32c:	8b 95 68 ff ff ff    	mov    -0x98(%rbp),%edx
+  5ad332:	8b 34 08             	mov    (%rax,%rcx,1),%esi
+  5ad335:	89 d9                	mov    %ebx,%ecx
+  5ad337:	83 c3 01             	add    $0x1,%ebx
+  5ad33a:	e8 41 a5 ea ff       	call   457880 <CNWSCreature::TranslateAddress(unsigned int, int, int, int*, int*)>
+  5ad33f:	0f b6 75 8c          	movzbl -0x74(%rbp),%esi
+  5ad343:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad348:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad34d:	4c 89 e7             	mov    %r12,%rdi
+  5ad350:	e8 eb cc e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad355:	0f b6 75 90          	movzbl -0x70(%rbp),%esi
+  5ad359:	b9 01 00 00 00       	mov    $0x1,%ecx
+  5ad35e:	ba 08 00 00 00       	mov    $0x8,%edx
+  5ad363:	4c 89 e7             	mov    %r12,%rdi
+  5ad366:	e8 d5 cc e4 ff       	call   3fa040 <CNWMessage::WriteBYTE(unsigned char, int, int)>
+  5ad36b:	83 fb 08             	cmp    $0x8,%ebx
+  5ad36e:	75 88                	jne    5ad2f8 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f98>
+  5ad370:	49 83 c5 01          	add    $0x1,%r13
+  5ad374:	4c 39 ad 40 ff ff ff 	cmp    %r13,-0xc0(%rbp)
+  5ad37b:	0f 85 5c ff ff ff    	jne    5ad2dd <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x1f7d>
+  5ad381:	e9 88 e8 ff ff       	jmp    5abc0e <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x8ae>
+  5ad386:	8b b0 d4 00 00 00    	mov    0xd4(%rax),%esi
+  5ad38c:	48 8b bd 70 ff ff ff 	mov    -0x90(%rbp),%rdi
+  5ad393:	ba 20 00 00 00       	mov    $0x20,%edx
+  5ad398:	e8 43 d1 e4 ff       	call   3fa4e0 <CNWMessage::WriteDWORD(unsigned int, int)>
+  5ad39d:	e9 8f f9 ff ff       	jmp    5acd31 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x19d1>
+  5ad3a2:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5ad3a6:	48 89 c3             	mov    %rax,%rbx
+  5ad3a9:	e8 92 9f c3 ff       	call   1e7340 <free@plt>
+  5ad3ae:	48 8b 7d 90          	mov    -0x70(%rbp),%rdi
+  5ad3b2:	e8 89 9f c3 ff       	call   1e7340 <free@plt>
+  5ad3b7:	48 89 df             	mov    %rbx,%rdi
+  5ad3ba:	e8 d1 a7 c3 ff       	call   1e7b90 <_Unwind_Resume@plt>
+  5ad3bf:	48 8b 7d a0          	mov    -0x60(%rbp),%rdi
+  5ad3c3:	48 89 c3             	mov    %rax,%rbx
+  5ad3c6:	48 85 ff             	test   %rdi,%rdi
+  5ad3c9:	74 ec                	je     5ad3b7 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2057>
+  5ad3cb:	e8 90 a0 c3 ff       	call   1e7460 <operator delete[](void*)@plt>
+  5ad3d0:	eb e5                	jmp    5ad3b7 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2057>
+  5ad3d2:	eb eb                	jmp    5ad3bf <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x205f>
+  5ad3d4:	e8 47 9e c3 ff       	call   1e7220 <__stack_chk_fail@plt>
+  5ad3d9:	eb c7                	jmp    5ad3a2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2042>
+  5ad3db:	eb c5                	jmp    5ad3a2 <CNWSMessage::WriteGameObjUpdate_PlayerUpdate(CNWSPlayer*, CNWSPlayerLastUpdateObject*, CLastUpdateObject*, unsigned short)+0x2042>
