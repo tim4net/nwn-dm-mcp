@@ -1209,6 +1209,62 @@ def playerupdate_body_len(rest: bytes):
     return pos
 
 
+def _bundled_add_records(bundled: bytes):
+    """Decode a leading Add record from the bytes
+    bundled after a PlayerUpdate (#39, live witness
+    2026-12-15: dm_spawn commoner003 at Hall 37,33.6
+    rode Glimmer's seat as PlayerUpdate mask 0x2000
+    body_len 14 + bundled 41052c7c0080... - the Add
+    the pre-#77 parser dropped whole).
+
+    Add head: [0x41][subtype][wire oid u32 LE]. For
+    subtype 5 (creature) the next two f32 are the
+    spawn position (37.0, 33.6 in the witness; the
+    Eltharion join Add carried his exact location
+    record 28.72, 117.74). The creature name rides a
+    following [0x50][0x05][wire oid][0xffff][len u32]
+    [name] record in the same bundled run. Only the
+    leading Add is decoded - record lengths past it
+    are unpinned, and bundled_hex stays whole on the
+    player_update record as the fixture. Returns []
+    when the bundled run does not start with a sane
+    Add head."""
+    if len(bundled) < 6 or bundled[0] != 0x41:
+        return []
+    subtype = bundled[1]
+    (wire,) = struct.unpack_from("<I", bundled, 2)
+    if not wire & 0x80000000 or wire == 0x80000000:
+        return []
+    position = None
+    if subtype == 5 and len(bundled) >= 14:
+        x, y = struct.unpack_from("<ff", bundled, 6)
+        if abs(x) < 1000.0 and abs(y) < 1000.0:
+            position = (round(x, 2), round(y, 2))
+    name = None
+    needle = (b"\x50\x05" + struct.pack("<I", wire)
+              + b"\xff\xff")
+    at = bundled.find(needle)
+    if at >= 0 and at + len(needle) + 4 <= len(bundled):
+        (nlen,) = struct.unpack_from(
+            "<I", bundled, at + len(needle))
+        start = at + len(needle) + 4
+        if 0 < nlen <= 64 and start + nlen <= len(bundled):
+            raw = bundled[start:start + nlen]
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            if text and all(
+                    ch.isprintable() for ch in text):
+                name = text
+    return [{"kind": "bundled_add",
+             "object_id": wire & 0x7FFFFFFF,
+             "wire_oid": wire,
+             "subtype": subtype,
+             "position": position,
+             "name": name}]
+
+
 def parse_object_update(payload: bytes):
     """Parse one server -> client game-object update
     message (P 05 01), given with its 7-byte message
@@ -1361,6 +1417,9 @@ def parse_object_update(payload: bytes):
                     "strings": [],
                     "items": items,
                     "after_player_update": True})
+            if body_len is not None:
+                records.extend(_bundled_add_records(
+                    rest[body_len:]))
             break
         if rtype != 0x55:
             records.append(tail(pos))
@@ -1658,6 +1717,177 @@ def build_input_change_door_state(object_id: int,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + struct.pack("<H", _word_field('animation', animation))
                          + b"\x00")
+
+
+# ------------------------------------------------- missing-verbs tail
+#
+# Lane 4 (2026-12-15): the remaining Input minors with no
+# builder - UseFeat 0x06, UseSkill 0x07, ToggleMode 0x0A,
+# UnlockObject 0x0C, LockObject 0x0E. Read sequences
+# re-pinned this session from the running spike binary
+# (md5 0fa8c362..., dispatcher HandlePlayerToServer
+# InputMessage @0x6655b0, jump table @0xb4d76c decoded in
+# full): every case below ends in the family overflow/
+# underflow exact-consumption gate, so each counted body
+# carries the trailing zero (bit-region) byte.
+#
+#   0x0C Unlock @0x666288: ReadOBJECTIDServer only, then
+#     ActionManager(2), target must resolve, and the
+#     lock-state fields gate AddUnlockObjectAction(oid,
+#     OBJECT_INVALID, ...) - an unlocked or unlockable-
+#     absent target queues nothing, silently.
+#   0x0E Lock @0x665ae0: same shape, AddLockObjectAction
+#     (oid) gated on the target being lockable + unlocked.
+#   0x0A ToggleMode @0x666168: ReadBYTE mode; mode 5
+#     (counterspell) alone then reads an OBJECTID
+#     (@0x6675d2) and calls AddCounterSpellActions(oid)
+#     before ToggleMode(5); every other mode is the bare
+#     BYTE. Mode enum = NWScript ACTION_MODE_* (binary-
+#     checked in CNWSCreature::ToggleMode @0x474420:
+#     0 detect, 1 stealth - Hide/MoveSilently gated,
+#     2 parry, 3 power attack HasFeat(28), 4 improved
+#     power attack HasFeat(19), 5 counterspell, 6 flurry
+#     HasFeat(204), 7 rapid shot HasFeat(30), 8 expertise
+#     HasFeat(389), 9 improved expertise HasFeat(390),
+#     10 defensive cast, 11 dirty fighting HasFeat(425),
+#     12 unnamed in nwscript - feats 899/866/947 gated).
+#   0x06 UseFeat @0x666d60: ReadWORD feat, ReadWORD
+#     subfeat, ReadOBJECTIDServer; Vec3 (3x ReadFLOAT)
+#     read ONLY when the oid is OBJECT_INVALID
+#     (@0x6674f9), then UseFeat(feat, subfeat, oid,
+#     area_oid, vec). A targeted feat must therefore NOT
+#     carry the Vec3 or the underflow gate drops it.
+#   0x07 UseSkill @0x667228: ReadBYTE skill, ReadBYTE
+#     subskill, ReadOBJECTIDServer, Vec3 always (3x
+#     ReadFLOAT), then UseSkill(skill, subskill, oid,
+#     vec, area_oid, OBJECT_INVALID, 0).
+#
+# Skill/feat ids are the NWScript SKILL_*/FEAT_* values
+# (skills.2da / feat.2da rows): search 14, taunt 18,
+# pickpocket 13, open lock 9, disable trap 2, set trap
+# 15, hide 5, move silently 8; knockdown 23, improved
+# knockdown 17, disarm 9, improved disarm 16. The
+# binary corroborates the feat table (disarm branch
+# cmp $0x9 in UseFeat @0x468980; power attack 28 above).
+
+MODE_DETECT = 0
+MODE_STEALTH = 1
+MODE_PARRY = 2
+MODE_POWER_ATTACK = 3
+MODE_IMPROVED_POWER_ATTACK = 4
+MODE_COUNTERSPELL = 5
+MODE_FLURRY = 6
+MODE_RAPID_SHOT = 7
+MODE_EXPERTISE = 8
+MODE_IMPROVED_EXPERTISE = 9
+MODE_DEFENSIVE_CAST = 10
+MODE_DIRTY_FIGHTING = 11
+
+SKILL_DISABLE_TRAP = 2
+SKILL_HIDE = 5
+SKILL_MOVE_SILENTLY = 8
+SKILL_OPEN_LOCK = 9
+SKILL_PICKPOCKET = 13
+SKILL_SEARCH = 14
+SKILL_SET_TRAP = 15
+SKILL_TAUNT = 18
+
+FEAT_DISARM = 9
+FEAT_IMPROVED_DISARM = 16
+FEAT_IMPROVED_KNOCKDOWN = 17
+FEAT_KNOCKDOWN = 23
+
+
+def build_input_unlock_object(object_id: int) -> bytes:
+    """UnlockObject (6, 0x0C): OBJECTID only. Queues
+    AddUnlockObjectAction server-side (the creature walks
+    to the door/placeable and works the lock - key, then
+    Open Lock skill, per the object lock settings).
+    Length-fielded with the trailing zero byte."""
+    return build_message(0x06, 0x0C,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
+def build_input_lock_object(object_id: int) -> bytes:
+    """LockObject (6, 0x0E): OBJECTID only, the unlock
+    twin. Queues AddLockObjectAction when the target is
+    lockable and currently unlocked. Length-fielded with
+    the trailing zero byte."""
+    return build_message(0x06, 0x0E,
+                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         + b"\x00")
+
+
+def build_input_toggle_mode(mode: int,
+                            object_id: int = None) -> bytes:
+    """ToggleMode (6, 0x0A): BYTE mode, plus an OBJECTID
+    for counterspell (mode 5) only - the handler reads
+    the oid solely on that branch, so carrying one for
+    any other mode (or omitting it for counterspell)
+    trips the exact-consumption gate and drops whole.
+    Refused here instead of sent wrong. Trailing zero
+    byte as family shape."""
+    _byte_field('mode', mode)
+    if mode == MODE_COUNTERSPELL:
+        if object_id is None:
+            raise ValueError(
+                "counterspell (mode 5) needs the target "
+                "object_id - the handler reads an OBJECTID "
+                "on that branch only")
+        body = (bytes([mode])
+                + struct.pack("<I", object_id & 0xFFFFFFFF))
+    else:
+        if object_id is not None:
+            raise ValueError(
+                "only counterspell (mode 5) carries an "
+                "object_id; other modes are the bare BYTE "
+                "and an oid would drop the message whole")
+        body = bytes([mode])
+    return build_message(0x06, 0x0A, body + b"\x00")
+
+
+def build_input_use_feat(feat_id: int, object_id: int,
+                         subfeat: int = 0,
+                         position=None) -> bytes:
+    """UseFeat (6, 0x06): WORD feat, WORD subfeat,
+    OBJECTID target. The Vec3 position rides ONLY when
+    the target is OBJECT_INVALID (ground-targeted feat);
+    with a real target the handler reads no floats, so
+    `position` is refused there rather than dropping the
+    message at the underflow gate. Knockdown/disarm are
+    feat 23/9 (improved 17/16) on a creature target,
+    subfeat 0. Trailing zero byte."""
+    body = (struct.pack("<H", _word_field('feat_id', feat_id))
+            + struct.pack("<H", _word_field('subfeat', subfeat))
+            + struct.pack("<I", object_id & 0xFFFFFFFF))
+    if (object_id & 0xFFFFFFFF) == OBJECT_INVALID:
+        x, y, z = position if position is not None else (0.0, 0.0, 0.0)
+        body += struct.pack("<fff", x, y, z)
+    elif position is not None:
+        raise ValueError(
+            "position rides only with an OBJECT_INVALID "
+            "target; a targeted UseFeat carrying a Vec3 "
+            "drops whole at the handler gate")
+    return build_message(0x06, 0x06, body + b"\x00")
+
+
+def build_input_use_skill(skill_id: int, object_id: int,
+                          subskill: int = 0,
+                          position=(0.0, 0.0, 0.0)) -> bytes:
+    """UseSkill (6, 0x07): BYTE skill, BYTE subskill,
+    OBJECTID target, Vec3 position (always read, unlike
+    UseFeat). Search/taunt/pickpocket/open-lock/disable-
+    trap/set-trap are skills 14/18/13/9/2/15; subskill 0
+    for the plain forms. Position is the ground point
+    for area skills (search/set trap) and ignored-but-
+    required for targeted ones. Trailing zero byte."""
+    x, y, z = position
+    body = (bytes([_byte_field('skill_id', skill_id),
+                   _byte_field('subskill', subskill)])
+            + struct.pack("<I", object_id & 0xFFFFFFFF)
+            + struct.pack("<fff", x, y, z))
+    return build_message(0x06, 0x07, body + b"\x00")
 
 
 # ------------------------------------------------------------ loot / container

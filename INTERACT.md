@@ -2040,7 +2040,6 @@ LANDED (draft PR stacked on #35): `build_input_attack` (protocol.py) -- `build_m
 
 LIVE CHECK OWED (free seat, Saskia's window): send player_attack at a streamed hostile in range; record (1) queue witness presence/mask, (2) (18, x) combat-chat traffic, (3) target HP / server-log combat lines, (4) whether the creature walks to an out-of-range target (locomotion question, same family as far-Use). A target the seat never streamed needs its oid from a DM-side inspect first -- tag->oid resolve (banked) is the durable form of that. Until that check lands, player_attack ships as a probe, not as proven.
 
-
 ## Twenty-ninth pass (2026-12-15, Lane 3): true spell-like ability form pinned + tag->oid verb built
 
 SLA WIRE FORM (server binary RE, objdump on the spike binary copy; no
@@ -2074,3 +2073,28 @@ authored instances reported alongside as the fallback (authored
 state, no oid). Tests tests/test_player_cast_spell_like.py; suite
 48/48 after test_http tool-set update. Live-fire + live resolve ride
 the rig seat (8797) leg of this lane.
+
+## Lane-4 pass (2026-12-15, missing-verbs tail): lock/unlock, toggle mode, use skill, use feat BUILT; trade/identify queued with plan
+
+CENSUS (main 3143d35): builders existed for attack/use/door-state/examine/dialog/rest/cast/memorize/use-item/store-identify; missing were the Input minors UseFeat 0x06, UseSkill 0x07, ToggleMode 0x0A, UnlockObject 0x0C, LockObject 0x0E. RE re-pinned from the running spike binary (md5 0fa8c362..., dispatcher @0x6655b0, jump table @0xb4d76c decoded in full; case addresses and gates in the protocol.py missing-verbs note):
+
+- Unlock 0x0C @0x666288 / Lock 0x0E @0x665ae0: OBJECTID only, ActionManager(2), target must resolve, lock-state fields gate AddUnlockObjectAction(oid, OBJECT_INVALID, ...) / AddLockObjectAction(oid). A gated target queues nothing, silently.
+- ToggleMode 0x0A @0x666168: BYTE mode; mode 5 (counterspell) alone reads a trailing OBJECTID (@0x6675d2) and calls AddCounterSpellActions(oid) before ToggleMode(5). Mode enum = ACTION_MODE_* binary-checked in CNWSCreature::ToggleMode @0x474420 (0 detect, 1 stealth Hide/MoveSilently-gated, 2 parry, 3 power attack HasFeat(28), 4 improved PA HasFeat(19), 5 counterspell, 6 flurry HasFeat(204), 7 rapid shot HasFeat(30), 8 expertise HasFeat(389), 9 improved expertise HasFeat(390), 10 defensive cast, 11 dirty fighting HasFeat(425), 12 unnamed, feats 899/866/947). Builders refuse the two gate-tripping shapes (counterspell without oid, oid on any other mode).
+- UseFeat 0x06 @0x666d60: WORD feat, WORD subfeat, OBJECTID; Vec3 read ONLY when oid is OBJECT_INVALID (@0x6674f9). Knockdown 23 / improved 17 / disarm 9 / improved disarm 16 (disarm branch cmp $0x9 in UseFeat @0x468980 corroborates the feat table).
+- UseSkill 0x07 @0x667228: BYTE skill, BYTE subskill, OBJECTID, Vec3 always. Search 14, taunt 18, pickpocket 13, open lock 9, disable trap 2, set trap 15.
+
+LANDED: builders + MODE_/SKILL_/FEAT_ constants (protocol.py), session methods + witnessed variants sharing the (5,1) queue-witness reader (session.py), MCP tools player_lock / player_unlock / player_toggle_mode / player_use_skill / player_use_feat (server.py, named or integer ids), tests/test_missing_verbs.py + test_http tool set. Full suite 48/48.
+
+LIVE-FIRE (bot4/legalplayer4 rig seat, spike, rig/probe_lane4_verbs.py; evidence ~/tapwork/lane4_verbs_*.json on xps-1; held tester/DM seats untouched):
+- Toggle detect/stealth/parry on+off, three runs: every toggle window drew (5,1) stream updates (1-4 per 6 s window vs 0 in search/unlock windows) - acceptance-consistent mode flips; no feedback refusal. Stealth/search/combat-mode state itself not read back (no mode-state parser yet) - flip witness is stream-activity, not state proof.
+- Lock merchants door 0x1989 in range: immediate (18,11) feedback id 15 at +0.06 s on the closed door (open:1->0 first via ChangeDoorState WORD 0, bridge inspect rows 631/632), repeated across runs. A message dropped at the exact-consumption gate draws nothing, so the send reached EvaluateLock; feedback 15 semantics unpinned (key/lockable refusal is the leading read - merchants door may not be lockable by a keyless PC). Locked-state flip NOT proven: inspect rows 662/664/665 executed late (bridge consumer batch lag) and all read the restored final state open=1 locked=0.
+- Unlock on the same door (locked=0): silent, as the handler gate predicts. Unlock flip needs a locked, pickable target in range (EvilStoneDoor inspect: oid 714a locked=1, area LilBlynDaurOrbb) - queued below.
+- Search (ground, OBJECT_INVALID): silent, no queue witness - UseSkill search may be a no-op verb (GUI search is detect mode); recorded unproven, not failed.
+- Taunt/knockdown/disarm on self (refusal path): taunt drew immediate feedback id 0; knockdown/disarm silent (feat absent on Legal4 and/or self-target refusal). Hostile-target witness still owed - needs a spawned hostile in range + a feat-bearing seat; do not fire at held tester seats.
+
+QUEUED (per-verb plan):
+- Lock/unlock flip proof: seed rig seat beside a locked pickable door (EvilStoneDoor oid 714a) or bridge-spawn a lockable placeable; unlock -> inspect locked 1->0; close -> lock -> inspect 0->1; restore. Arc 2 shack door is the campaign target once its tag/oid is inspect-resolved. Pin feedback 15 (EvaluateLock caller read) in the same pass.
+- Counterspell: toggle mode 5 on a casting hostile (spawned caster + cast witness); builder form is desk-pinned, live send owed.
+- Knockdown/disarm/taunt/pickpocket/traps: feat/skill-bearing seat vs spawned hostile/trap in range; witness = (18,x) combat chat + target state + feedback. Set-trap needs a trap item in inventory; disable-trap needs a placed trap oid.
+- Trade (barter): own major, not Input - HandlePlayerToServerBarter @0x663480 with sub-handlers StartBarter @0x662080, AddItem @0x662560, RemoveItem @0x662830, MoveItem @0x662af0, LockList @0x662db0, AcceptTrade @0x662ff0, CloseBarter @0x6622b0, Window @0x663240. Multi-step two-seat GUI flow; build order: pin major/minors + StartBarter read sequence, then add/remove/lock/accept, witness = item transfer in both inventories. Needs two rig seats in range.
+- Identify: already covered - examine on an item runs the lore/identify roll (pass 1, type 6) and store identify builder exists; no new verb owed. Verify lore identify live on an unidentified item when one is in a rig inventory.

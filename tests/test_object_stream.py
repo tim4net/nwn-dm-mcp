@@ -169,6 +169,76 @@ def main():
     assert recs[0]["body_len"] == 8, recs
     assert recs[0]["bundled_hex"] == "41efbeadde0102", recs
 
+    # The witness must reach the perception TEXT, not
+    # just the snapshot dict: a bundled Add the operator
+    # cannot see in player_perception is still blind.
+    from nwn_dm_mcp.server import _player_update_lines
+    sb = PlayerSession()
+    bundled_msg = bytearray(bundled)
+    bundled_msg[3:7] = (len(bundled) - 1).to_bytes(
+        4, "little")
+    sb._handle_data_payload(bytes(bundled_msg))
+    snapb = sb.perception_snapshot()
+    sample = snapb["stream"]["player_update_rest_samples"][-1]
+    assert sample["bundled_hex"] == "41efbeadde0102", sample
+    assert sample["mask"] == 0x0100, sample
+    assert sample["body_len"] == 8, sample
+    text = "\n".join(_player_update_lines(snapb))
+    assert "bundled: 41efbeadde0102" in text, text
+    assert "mask 0x0100" in text, text
+    # Plain PlayerUpdate renders bundled: none; no
+    # samples renders nothing.
+    sp = PlayerSession()
+    sp._handle_data_payload(SELF_SYNC_OBS)
+    text = "\n".join(_player_update_lines(
+        sp.perception_snapshot()))
+    assert "bundled: none" in text, text
+    assert _player_update_lines(
+        {"stream": {}}) == []
+
+    # Live spawn witness (2026-12-15): dm_spawn
+    # commoner003 at Hall (37.0, 33.6) rode Glimmer's
+    # seat bundled after a mask-0x2000 PlayerUpdate as
+    # 41052c7c0080 00001442 66660642 ... with the name
+    # record 50052c7c0080 ffff 05000000 "Maria". The
+    # bundled Add must decode to a usable object entry:
+    # oid, creature kind, spawn position, name.
+    spawn_bundled = bytes.fromhex(
+        "41052c7c00800000144266660642000000000000803f"
+        "00000000000000000000000050052c7c0080ffff"
+        "050000004d61726961")
+    spawn_rest = (bytes.fromhex("0020")
+                  + (1).to_bytes(4, "little")
+                  + bytes.fromhex("6d7a0080")
+                  + (0).to_bytes(4, "little")
+                  + spawn_bundled)
+    spawn_body = (b"\x49" + bytes.fromhex("aaffffff")
+                  + spawn_rest)
+    spawn_msg = (bytes([0x50, 0x05, 0x01])
+                 + (6 + len(spawn_body) + 1).to_bytes(
+                     4, "little")
+                 + spawn_body + b"\x00")
+    recs = parse_object_update(spawn_msg)
+    assert recs[0]["kind"] == "player_update", recs
+    assert recs[0]["body_len"] == 14, recs
+    assert recs[-1] == {
+        "kind": "bundled_add", "object_id": 0x7C2C,
+        "wire_oid": 0x80007C2C, "subtype": 5,
+        "position": (37.0, 33.6), "name": "Maria"}, recs
+    ss = PlayerSession()
+    ss._handle_data_payload(spawn_msg)
+    objs = {o["object_id"]: o for o in
+            ss.perception_snapshot()["objects"]}
+    assert objs[0x7C2C]["kind"] == "creature", objs
+    assert objs[0x7C2C]["position"] == [37.0, 33.6], objs
+    assert objs[0x7C2C]["name"] == "Maria", objs
+    # A bundled run whose Add head is insane (the
+    # synthetic stand-in wire oid has no high bit)
+    # decodes nothing extra.
+    assert [r["kind"] for r in
+            parse_object_update(bundled)] == [
+        "player_update"]
+
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",
                        "object_id": AREA_A}, recs
