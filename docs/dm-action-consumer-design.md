@@ -513,3 +513,36 @@ landed from the run:
 
 With the matrix as the definition of done, the slice is there apart
 from the three avatar-blocked jump rows.
+
+## Reconciliation fold-in (2026-12-15, branch feat/bridge-consumer-reconciled)
+
+Per rougaroux docs/pack-order.md (bridge consumer reconciliation):
+this consumer is the base; rougaroux PR #30 give + inspect-nth are
+folded in here, and #30 poller is never packed. Actor bypass is
+exactly inspect/spawn/give/freeze/jump.
+
+- give: param = item resref, message = stack (dm_give, PR #79).
+  Recipient by creature tag, PC bridge tag, or PC name (non-creature
+  tag does not shadow a PC name). Idempotency via deterministic
+  RGX_GIVE_<rowid> tag, same shape as RGX_SPAWN_<rowid>: matching
+  resref verdicts done "(already given)", different resref refuses.
+  Stack refuses garbage, <1, and >100 before any state change;
+  verdict stack is GetItemStackSize actually created. Residuals
+  (stackable merge eating the tag; consumed-before-requeue) are
+  spike-matrix manual legs, with the recipient-SetLocalInt
+  at-most-once fallback named if merge eats the tag.
+- inspect: param = nth match (empty = first). Garbage nth refuses
+  consumer-side (IsIntegerString), never StringToInt to 0; nth
+  counts PC-tag matches then GetObjectByTag matches; area inspect
+  stays nth=0 only. Verdict carries nth=.
+- Verdict shapes: jump reads "done: queued jump ..." (landing is
+  the paired inspect row, never the jump verdict); freeze names
+  the mode (frozen indefinite / frozen <n>s / unfrozen). Refusals
+  stay bare reasons with no state change.
+- ResolveDmActor explicit tag resolves PCs by iteration first
+  (GetObjectByTag cannot see PCs, the #27 path).
+
+Compile gate: nwn_script_comp clean on rgx_bridge_poll.nss +
+rgx_bridge_init.nss on xps-1 (2026-12-15). Spike matrix rows 15-22
+plus manual duplicated-give / nth=2 legs are the pack-time witness;
+merge rides the same word as PR #1 + dm_give #79.

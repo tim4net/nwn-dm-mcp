@@ -54,6 +54,25 @@ int IsNumericString(string s)
     return bSeenDigit;
 }
 
+// TRUE when s is a plain integer: optional leading '-', at least one
+// digit, nothing else. IsNumericString would let "1.5" through to
+// StringToInt (which reads 1); nth/stack params must refuse garbage
+// whole, never collapse to a plausible number.
+int IsIntegerString(string s)
+{
+    int nLen = GetStringLength(s);
+    if (nLen == 0) return FALSE;
+    int i = 0;
+    if (GetSubString(s, 0, 1) == "-") i = 1;
+    if (i >= nLen) return FALSE;
+    for (; i < nLen; i++)
+    {
+        if (FindSubString("0123456789", GetSubString(s, i, 1)) < 0)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 // Area-only resolution by tag (design decision 7). Stock EE nwscript.nss
 // has no engine GetAreaByTag, so this iterates the module's areas and
 // matches tags - unlike GetObjectByTag it can never return a non-area
@@ -204,10 +223,21 @@ void ClearBridgeDetail()
 // Resolves the actor a DM verb drives. Empty tag -> the DM avatar
 // (first PC with GetIsDM); a given tag -> that object, whatever its
 // type (callers distinguish "no such actor" from "not a creature" for
-// their refusal text). OBJECT_INVALID when nothing resolves.
+// their refusal text). OBJECT_INVALID when nothing resolves. A given
+// tag resolves PCs by iteration first (GetObjectByTag cannot see PCs
+// - the #27 refusal path), then falls back to GetObjectByTag.
 object ResolveDmActor(string sActorTag)
 {
-    if (sActorTag != "") return GetObjectByTag(sActorTag);
+    if (sActorTag != "")
+    {
+        object oPc = GetFirstPC();
+        while (GetIsObjectValid(oPc))
+        {
+            if (GetTag(oPc) == sActorTag) return oPc;
+            oPc = GetNextPC();
+        }
+        return GetObjectByTag(sActorTag);
+    }
     object oPc = GetFirstPC();
     while (GetIsObjectValid(oPc))
     {

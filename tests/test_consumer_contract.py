@@ -44,7 +44,7 @@ from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
 SCRIPTS = os.path.join(ROOT, "module-scripts")
 SERVER_PY = os.path.join(ROOT, "src", "nwn_dm_mcp", "server.py")
 
-DM_VERBS = ["jump", "spawn", "freeze", "inspect"]
+DM_VERBS = ["jump", "spawn", "freeze", "inspect", "give"]
 INHABITANT_VERBS = ["move", "speak", "follow", "wait", "attack"]
 
 # §3 refusal strings, verbatim as they must appear in rgx_bridge_dm.nss
@@ -66,6 +66,14 @@ DM_REFUSALS = [
     "freeze target is not a creature: ",
     "bad duration: ",
     "inspect needs target_tag",
+    "bad nth: ",
+    "inspect nth must be >= 0",
+    "give needs a resref in param",
+    "give needs target_tag",
+    "bad stack: ",
+    "stack too large: ",
+    "no such recipient: ",
+    "give recipient is not a creature: ",
 ]
 
 # Success-detail fragments the verdict text is composed from.
@@ -76,8 +84,14 @@ DM_DETAIL_FRAGMENTS = [
     "type=area",
     " frozen=",
     " hp=",
-    "unfreeze ",
-    " for ",
+    "frozen indefinite ",
+    "frozen ",
+    "unfrozen ",
+    "queued jump ",
+    "RGX_GIVE_",
+    " (already given)",
+    "GetItemStackSize(oItem)",
+    " nth=",
 ]
 
 
@@ -141,9 +155,13 @@ def check_enqueue_shape():
     assert "target_tag" in handlers["tool_inspect"][1]
 
     # Every emitted action is in the consumer's handled set, parsed
-    # from the NWScript sources.
+    # from the NWScript sources. The consumer also handles "give",
+    # whose enqueue tool (dm_give) rides nwn-dm-mcp PR #79, not this
+    # branch - handled-but-not-yet-emitted is the reconciliation
+    # shape, asserted explicitly so it cannot drift silently.
     dm_verbs, inhabitant = handled_verbs()
     assert dm_verbs == set(DM_VERBS), dm_verbs
+    assert dm_verbs - set(actions.values()) == {"give"}, dm_verbs
     assert inhabitant == set(INHABITANT_VERBS), inhabitant
     for action in actions.values():
         assert action in dm_verbs, f"{action} not handled by consumer"
@@ -178,7 +196,8 @@ def check_dispatch_coverage():
     # Each DM verb dispatched to its handler function.
     for verb, fn in [("jump", "DoDmJump"), ("spawn", "DoDmSpawn"),
                      ("freeze", "DoDmFreeze"),
-                     ("inspect", "DoDmInspect")]:
+                     ("inspect", "DoDmInspect"),
+                     ("give", "DoDmGive")]:
         assert f'sAction == "{verb}"' in dm, verb
         assert f"string {fn}(" in dm, fn
         assert f"return {fn}(" in dm, fn
@@ -188,6 +207,22 @@ def check_dispatch_coverage():
         assert f'"{s}"' in dm or f'"{s}' in dm, f"missing refusal: {s!r}"
     for s in DM_DETAIL_FRAGMENTS:
         assert s in dm, f"missing detail fragment: {s!r}"
+
+    # Reconciliation pins (pack-order points 2/3/5): give
+    # idempotency tag + stack bound + actual-stack verdict, nth
+    # garbage refusal before resolution, queued-jump and
+    # freeze-mode verdict shapes, integer validator in the include.
+    assert "CreateItemOnObject(sParam, oTarget, nStack, sTag)" in dm
+    assert "if (nStack > 100)" in dm
+    assert dm.index("bad nth: ") < dm.index("ResolveBridgeObjectNth(sTargetTag, nNth)"), \
+        "nth garbage must refuse before resolution"
+    assert dm.index("bad stack: ") < dm.index("CreateItemOnObject"), \
+        "stack garbage must refuse before creation"
+    assert "int IsIntegerString(string s)" in inc
+    assert "IsIntegerString(sParam)" in dm
+    assert "IsIntegerString(sMessage)" in dm
+    # Actor bypass set is exactly the five DM verbs.
+    assert 'sAction == "give"' in dm
 
     # Freeze mechanism + state tracking pinned to the design.
     assert "EffectCutsceneImmobilize()" in dm
@@ -446,6 +481,16 @@ def check_spike_polish():
     assert "nw_goblin" not in repr(rows), rows
     default_rows = mod.build_rows("area1:10:10:0", "spike_door")
     assert default_rows[0][1]["param"] == "nw_goblin", default_rows[0]
+    # Reconciliation matrix rows: give + refusal legs + nth legs +
+    # unfreeze-by-0, with the single verdict shape.
+    labels = [r[0] for r in default_rows]
+    for want in ("15 give potion x3", "16 give oversize stack",
+                 "19 inspect garbage nth", "21 unfreeze by 0"):
+        assert want in labels, labels
+    give_row = default_rows[labels.index("15 give potion x3")]
+    assert give_row[1]["action"] == "give", give_row
+    assert give_row[1]["message"] == "3", give_row
+    assert "RGX_GIVE_" in give_row[3], give_row
 
 
 CHECKS = [
