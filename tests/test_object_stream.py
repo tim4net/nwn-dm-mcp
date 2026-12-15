@@ -169,6 +169,33 @@ def main():
     assert recs[0]["body_len"] == 8, recs
     assert recs[0]["bundled_hex"] == "41efbeadde0102", recs
 
+    # The witness must reach the perception TEXT, not
+    # just the snapshot dict: a bundled Add the operator
+    # cannot see in player_perception is still blind.
+    from nwn_dm_mcp.server import _player_update_lines
+    sb = PlayerSession()
+    bundled_msg = bytearray(bundled)
+    bundled_msg[3:7] = (len(bundled) - 1).to_bytes(
+        4, "little")
+    sb._handle_data_payload(bytes(bundled_msg))
+    snapb = sb.perception_snapshot()
+    sample = snapb["stream"]["player_update_rest_samples"][-1]
+    assert sample["bundled_hex"] == "41efbeadde0102", sample
+    assert sample["mask"] == 0x0100, sample
+    assert sample["body_len"] == 8, sample
+    text = "\n".join(_player_update_lines(snapb))
+    assert "bundled: 41efbeadde0102" in text, text
+    assert "mask 0x0100" in text, text
+    # Plain PlayerUpdate renders bundled: none; no
+    # samples renders nothing.
+    sp = PlayerSession()
+    sp._handle_data_payload(SELF_SYNC_OBS)
+    text = "\n".join(_player_update_lines(
+        sp.perception_snapshot()))
+    assert "bundled: none" in text, text
+    assert _player_update_lines(
+        {"stream": {}}) == []
+
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",
                        "object_id": AREA_A}, recs
