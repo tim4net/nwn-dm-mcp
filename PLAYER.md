@@ -581,7 +581,10 @@ Implemented: `build_party_invite` / `build_party_accept` /
 `PlayerSession.party_invite` / `party_accept` /
 `party_list` / `party_remove` / `party_say`, the MCP tools
 `player_invite` / `player_accept` / `player_party_list` /
-`player_party_leave` / `player_party_kick` (leave/kick are
+`player_party_leave` / `player_party_kick` /
+`player_party_say` (party-channel send, wire 9/6, added
+2026-12-11 after Eltharion/Tharivol found no party-send
+verb on their seats; leave/kick are
 minor 7 AttemptRemove on own / member oid; desk-pinned,
 not yet live-fired), and an incoming-traffic recorder
 (`party_snapshot`) that captures server party messages
