@@ -27,6 +27,19 @@ SpellFlags 1->0 in saved .bic, ArmorClass 12->16; #89
 CLOSED 14:13 CT. Caveat: re-grant after each login (PC
 load ignores SpecAbilityList).
 
+**2026-12-15 17:40 CT narrow (Lane C): 55 = 34 works /
+15 partial / 4 missing / 2 not exercised.** Identify
+missing->partial: lore route witnessed end-to-end live
+2026-12-15 ~17:09 CT, seat 8800, player_examine oid
+0x7ecd, identified panel reply, saved .bic row 937
+RGX_GIVE_937 ct_amulet20 Identified=1 (spares 938/939
+stay 0); store-identify control still owed, so not
+works yet (#105 stays open, pickpocket leg also owed).
+Inspect-oid regression closed live same day: pack md5
+d2e4e252 installed on spike, dm_inspect row 943
+RGX_ARC1_OAK returned oid:4d92; tag->oid stays partial
+because the spawn-tag leg in #90 is still open.
+
 Works flips since Lane 5, each on live evidence (not merge alone):
 perceive post-arrival spawns missing->works (#39 CLOSED live
 2026-12-15, PR #84/#85, two witnesses; residuals in #90) and
@@ -71,7 +84,7 @@ heal-kit self (2026-12-15) · heal-other via use_item target
 — that is 35 named; one of whisper†/party-say† may have been a
 single chat row Dec 13. †Count held at 34 pending row-identity check.
 
-## PARTIAL (14)
+## PARTIAL (15)
 Cast (settle-wait only) ·
 inventory read (repository stream proven 2026-12-15; general
 surface built 2026-12-15 lane A - player_inventory action=read,
@@ -79,20 +92,18 @@ cached R/I + refresh gui_close->gui_open full re-send; live
 refresh witness owed, no flip on build alone) ·
 container open (works-with-Status-gap) · sit/emotes (text-only) ·
 flee · save/export (logout only) · party list/leadership ·
-tag->oid (authored proven live; spawns not tag-inspectable, #90) ·
+tag->oid (authored proven live; inspect-oid regression closed 2026-12-15, pack md5 d2e4e252, row 943 oid:4d92; spawns not tag-inspectable, #90) ·
 lock/unlock (feedback-15, flip unproven) · combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle
 stream-witnessed) · search mode (detect toggle witnessed; UseSkill
 search silent) · knockdown/disarm (refusal-path only) · taunt
-(refusal feedback only)
+(refusal feedback only) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
 
-## MISSING (5)
+## MISSING (4)
 Counterspell (builder desk-pinned PR #86, no live send, #114) · player
 trade (barter builders + player_trade tool built 2026-12-15 lane A, no live send, #112) · traps set/disable (builders
 exist, no live send, #115) · pick pocket (send verb built, outcome
-witness missing, fire-ready recipe in #105) · identify (lore +
-store send verbs built, identified-state witness missing,
-fire-ready recipe in #105)
+witness missing, fire-ready recipe in #105)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,
@@ -119,8 +130,11 @@ script allowlist), attack FAIL (no (5,1) queue witness in 6 s
 behind the stuck drive), loot/store/death INCOMPLETE unstaged.
 No census flip on that run (walk/attack already works on prior
 live evidence). Rotated walk retries + DriveControl abort
-between legs landed PR #106 (merged 2026-12-15); frontier is
-the staged re-fire in #107: store open server-side, a
+between legs landed PR #106 (merged 2026-12-15); drive
+live-form + own-surface latch fix merged PR #119
+(9dfed34, 2026-12-15), counterspell/traps staging PR
+#120 (ea6a815); frontier is the staged re-fire in #107
+(deploy main at/past 9dfed34 to rig seat first): store open server-side, a
 lootable container in reach, and a lethal encounter staged for
 `--allow-death`. Targeted heal-kit (#42) is proven and closed,
 no longer frontier.
