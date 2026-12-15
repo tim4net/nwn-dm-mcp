@@ -584,6 +584,45 @@ def _unparsed_tail_lines(snap):
                     for x in strs))
     return lines
 
+
+def _player_update_lines(snap):
+    """#39 bundled-record witness: the last few
+    PlayerUpdate rests with the body/bundled split
+    (protocol.playerupdate_body_len, PR #77). A nonempty
+    bundled_hex at a spawn is a record that rode after
+    the PlayerUpdate in the same (5, 1) - the spawn Add
+    the old parser dropped whole; bundled empty on every
+    sample around a spawn means no Add rode there, and
+    the gate is server-side replication, not the parser.
+    body_len/bundled_hex None = a mask group not yet
+    decoded, rest_hex kept whole as the fixture."""
+    samples = snap["stream"].get(
+        "player_update_rest_samples") or []
+    if not samples:
+        return []
+    lines = ["PlayerUpdate rests (last "
+             f"{min(len(samples), 5)} of {len(samples)} "
+             "kept; nonempty bundled = record rode after "
+             "the PlayerUpdate - #39):"]
+    for e in samples[-5:]:
+        mask = e.get("mask")
+        bundled = e.get("bundled_hex")
+        if bundled is None:
+            bundled_s = "unknown (undecoded mask)"
+        elif bundled == "":
+            bundled_s = "none"
+        else:
+            bundled_s = bundled[:512] + (
+                f"...[{len(bundled) // 2}B total]"
+                if len(bundled) > 512 else "")
+        lines.append(
+            f"- oid 0x{e['object_id']:08x} "
+            f"mask {f'0x{mask:04x}' if mask is not None else '?'} "
+            f"rest_len {e['rest_len']} "
+            f"body_len {e.get('body_len')} "
+            f"{e['age_s']} s ago bundled: {bundled_s}")
+    return lines
+
 _REPOSITORY_TAG_LABELS = {
     "C": "container", "R": "inventory",
     "I": "equipped slots", "M": "store",
@@ -696,7 +735,7 @@ def tool_dm_perception(args):
             "the object was when it last changed, not a "
             "continuous feed):")
         for o in snap["objects"]:
-            label = names.get(o["object_id"])
+            label = names.get(o["object_id"]) or o.get("name")
             head = (f"- {label} " if label else "- ")
             head += f"object 0x{o['object_id']:08x} " \
                     f"({o['kind']})"
@@ -738,6 +777,7 @@ def tool_dm_perception(args):
         f"{snap['stream'].get('module_loaded_sent')}.")
     lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
+    lines.extend(_player_update_lines(snap))
     lines.append(
         "Witness note: server texts are the (18, 0x0b) "
         "module/server text channel - on-enter notices, "
@@ -1486,7 +1526,7 @@ def tool_player_perception(args):
             "the object was when it last changed, not a "
             "continuous feed):")
         for o in snap["objects"]:
-            label = names.get(o["object_id"])
+            label = names.get(o["object_id"]) or o.get("name")
             head = (f"- {label} " if label else "- ")
             head += f"object 0x{o['object_id']:08x} " \
                     f"({o['kind']})"
@@ -1525,6 +1565,7 @@ def tool_player_perception(args):
         f"{snap['stream'].get('module_loaded_sent')}.")
     lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
+    lines.extend(_player_update_lines(snap))
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 

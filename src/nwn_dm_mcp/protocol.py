@@ -1209,6 +1209,62 @@ def playerupdate_body_len(rest: bytes):
     return pos
 
 
+def _bundled_add_records(bundled: bytes):
+    """Decode a leading Add record from the bytes
+    bundled after a PlayerUpdate (#39, live witness
+    2026-12-15: dm_spawn commoner003 at Hall 37,33.6
+    rode Glimmer's seat as PlayerUpdate mask 0x2000
+    body_len 14 + bundled 41052c7c0080... - the Add
+    the pre-#77 parser dropped whole).
+
+    Add head: [0x41][subtype][wire oid u32 LE]. For
+    subtype 5 (creature) the next two f32 are the
+    spawn position (37.0, 33.6 in the witness; the
+    Eltharion join Add carried his exact location
+    record 28.72, 117.74). The creature name rides a
+    following [0x50][0x05][wire oid][0xffff][len u32]
+    [name] record in the same bundled run. Only the
+    leading Add is decoded - record lengths past it
+    are unpinned, and bundled_hex stays whole on the
+    player_update record as the fixture. Returns []
+    when the bundled run does not start with a sane
+    Add head."""
+    if len(bundled) < 6 or bundled[0] != 0x41:
+        return []
+    subtype = bundled[1]
+    (wire,) = struct.unpack_from("<I", bundled, 2)
+    if not wire & 0x80000000 or wire == 0x80000000:
+        return []
+    position = None
+    if subtype == 5 and len(bundled) >= 14:
+        x, y = struct.unpack_from("<ff", bundled, 6)
+        if abs(x) < 1000.0 and abs(y) < 1000.0:
+            position = (round(x, 2), round(y, 2))
+    name = None
+    needle = (b"\x50\x05" + struct.pack("<I", wire)
+              + b"\xff\xff")
+    at = bundled.find(needle)
+    if at >= 0 and at + len(needle) + 4 <= len(bundled):
+        (nlen,) = struct.unpack_from(
+            "<I", bundled, at + len(needle))
+        start = at + len(needle) + 4
+        if 0 < nlen <= 64 and start + nlen <= len(bundled):
+            raw = bundled[start:start + nlen]
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+            if text and all(
+                    ch.isprintable() for ch in text):
+                name = text
+    return [{"kind": "bundled_add",
+             "object_id": wire & 0x7FFFFFFF,
+             "wire_oid": wire,
+             "subtype": subtype,
+             "position": position,
+             "name": name}]
+
+
 def parse_object_update(payload: bytes):
     """Parse one server -> client game-object update
     message (P 05 01), given with its 7-byte message
@@ -1361,6 +1417,9 @@ def parse_object_update(payload: bytes):
                     "strings": [],
                     "items": items,
                     "after_player_update": True})
+            if body_len is not None:
+                records.extend(_bundled_add_records(
+                    rest[body_len:]))
             break
         if rtype != 0x55:
             records.append(tail(pos))
