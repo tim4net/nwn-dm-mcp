@@ -2098,3 +2098,29 @@ QUEUED (per-verb plan):
 - Knockdown/disarm/taunt/pickpocket/traps: feat/skill-bearing seat vs spawned hostile/trap in range; witness = (18,x) combat chat + target state + feedback. Set-trap needs a trap item in inventory; disable-trap needs a placed trap oid.
 - Trade (barter): own major, not Input - HandlePlayerToServerBarter @0x663480 with sub-handlers StartBarter @0x662080, AddItem @0x662560, RemoveItem @0x662830, MoveItem @0x662af0, LockList @0x662db0, AcceptTrade @0x662ff0, CloseBarter @0x6622b0, Window @0x663240. Multi-step two-seat GUI flow; build order: pin major/minors + StartBarter read sequence, then add/remove/lock/accept, witness = item transfer in both inventories. Needs two rig seats in range.
 - Identify: already covered - examine on an item runs the lore/identify roll (pass 1, type 6) and store identify builder exists; no new verb owed. Verify lore identify live on an unidentified item when one is in a rig inventory.
+
+LIVE LEG (2026-12-15 11:22-11:44 CT, rig seat 8797 direct control):
+tag->oid PROVEN against the then-deployed consumer: bridge inspect
+RGX_PC2 row 628/629 answered "oid:7ffffffe type:1
+loc:TheReachingWoodsSouth:28.72:117.74:0.00 nth:0" - note NO
+RESULT: prefix in the deployed form; parser fixed. Mid-leg the
+consumer was replaced (another lane deploy) and inspect now answers
+"done: inspect type=creature tag=RGX_PC2 ... pos=(...) hp=9/10
+pc=1 nth=0" with NO oid - tag->oid cannot complete against that
+consumer until it reports the oid again; parser + tool report that
+honestly. Bridge backlog under lane load ran ~2-3 min/row.
+SLA FIRE NOT WITNESSED, honest blocker: SpecAbilityList entries
+(Spell 102/32, SpellFlags 1, SpellCasterLevel 5, struct type 4)
+appended to the rig .bic at root (reader: ReadStatsFromGff GetList
+on the root struct, gated on MovementRate found + arg6==0;
+LoadCharacterFromIFO passes 0) and in ClassList[0] both vanish on
+engine load/save - heartbeat/logout saves rewrite the .bic without
+the list, so the in-memory list at cast time is unproven and the
+Cure Light (32) fire left hp=9/10 unchanged. Seat also dropped
+~60 s after several reconnects under lane load. Next decider:
+gdb breakpoint on GetIsInSpellLikeAbilityList / AddSpellLike
+AbilityToList during a rig login with the edited .bic, or a
+creature template that natively carries SpecAbilityList possessed
+via DM. Wire form itself is pinned; tool is the probe vehicle.
+Rig .bic restored from backup after every leg; seat left to its
+supervisor.
