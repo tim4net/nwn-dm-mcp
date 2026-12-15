@@ -32,6 +32,15 @@ from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        CHAT_CHANNELS, OBJECT_INVALID,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
+                       BARTER_MAJOR,
+                       build_barter_accept,
+                       build_barter_add_item,
+                       build_barter_close,
+                       build_barter_lock_list,
+                       build_barter_move_item,
+                       build_barter_remove_item,
+                       build_barter_start,
+                       build_barter_window,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
                        build_chat_tell, build_cheat_runscript,
@@ -95,6 +104,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_examine_reply,
                        parse_feedback_message, parse_frame,
                        parse_inventory_equip_reply,
+                       parse_barter_reply,
                        parse_oid_flag_reply,
                        parse_store_confirm, parse_store_open,
                        parse_object_update,
@@ -3037,6 +3047,7 @@ class PlayerSession(DMSession):
         # container status + (12, 5) pickup, dicts
         # {major, minor, parsed, body, at}.
         self.loot_events = []
+        self.barter_events = []
         # Census of server->client messages this connection:
         # dicts {major, minor, body, at}, capped. The dialog
         # family's wire form was never recorded (INTERACT.md
@@ -3064,6 +3075,7 @@ class PlayerSession(DMSession):
         self.levelup_events = []
         self.examine_replies = []
         self.loot_events = []
+        self.barter_events = []
         # Census of server->client messages this connection:
         # dicts {major, minor, body, at}, capped. The dialog
         # family's wire form was never recorded (INTERACT.md
@@ -3755,6 +3767,118 @@ class PlayerSession(DMSession):
             lambda: self.use_feat(feat_id, object_id,
                                   subfeat, position),
             object_id, timeout)
+
+    # ------------------------------------------------------------ barter
+
+    def barter_start(self, recipient_id: int,
+                     initiator_id: int = OBJECT_INVALID):
+        """Start a trade (wire (35, 1)): recipient is the
+        trade partner creature oid (in barter range);
+        initiator is own oid in the GUI client and unread
+        server-side. The partner seat must answer with
+        its own start/accept flow; a refusal draws a
+        (35, 11) reject naming the reason."""
+        self._check_in_world("start a trade")
+        self._raw_queue.put(build_barter_start(
+            recipient_id, initiator_id))
+
+    def barter_add_item(self, item_id: int, x: int = 0,
+                        y: int = 0):
+        """Offer an inventory item (wire (35, 5)) at
+        barter-grid (x, y); grid is 3 wide, 10 tall."""
+        self._check_in_world("offer a trade item")
+        self._raw_queue.put(
+            build_barter_add_item(item_id, x, y))
+
+    def barter_remove_item(self, item_id: int, x: int = 0,
+                           y: int = 0):
+        """Withdraw an offered item (wire (35, 6))."""
+        self._check_in_world("withdraw a trade item")
+        self._raw_queue.put(
+            build_barter_remove_item(item_id, x, y))
+
+    def barter_move_item(self, item_id: int, x: int = 0,
+                         y: int = 0):
+        """Move an offered item in the grid (35, 13)."""
+        self._check_in_world("move a trade item")
+        self._raw_queue.put(
+            build_barter_move_item(item_id, x, y))
+
+    def barter_lock_list(self, locked: bool = True):
+        """Lock/unlock own offer list (wire (35, 7)).
+        Both sides lock before either can accept."""
+        self._check_in_world("lock a trade list")
+        self._raw_queue.put(build_barter_lock_list(locked))
+
+    def barter_accept(self, accepted: bool = True):
+        """Accept the trade (wire (35, 9)). The item
+        transfer fires when both sides locked+accepted."""
+        self._check_in_world("accept a trade")
+        self._raw_queue.put(build_barter_accept(accepted))
+
+    def barter_close(self):
+        """Close/cancel the trade (wire (35, 3))."""
+        self._check_in_world("close a trade")
+        self._raw_queue.put(build_barter_close())
+
+    def barter_window(self, open_: bool = True):
+        """Barter window notice (wire (35, 12))."""
+        self._check_in_world("signal the trade window")
+        self._raw_queue.put(build_barter_window(open_))
+
+    def _barter_witnessed(self, minors, send, timeout):
+        """Send, then watch barter_events for a fresh
+        reply in minors. Silence is reported honestly:
+        add/remove/move have no dedicated reply, and a
+        gated start may draw only the (35, 11) reject."""
+        self._check_in_world("trade")
+        seen = len(self.barter_events)
+        t0 = time.time()
+        send()
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            for e in self.barter_events[seen:]:
+                if e["minor"] in minors:
+                    return {"witnessed": True,
+                            "witness": e,
+                            "elapsed_s": round(
+                                time.time() - t0, 1)}
+            if time.time() >= deadline:
+                return {"witnessed": False,
+                        "witness": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            time.sleep(0.05)
+
+    def barter_start_witnessed(
+            self, recipient_id: int,
+            initiator_id: int = OBJECT_INVALID,
+            timeout: float = 6.0) -> dict:
+        """Start + watch for (35, 2) start or (35, 11)
+        reject; either is a server verdict."""
+        return self._barter_witnessed(
+            (2, 11),
+            lambda: self.barter_start(recipient_id,
+                                      initiator_id),
+            timeout)
+
+    def barter_lock_witnessed(self, locked: bool = True,
+                              timeout: float = 6.0) -> dict:
+        return self._barter_witnessed(
+            (8,), lambda: self.barter_lock_list(locked),
+            timeout)
+
+    def barter_accept_witnessed(
+            self, accepted: bool = True,
+            timeout: float = 6.0) -> dict:
+        return self._barter_witnessed(
+            (10, 4), lambda: self.barter_accept(accepted),
+            timeout)
+
+    def barter_close_witnessed(
+            self, timeout: float = 6.0) -> dict:
+        return self._barter_witnessed(
+            (4,), self.barter_close, timeout)
 
     # ------------------------------------------------------------ loot
 
@@ -4526,6 +4650,21 @@ class PlayerSession(DMSession):
                 "parsed": parsers[(maj, mino)](body),
                 "body": body, "at": time.time()})
 
+    def _record_barter(self, payload: bytes):
+        """Record server barter replies (major 35):
+        (35, 2) start, (35, 4) close, (35, 8) lock list,
+        (35, 10) accept, (35, 11) reject, parsed by
+        parse_barter_reply for the witnessed trade
+        methods. Unpinned minors are kept raw."""
+        for off, d, maj, mino, total in _walk_messages(payload):
+            if d != 0x50 or maj != BARTER_MAJOR:
+                continue
+            body = payload[off + 7:off + total]
+            self.barter_events.append({
+                "major": maj, "minor": mino,
+                "parsed": parse_barter_reply(mino, body),
+                "body": body, "at": time.time()})
+
     def _record_message_census(self, payload: bytes):
         """Census every server->client message (major, minor,
         body capped at 8 KiB) for dialog_witnessed; the
@@ -4563,6 +4702,7 @@ class PlayerSession(DMSession):
         self._record_levelup(payload)
         self._record_examine_replies(payload)
         self._record_loot(payload)
+        self._record_barter(payload)
         self._record_message_census(payload)
         self._record_login_replies(payload)
         for off, d, maj, mino, total in _walk_messages(payload):

@@ -2114,6 +2114,113 @@ def tool_player_use_feat(args):
         "state.")
 
 
+def tool_player_trade(args):
+    action = args.get("action")
+    timeout = float(args.get("timeout") or 6.0)
+    player = CTX.player
+    try:
+        if action == "start":
+            oid = _tail_oid(args, "player_trade")
+            initiator = args.get("initiator_id")
+            res = player.barter_start_witnessed(
+                oid,
+                int(initiator) if initiator is not None
+                else 0x7F000000,
+                timeout=timeout)
+            verdict = res["witness"]
+            if verdict and verdict["minor"] == 11:
+                parsed = verdict["parsed"] or {}
+                return _text(
+                    f"Trade start REFUSED by server "
+                    f"(35/11 reject: "
+                    f"{parsed.get('reason_name')}) for "
+                    f"recipient 0x{oid & 0xFFFFFFFF:08x}. "
+                    "Fix the named cause (range, busy, "
+                    "invalid target) and retry.")
+            if res["witnessed"]:
+                return _text(
+                    f"Trade started with recipient "
+                    f"0x{oid & 0xFFFFFFFF:08x}: server "
+                    f"(35/2) start reply within "
+                    f"{res['elapsed_s']} s. Offer items "
+                    "with action=add, then lock, then "
+                    "accept; the partner seat does the "
+                    "same on its side.")
+            return _text(
+                f"Trade start sent to recipient "
+                f"0x{oid & 0xFFFFFFFF:08x} (wire 35/01); "
+                f"no (35/2) start or (35/11) reject "
+                f"within {timeout:g} s. Not proof of "
+                "failure - the partner may still need "
+                "to answer, or the seats are out of "
+                "barter range.")
+        if action in ("add", "remove", "move"):
+            oid = _tail_oid(args, "player_trade")
+            x = int(args.get("x") or 0)
+            y = int(args.get("y") or 0)
+            getattr(player, f"barter_{action}_item")(
+                oid, x, y)
+            minor = {"add": "05", "remove": "06",
+                     "move": "0D"}[action]
+            return _text(
+                f"Trade {action} sent for item "
+                f"0x{oid & 0xFFFFFFFF:08x} at grid "
+                f"({x}, {y}) (wire 35/{minor}). No "
+                "dedicated reply exists; the offer "
+                "lists ride the (5, 1) repository "
+                "stream - confirm via inventory after "
+                "lock + accept on both sides.")
+        if action == "lock":
+            locked = args.get("locked", True)
+            res = player.barter_lock_witnessed(
+                bool(locked), timeout=timeout)
+            return _text(
+                f"Trade list {'lock' if locked else 'unlock'} "
+                f"sent (wire 35/07); (35/8) lock reply "
+                + (f"witnessed within "
+                   f"{res['elapsed_s']} s."
+                   if res["witnessed"] else
+                   f"not seen within {timeout:g} s."))
+        if action == "accept":
+            accepted = args.get("accepted", True)
+            res = player.barter_accept_witnessed(
+                bool(accepted), timeout=timeout)
+            return _text(
+                f"Trade accept={bool(accepted)} sent "
+                f"(wire 35/09); reply "
+                + (f"(35/{res['witness']['minor']}) "
+                   f"witnessed within "
+                   f"{res['elapsed_s']} s. The transfer "
+                   "fires when both sides locked and "
+                   "accepted - witness it in both "
+                   "inventories."
+                   if res["witnessed"] else
+                   f"not seen within {timeout:g} s; "
+                   "the partner may not have locked/"
+                   "accepted yet."))
+        if action == "close":
+            res = player.barter_close_witnessed(
+                timeout=timeout)
+            return _text(
+                "Trade close sent (wire 35/03); "
+                "(35/4) close reply "
+                + (f"witnessed within "
+                   f"{res['elapsed_s']} s."
+                   if res["witnessed"] else
+                   f"not seen within {timeout:g} s."))
+        if action == "window":
+            player.barter_window(
+                bool(args.get("open", True)))
+            return _text(
+                "Trade window notice sent (wire 35/0C).")
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    raise ToolError(
+        "'action' must be one of start / add / remove / "
+        "move / lock / accept / close / window "
+        f"(got {action!r})")
+
+
 def tool_player_use(args):
     try:
         oid = int(args.get("object_id"))
@@ -4414,6 +4521,42 @@ TOOLS = [
             "required": ["feat", "object_id"],
         },
         "handler": tool_player_use_feat,
+    },
+    {
+        "name": "player_trade",
+        "description": "Player-to-player trade / barter "
+                       "(wire major 35): action=start "
+                       "with 'object_id' = recipient "
+                       "creature oid (optional "
+                       "'initiator_id' = own oid), "
+                       "add/remove/move with "
+                       "'object_id' = item oid and grid "
+                       "x/y (3x10), lock ('locked'), "
+                       "accept ('accepted'), close, "
+                       "window. Start watches for the "
+                       "(35/2) start reply or (35/11) "
+                       "reject with its reason; lock/"
+                       "accept/close watch their replies. "
+                       "Both seats must lock then accept; "
+                       "the witness is the item transfer "
+                       "in both inventories. Desk-pinned "
+                       "2026-12-15, live witness owed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string"},
+                "object_id": {"type": "integer"},
+                "initiator_id": {"type": "integer"},
+                "x": {"type": "integer"},
+                "y": {"type": "integer"},
+                "locked": {"type": "boolean"},
+                "accepted": {"type": "boolean"},
+                "open": {"type": "boolean"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["action"],
+        },
+        "handler": tool_player_trade,
     },
     {
         "name": "player_drive",
