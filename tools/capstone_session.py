@@ -40,7 +40,8 @@ import urllib.request
 
 ALLOWED = {
     "player_connect", "player_disconnect", "player_status",
-    "player_perception", "player_move", "player_attack",
+    "player_perception", "player_move", "player_drive",
+    "player_attack",
     "player_use", "player_container", "player_pickup",
     "player_inventory", "player_store", "player_chat",
     "player_respawn", "player_say",
@@ -126,16 +127,27 @@ def main():
     if not a.walk_to:
         unstaged.append("walk")
     else:
-        text, err = feed.call("player_move",
-                              {"x": a.walk_to[0], "y": a.walk_to[1]})
-        bridged = "via the module bridge" in text
-        results.append(check(
-            "walk", not err and not bridged and "Move outcome" in text,
-            "BRIDGE-BACKED MOVE = rescue, not own power" if bridged
-            else text.splitlines()[:1], STEPS[1][2]))
-
-    # Post-arrival spawn: operator/content spawns AFTER entry; the
-    # seat must perceive it unaided. No dm_inspect oid-buying.
+        # Native walk is DriveControl (player_drive, PR #93);
+        # player_move on a bridge-configured seat is rescue.
+        text, err = feed.call(
+            "player_drive",
+            {"x": a.walk_to[0], "y": a.walk_to[1]})
+        if err and "unknown" in text.lower():
+            text, err = feed.call(
+                "player_move",
+                {"x": a.walk_to[0], "y": a.walk_to[1]})
+            bridged = "via the module bridge" in text
+            results.append(check(
+                "walk", not err and not bridged
+                and "Move outcome" in text,
+                "BRIDGE-BACKED MOVE = rescue, not own power"
+                if bridged else text.splitlines()[:1],
+                STEPS[1][2]))
+        else:
+            results.append(check(
+                "walk",
+                not err and "Drive outcome: arrived" in text,
+                text.splitlines()[:1], STEPS[1][2]))
     if not a.spawn_name:
         unstaged.append("perceive-spawn")
     else:
