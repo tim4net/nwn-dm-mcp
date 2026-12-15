@@ -267,6 +267,25 @@ class NWNSession:
         self.z_expanded_buffers = 0
         self.z_expanded_raw_signatures = 0
         self.z_expanded_with_signature = 0
+        # Ack coverage (PR #66 witness 2026-12-12: limbo
+        # dedup_hits=163 swallowed=84, placed 0/0).
+        # _zseen is only marked at emit, so a dedup hit is
+        # a segment already expanded once and then
+        # retransmitted - the server still counts it
+        # unacked. The cumulative ack was noted only from
+        # the POST-expansion buffer, whose bundle frame
+        # carries the segment START fid: continuation fids
+        # and every deduped/swallowed fid never advanced
+        # the ack, so when compressed traffic was the
+        # highest traffic the ack lagged the last fragment
+        # and the reliable window retransmitted in a
+        # storm. Every fid the expander walks is queued
+        # here in receive order; _dispatch_buffer drains
+        # it into _note_server_frame (duplicates of frames
+        # that also survive expansion are no-ops there).
+        # ack_fids_noted is the census count.
+        self._z_ack_pending = []
+        self.z_ack_fids_noted = 0
 
     @property
     def local_port(self) -> int:
@@ -437,6 +456,9 @@ class NWNSession:
                 plen = lenf
             if plen < 0 or pos + 12 + plen > n:
                 break
+            if fid:
+                self._z_ack_pending.append(fid)
+                self.z_ack_fids_noted += 1
             payload = buf[pos + 12:pos + 12 + plen]
             if base == 0x0F and len(payload) >= 4:
                 if out is None:
@@ -521,6 +543,14 @@ class NWNSession:
         out += buf[pos:]
         return bytes(out)
 
+    def drain_ack_fids(self):
+        """Fids the expander consumed since the last
+        drain, in receive order, for the cumulative ack
+        (see _z_ack_pending)."""
+        pending = self._z_ack_pending
+        self._z_ack_pending = []
+        return pending
+
     def _note_expanded(self, fid):
         if not fid:
             return
@@ -600,7 +630,8 @@ def _empty_z_census():
             "dedup_hits": 0, "swallowed": 0,
             "skip_leftover": 0, "expanded_buffers": 0,
             "expanded_raw_signatures": 0,
-            "expanded_with_signature": 0}
+            "expanded_with_signature": 0,
+            "ack_fids_noted": 0}
 
 
 class DMSession:
@@ -1114,7 +1145,18 @@ class DMSession:
                 "expanded_raw_signatures":
                     self._sess.z_expanded_raw_signatures,
                 "expanded_with_signature":
-                    self._sess.z_expanded_with_signature}
+                    self._sess.z_expanded_with_signature,
+                "ack_fids_noted":
+                    self._sess.z_ack_fids_noted}
+            # Ack every fid the expander consumed, not
+            # only the frames that survive expansion:
+            # continuation and deduped/swallowed fids
+            # otherwise never advance the cumulative ack
+            # and the server retransmits the segment
+            # (PR #66 dedup storm). Receive order keeps
+            # the wrap logic in _note_server_frame sane.
+            for fid in self._sess.drain_ack_fids():
+                self._note_server_frame(fid)
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
