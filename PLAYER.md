@@ -576,10 +576,14 @@ its body is the CExoString (u32 length + text) plus the
 trailing byte. Incoming party chat is recorded off
 major 18 (server-to-player chat), minor 6.
 
-Implemented: `build_party_invite` / `build_party_accept`
-(protocol.py), `PlayerSession.party_invite` /
-`party_accept` / `party_say`, the MCP tools `player_invite`
-/ `player_accept`, and an incoming-traffic recorder
+Implemented: `build_party_invite` / `build_party_accept` /
+`build_party_list` / `build_party_remove` (protocol.py),
+`PlayerSession.party_invite` / `party_accept` /
+`party_list` / `party_remove` / `party_say`, the MCP tools
+`player_invite` / `player_accept` / `player_party_list` /
+`player_party_leave` / `player_party_kick` (leave/kick are
+minor 7 AttemptRemove on own / member oid; desk-pinned,
+not yet live-fired), and an incoming-traffic recorder
 (`party_snapshot`) that captures server party messages
 (major 14) and party chat (9, 6) off the wire. Party chat
 is itself a witness: only members can send it and only
