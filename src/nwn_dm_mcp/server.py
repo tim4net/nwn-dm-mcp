@@ -2266,8 +2266,12 @@ def tool_give(args):
                         "creature tag, or PC name - PCs do not "
                         "resolve by tag server-side)")
     stack = args.get("stack", 1)
-    if not isinstance(stack, int) or isinstance(stack, bool) or stack < 1:
-        raise ToolError("dm_give 'stack' must be a positive integer")
+    # Upper bound matches the reconciled consumer (refuses >100):
+    # refuse here too so an oversize give never queues.
+    if not isinstance(stack, int) or isinstance(stack, bool) \
+            or stack < 1 or stack > 100:
+        raise ToolError("dm_give 'stack' must be an integer "
+                        "between 1 and 100")
     return _bridge_enqueue("give", {
         "actor_tag": args.get("actor_tag", ""),
         "target_tag": args["target_tag"],
@@ -2491,7 +2495,7 @@ TOOLS = [
     {
         "name": "dm_give",
         "description": "Queue a server-side bridge action: create "
-                       "an item (resref, stack default 1) on a "
+                       "an item (resref, stack 1-100, default 1) on a "
                        "recipient creature - target_tag is the "
                        "creature's tag, or a PC's name (PCs do "
                        "not resolve by tag; the consumer matches "
@@ -2504,7 +2508,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "resref": _STR, "target_tag": _STR,
-                "stack": {"type": "integer"},
+                "stack": {"type": "integer", "minimum": 1,
+                          "maximum": 100},
                 "actor_tag": _STR,
             },
             "required": ["resref", "target_tag"],

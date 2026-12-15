@@ -70,7 +70,9 @@ def main():
                     {"resref": "nw_it_medkit001", "target_tag": "Lueur",
                      "stack": 0},
                     {"resref": "nw_it_medkit001", "target_tag": "Lueur",
-                     "stack": "3"}):
+                     "stack": "3"},
+                    {"resref": "nw_it_medkit001", "target_tag": "Lueur",
+                     "stack": 101}):
             try:
                 tool_give(bad)
             except ToolError:
