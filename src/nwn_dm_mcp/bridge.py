@@ -64,9 +64,16 @@ _INSPECT_RESULT_RE = re.compile(
 
 _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+))?"
     r".*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
+    r"(?:.*?\bnth=(?P<nth>\d+))?")
+
+_INSPECT_AREA_RE = re.compile(
+    r"done: inspect type=area"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+))?"
+    r"\s+tag=(?P<tag>\S+)"
     r"(?:.*?\bnth=(?P<nth>\d+))?")
 
 
@@ -81,13 +88,14 @@ def parse_inspect_result(result):
     so the prefix is optional here. ObjectToString
     renders the oid as bare hex, type/nth may be absent
     on older consumers, and loc coordinates may be
-    negative. A newer consumer (live 2026-12-15) answers
-    "done: inspect type=creature tag=<tag> name=...
-    area=<area> pos=(x,y,z) hp=<cur>/<max> pc=<0/1>
-    nth=<n>" with NO oid at all; that form parses with
-    oid None and the type as its string name - live
-    existence and location, but no oid to hand a target
-    verb (consumer-side regression for tag->oid).
+    negative. The reconciled consumer answers
+    "done: inspect type=creature oid:<hex> tag=<tag>
+    name=... area=<area> pos=(x,y,z) hp=<cur>/<max>
+    pc=<0/1> nth=<n>" (area targets: "type=area
+    oid:<hex> tag=<tag> ... nth=0", no position). The
+    first reconciled build omitted the oid field
+    (2026-12-15 tag->oid regression); rows from it still
+    parse, with oid None.
     Returns {"oid": int or None, "type": int/str or
     None, "area_tag": str or None, "position": (x, y, z)
     or None, "nth": int or None}, or None when the
@@ -95,13 +103,14 @@ def parse_inspect_result(result):
     empty result, garbage)."""
     if not result:
         return None
-    m = _INSPECT_RESULT_RE.search(result)
-    if m is None:
-        m2 = _INSPECT_DONE_RE.search(result)
-        if m2 is None:
-            return None
+    # Done-form first: it carries oid: too, and the RESULT
+    # pattern would match that field alone and drop the
+    # area/position/nth the done form carries.
+    m2 = _INSPECT_DONE_RE.search(result)
+    if m2 is not None:
         return {
-            "oid": None,
+            "oid": (int(m2.group("oid"), 16)
+                    if m2.group("oid") is not None else None),
             "type": m2.group("type"),
             "area_tag": m2.group("area") or None,
             "position": (float(m2.group("x")),
@@ -111,6 +120,21 @@ def parse_inspect_result(result):
                     if m2.group("nth") is not None
                     else None),
         }
+    m3 = _INSPECT_AREA_RE.search(result)
+    if m3 is not None:
+        return {
+            "oid": (int(m3.group("oid"), 16)
+                    if m3.group("oid") is not None else None),
+            "type": "area",
+            "area_tag": m3.group("tag") or None,
+            "position": None,
+            "nth": (int(m3.group("nth"))
+                    if m3.group("nth") is not None
+                    else None),
+        }
+    m = _INSPECT_RESULT_RE.search(result)
+    if m is None:
+        return None
     pos = None
     if m.group("x") is not None:
         pos = (float(m.group("x")), float(m.group("y")),
