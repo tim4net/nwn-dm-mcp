@@ -74,6 +74,22 @@ class StubPlayer:
         self.calls.append(
             ("gui", open_, owner_id, panel, flag))
 
+    def inventory_read(self, refresh=False, timeout=4.0):
+        self.calls.append(("read", refresh, timeout))
+        return {"seen": True, "refreshed": refresh,
+                "waited_s": 0.1,
+                "tags": {
+                    "R": {"age_s": 1.0, "items": [
+                        {"object_id": 9001,
+                         "name": "Inventory Helm",
+                         "grid": [1, 2],
+                         "base_item": 17}]},
+                    "I": {"age_s": 1.0, "items": [
+                        {"object_id": 9003,
+                         "name": None,
+                         "slot_mask": 1,
+                         "base_item": None}]}}}
+
 
 def with_stub(fn):
     stub = StubPlayer()
@@ -257,6 +273,37 @@ def main():
     sess.gui_inventory()
     assert queued[-1] == build_gui_inventory_open()
 
+    # ---- inventory read: unseen != empty; refresh
+    # queues close -> open and reports stale honestly
+    sess.repository_items_by_tag = {}
+    res = sess.inventory_read()
+    assert res["seen"] is False and res["tags"] == {}
+    sess.repository_items_by_tag = {
+        "R": {"received_at": time.time() - 5,
+              "items": {9001: {"object_id": 9001,
+                               "name": "Helm",
+                               "grid": [1, 2],
+                               "base_item": 17}}},
+        "C": {"received_at": time.time(),
+              "items": {9002: {"object_id": 9002}}}}
+    res = sess.inventory_read()
+    assert res["seen"] and "C" not in res["tags"], res
+    assert res["tags"]["R"]["items"][0][
+        "object_id"] == 9001
+    n = len(queued)
+    res = sess.inventory_read(refresh=True, timeout=0.2)
+    assert queued[n:] == [build_gui_inventory_open(False),
+                          build_gui_inventory_open(True)]
+    assert res["refreshed"] is False, res
+    # a newer R tag landing mid-wait flips refreshed
+    def land():
+        time.sleep(0.05)
+        sess.repository_items_by_tag["R"][
+            "received_at"] = time.time()
+    threading.Thread(target=land, daemon=True).start()
+    res = sess.inventory_read(refresh=True, timeout=2.0)
+    assert res["refreshed"] is True, res
+
     # ---- tool (stub session)
     def t_inventory(stub):
         out = server.tool_player_inventory(
@@ -291,6 +338,14 @@ def main():
         server.tool_player_inventory({"action": "gui_open"})
         assert stub.calls[-1] == (
             "gui", True, OBJECT_INVALID, None, False)
+        # read needs no item_id and lists R + I tags
+        out = server.tool_player_inventory(
+            {"action": "read", "refresh": True})
+        assert stub.calls[-1] == ("read", True, 4.0)
+        text = out["content"][0]["text"]
+        assert "9001" in text and "Inventory Helm" in text
+        assert "9003" in text and "slot_mask 1" in text
+        assert "full R/I re-send landed" in text
     with_stub(t_inventory)
 
     def t_guards(stub):

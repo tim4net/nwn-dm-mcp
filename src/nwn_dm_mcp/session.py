@@ -4157,8 +4157,9 @@ class PlayerSession(DMSession):
                       panel: int = None, flag: bool = False):
         """GuiInventory (wire (13, 1) open/close owner,
         or (13, 2) panel when panel is given; census
-        #42). Contents ride the undecoded (5, 1)
-        repository update."""
+        #42). Contents ride the decoded (5, 1)
+        repository stream (tags R inventory / I
+        equipped slots; inventory_read surfaces them)."""
         self._check_in_world("open the inventory GUI")
         if panel is None:
             self._raw_queue.put(
@@ -4166,6 +4167,73 @@ class PlayerSession(DMSession):
         else:
             self._raw_queue.put(
                 build_gui_inventory_panel(panel, flag))
+
+    def inventory_snapshot(self) -> dict:
+        """Own inventory + equipped slots as last streamed:
+        the R and I repository tags (A/D/M ops applied),
+        each with age_s. seen=False when neither tag has
+        streamed yet this session - an empty items list
+        with seen=True means the tag streamed and holds
+        nothing, which is a different fact."""
+        now = time.time()
+        tags = {}
+        with self._state_lock:
+            for tag in ("R", "I"):
+                slot = self.repository_items_by_tag.get(tag)
+                if slot is None:
+                    continue
+                tags[tag] = {
+                    "age_s": round(
+                        now - slot["received_at"], 1),
+                    "items": [dict(it) for it in
+                              slot["items"].values()],
+                }
+        return {"seen": bool(tags), "tags": tags}
+
+    def inventory_read(self, refresh: bool = False,
+                       timeout: float = 4.0) -> dict:
+        """Read own inventory (census inventory-read
+        partial: repository stream proven, this is the
+        general surface). Cached by default. With
+        refresh=True, gui_close -> gui_open first: close
+        clears the server's last-update snapshot, so the
+        reopen forces a full R/I re-send (INTERACT.md
+        repository tag-scan pass) instead of a diff;
+        waits up to timeout for a tag newer than the
+        pre-refresh baseline. refreshed=False on timeout
+        means the snapshot returned is the cached one -
+        say so, never present it as fresh."""
+        self._check_in_world("read the inventory")
+        if not refresh:
+            return {**self.inventory_snapshot(),
+                    "refreshed": False, "waited_s": 0.0}
+        with self._state_lock:
+            baseline = max(
+                (self.repository_items_by_tag[tag]
+                 ["received_at"]
+                 for tag in ("R", "I")
+                 if tag in self.repository_items_by_tag),
+                default=0.0)
+        self.gui_inventory(open_=False)
+        self.gui_inventory(open_=True)
+        t0 = time.time()
+        refreshed = False
+        while time.time() - t0 < timeout:
+            with self._state_lock:
+                newest = max(
+                    (self.repository_items_by_tag[tag]
+                     ["received_at"]
+                     for tag in ("R", "I")
+                     if tag in
+                     self.repository_items_by_tag),
+                    default=0.0)
+            if newest > baseline:
+                refreshed = True
+                break
+            time.sleep(0.05)
+        return {**self.inventory_snapshot(),
+                "refreshed": refreshed,
+                "waited_s": round(time.time() - t0, 1)}
 
     # ------------------------------------------------------------ cast + rest
 

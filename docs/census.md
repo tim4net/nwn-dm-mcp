@@ -73,8 +73,11 @@ single chat row Dec 13. †Count held at 34 pending row-identity check.
 
 ## PARTIAL (14)
 Cast (settle-wait only) ·
-inventory read (repository stream proven 2026-12-15, no general
-surface) · container open (works-with-Status-gap) · sit/emotes (text-only) ·
+inventory read (repository stream proven 2026-12-15; general
+surface built 2026-12-15 lane A - player_inventory action=read,
+cached R/I + refresh gui_close->gui_open full re-send; live
+refresh witness owed, no flip on build alone) ·
+container open (works-with-Status-gap) · sit/emotes (text-only) ·
 flee · save/export (logout only) · party list/leadership ·
 tag->oid (authored proven live; spawns not tag-inspectable, #90) ·
 lock/unlock (feedback-15, flip unproven) · combat modes (toggle

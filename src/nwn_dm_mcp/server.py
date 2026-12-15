@@ -2454,7 +2454,7 @@ def tool_player_store(args):
 
 def tool_player_inventory(args):
     action = args.get("action") or "equip"
-    actions = ("equip", "drop", "unequip",
+    actions = ("read", "equip", "drop", "unequip",
                "repository_move", "learn_scroll",
                "toggle", "itemuse", "use_item",
                "gui_open", "gui_close", "gui_panel")
@@ -2464,6 +2464,62 @@ def tool_player_inventory(args):
                         f" (got {action!r})")
     timeout = float(args.get("timeout") or 4.0)
     try:
+        if action == "read":
+            res = CTX.player.inventory_read(
+                refresh=bool(args.get("refresh")),
+                timeout=timeout)
+            if not res["seen"]:
+                return _text(
+                    "Inventory not streamed yet this "
+                    "session (no R/I repository tag "
+                    "seen) - that is not an empty "
+                    "inventory. Retry with "
+                    "refresh=true: gui_close -> "
+                    "gui_open forces a full re-send.")
+            lines = []
+            if args.get("refresh"):
+                lines.append(
+                    "Refresh gui_close -> gui_open: "
+                    + (f"full R/I re-send landed in "
+                       f"{res['waited_s']} s."
+                       if res["refreshed"] else
+                       f"no newer R/I tag within "
+                       f"{timeout:g} s - the listing "
+                       f"below is the CACHED stream, "
+                       f"not fresh."))
+            labels = {"R": "inventory",
+                      "I": "equipped slots"}
+            for tag in ("R", "I"):
+                slot = res["tags"].get(tag)
+                if slot is None:
+                    lines.append(
+                        f"[{tag} {labels[tag]}] not "
+                        f"streamed yet.")
+                    continue
+                lines.append(
+                    f"[{tag} {labels[tag]}] "
+                    f"({len(slot['items'])} items, "
+                    f"streamed {slot['age_s']} s ago):")
+                for it in slot["items"]:
+                    name = (f" {it['name']!r}"
+                            if it.get("name") else "")
+                    where = (
+                        f"grid {tuple(it['grid'])}"
+                        if it.get("grid") else
+                        f"slot_mask "
+                        f"{it.get('slot_mask')}")
+                    base = (
+                        f" base_item {it['base_item']}"
+                        if it.get("base_item")
+                        is not None else "")
+                    lines.append(
+                        f"- item {it['object_id']}"
+                        f"{name} {where}{base}")
+            lines.append(
+                "Contents are diff-streamed (A/D/M "
+                "applied); refresh=true forces a "
+                "full re-send when freshness matters.")
+            return _text("\n".join(lines))
         if action in ("gui_open", "gui_close", "gui_panel"):
             owner = args.get("owner_id")
             owner = (0x7F000000 if owner is None
@@ -2476,16 +2532,16 @@ def tool_player_inventory(args):
                     "GuiInventory panel sent (wire 13/2, "
                     f"panel {int(args.get('panel') or 0)}; "
                     "census #42, desk-pinned). Contents "
-                    "ride the undecoded (5, 1) repository "
-                    "update.")
+                    "ride the decoded (5, 1) repository "
+                    "stream - action=read lists them.")
             CTX.player.gui_inventory(
                 open_=action == "gui_open", owner_id=owner)
             return _text(
                 f"GuiInventory {action[4:]} sent (wire "
                 f"13/1, owner 0x{owner:08x}; census #42, "
                 "desk-pinned). Contents ride the "
-                "undecoded (5, 1) repository update - "
-                "this surfaces GUI state, not items.")
+                "decoded (5, 1) repository stream - "
+                "action=read lists them.")
         item = _loot_oid(args, "item_id",
                          "player_inventory")
         if action == "toggle":
@@ -4867,11 +4923,15 @@ TOOLS = [
                        "no self-heal from targetless "
                        "use, pass own oid as target_id); "
                        "gui_open/gui_close (13/1 owner_id) "
-                       "/ gui_panel (13/2 panel). "
-                       "Inventory contents still ride the "
-                       "undecoded (5, 1) repository "
-                       "update - verbs act on item oids "
-                       "the caller already knows. "
+                       "/ gui_panel (13/2 panel); "
+                       "read lists own inventory + "
+                       "equipped slots from the decoded "
+                       "(5, 1) repository stream (R/I "
+                       "tags, diff-streamed; "
+                       "refresh=true sends gui_close "
+                       "-> gui_open to force a full "
+                       "re-send and waits timeout for "
+                       "it; no item_id needed). "
                        "Requires the player session "
                        "in-world.",
         "inputSchema": {
@@ -4894,6 +4954,7 @@ TOOLS = [
                 "position": {"type": "array",
                              "items": {"type": "number"}},
                 "flag": {"type": "boolean"},
+                "refresh": {"type": "boolean"},
                 "timeout": {"type": "number"},
             },
         },
