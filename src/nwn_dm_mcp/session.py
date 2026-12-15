@@ -34,7 +34,11 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        build_bncs, build_bnvs,
                        build_character_select, build_chat_shout,
-                       build_chat_tell, build_dm_chat, build_frame,
+                       build_chat_tell, build_cheat_runscript,
+                       build_dm_chat, build_dm_goto,
+                       build_dm_heal, build_dm_kill,
+                       build_dm_select, build_dm_setvar_int,
+                       build_frame,
                        build_frame_multi,
                        build_input_attack,
                        build_input_cast_spell,
@@ -60,6 +64,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_store_identify,
                        build_store_panel, build_store_sell,
                        build_input_memorize_spell,
+                       build_input_abort_drive_control,
+                       build_input_drive_control,
                        build_input_follow,
                        build_input_unmemorize_spell,
                        build_death_respawn,
@@ -76,7 +82,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_login_new_character,
                        build_party_accept, build_party_chat,
                        build_party_invite, build_party_list,
-                       build_party_remove,
+                       build_party_remove, build_party_transfer,
                        build_player_bnvs, build_player_chat,
                        bnvs_strings, bnvs_strings_player,
                        frame_checksum,
@@ -435,6 +441,7 @@ class NWNSession:
         self.z_ctl_examples = []
 
     @property
+
     def local_port(self) -> int:
         return self.sock.getsockname()[1]
 
@@ -518,6 +525,7 @@ class NWNSession:
         return self._expand_compressed(plain)
 
     @staticmethod
+
     def _fid_in_segment(fid, start_fid, total):
         """True when fid is a continuation id of the
         segment starting at start_fid spanning total
@@ -968,7 +976,6 @@ class NWNSession:
             self.sock.close()
         except OSError:
             pass
-
 
 
 def _empty_z_census():
@@ -2660,6 +2667,83 @@ class DMSession:
                     f"{self.state}")
         self._chat_queue.put(text)
 
+    def run_script(self, script: str, target_object_id: int = 0):
+        """Run a module script from the DM seat (wire (15, 0x08)
+        Cheat_RunScript — the dm_runscript console path,
+        COMMANDS.md §4). The message rides the raw queue like
+        every other outbound wire message, so frame-id
+        sequencing stays single-threaded in the hold loop.
+        There is no reply frame: verify by the script's effect
+        (its own DMVOICE line, a DB row, a journal stage)."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot run a script while session is "
+                    f"{self.state}")
+        self._raw_queue.put(
+            build_cheat_runscript(script, target_object_id))
+
+    def set_var_int(self, target_object_id: int, name: str,
+                    value: int):
+        """Set a local int on an object from the DM seat (wire
+        (31, 0x86) SetVar, INT form — COMMANDS.md §2). Same
+        raw-queue send path as run_script; no reply frame."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot set a variable while session is "
+                    f"{self.state}")
+        self._raw_queue.put(
+            build_dm_setvar_int(target_object_id, name, value))
+
+    def heal(self, target_object_id: int):
+        """DM Heal (31, 0x20) on one object — COMMANDS.md
+        §2a targeted verbs, OBJECTID-only payload. Same
+        raw-queue send path as set_var_int; no reply frame,
+        verify by the target's HP report."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot heal while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_heal(target_object_id))
+
+    def kill(self, target_object_id: int):
+        """DM Kill (31, 0x21) on one object — COMMANDS.md
+        §2a targeted verbs, OBJECTID-only payload. Same
+        raw-queue send path as set_var_int; no reply frame,
+        verify by the death line / journal stage."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot kill while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_kill(target_object_id))
+
+    def goto(self, target_object_id: int):
+        """DM Goto (31, 0x22) — DM avatar jumps to the object
+        (COMMANDS.md §2a targeted verbs, OBJECTID-only
+        payload). Same raw-queue send path as kill; no reply
+        frame, verify by dm_perception filling with the
+        target area."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot goto while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_goto(target_object_id))
+
+    def select(self, target_object_id: int):
+        """DM Select object (31, 0x28) — chooser selection
+        before a targeted verb (COMMANDS.md §2a). Same
+        raw-queue send path as goto; no reply frame."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot select while session is "
+                    f"{self.state}")
+        self._raw_queue.put(build_dm_select(target_object_id))
+
     def disconnect(self):
         with self._state_lock:
             if self.state == "disconnected":
@@ -3069,6 +3153,10 @@ class PlayerSession(DMSession):
         self._check_in_world("remove a party member")
         self._raw_queue.put(build_party_remove(object_id))
 
+    def party_transfer(self, object_id: int):
+        self._check_in_world("transfer party leadership")
+        self._raw_queue.put(build_party_transfer(object_id))
+
     def follow(self, object_id: int):
         """FollowMe (wire (6, 27)) on the named character.
         Builder desk-pinned (protocol.py); not yet
@@ -3244,6 +3332,7 @@ class PlayerSession(DMSession):
     DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
 
     @staticmethod
+
     def _parse_dialog_frame(major: int, minor: int,
                             body: bytes):
         """Parsed view of a dialog-family frame body via
@@ -3946,6 +4035,30 @@ class PlayerSession(DMSession):
         self._check_in_world("rest")
         self._raw_queue.put(build_input_rest())
 
+    def area_loaded_reanswer(self):
+        """Send one manual (4, 3) AreaLoaded answer.
+
+        Entry-limbo discriminator / recovery (2026-12-12):
+        the automatic entry answer fires at load+14 s and,
+        on the deployed tree, retries 18 times every 5 s;
+        after that cap a seat whose transition never
+        committed (ticks_54_2 stays 0, prc_onenter repeats,
+        LOCPERSIST saves skipped no-area) never answers
+        again on its own. One manual answer minutes into
+        limbo separates the two remaining reads: ticks
+        start = the server was still waiting for a (4, 3)
+        it would accept; nothing changes = the server
+        ignores (4, 3) without a fresh (4, 1) ClientArea,
+        or the repeat onenter resets the transition.
+        Harmless on a placed seat: it is the same bare
+        frame the entry path and every post-entry (4, 1)
+        re-answer already send."""
+        self._check_in_world("re-answer AreaLoaded")
+        self._area_loaded_sent = True
+        if hasattr(self, "area_loaded_answers"):
+            self.area_loaded_answers += 1
+        self._raw_queue.put(AREA_LOADED)
+
     def cast_spell(self, spell_id: int, multi_class: int,
                    domain_level: int = 0, meta_type: int = 0,
                    flags: int = 0, target: int = None,
@@ -4130,6 +4243,17 @@ class PlayerSession(DMSession):
         start = sample()
         self._raw_queue.put(build_input_walk_to(
             area_oid, dest[0], dest[1], dest[2]))
+        return self._watch_movement(
+            dest, start, sample, timeout, arrive_radius,
+            poll_s, stuck_after)
+
+    def _watch_movement(self, dest, start, sample, timeout,
+                        arrive_radius, poll_s, stuck_after):
+        """Shared arrival watch for move_to / drive_to:
+        sample own position until arrived, stuck (no
+        movement for stuck_after while outside the
+        radius), timeout, or unverifiable (no sample
+        ever read)."""
         t0 = time.time()
         last_pos = start
         last_move_at = time.time()
@@ -4159,6 +4283,192 @@ class PlayerSession(DMSession):
                 "destination": dest, "end": last_pos,
                 "elapsed_s": round(time.time() - t0, 1),
                 "samples": samples}
+
+    def _current_area_oid(self):
+        """Latest area_object oid from the object stream,
+        or None. The entry sync carries one per area
+        entry, so latest seen_at is the current area;
+        older entries are areas already left."""
+        areas = [e for e in self.object_stream.values()
+                 if e.get("kind") == "area"]
+        if not areas:
+            return None, 0
+        latest = max(areas,
+                     key=lambda e: e.get("seen_at") or 0)
+        return latest["object_id"], len(areas)
+
+    def drive_to(self, x, y, area_oid=None, word=0,
+                 byte1=0, byte2=0, timeout=30.0,
+                 arrive_radius=1.0, position_provider=None,
+                 poll_s=2.0, stuck_after=6.0):
+        """DriveControl (6, 0x1D): queue action 51, which
+        AIActionDrive executes server-side (SetPosition
+        at walk/run rate, re-queues) - unlike WalkTo
+        (6, 1), whose queued MoveToPoint starves awaiting
+        client locomotion on a protocol seat (live-fired
+        stuck 2026-12-11; INTERACT.md WalkTo + DriveControl
+        pins). Handler gates: creature+0x8a4 == 0, the
+        OBJECTID must equal the creature's current area
+        oid, creature+0xec == 1 - a wrong area oid queues
+        NOTHING, silently, so area_oid resolves from the
+        latest area_object stream record when not given
+        and refuses to fire when none has been seen
+        (never guess an oid into a silent-drop gate).
+        word (12-bit) / byte1 / byte2 meanings are
+        unpinned; zeroed is the first live discriminator
+        and the default. Out-of-range values raise
+        instead of truncating. Same arrival watch and
+        result shape as move_to, plus area_oid /
+        area_source / word / byte1 / byte2 so the fire
+        is auditable seat-side. Not yet live-fired."""
+        self._check_in_world("drive")
+        for name, val, hi in (("word", word, 0xFFF),
+                              ("byte1", byte1, 0xFF),
+                              ("byte2", byte2, 0xFF)):
+            if not isinstance(val, int) \
+                    or not 0 <= val <= hi:
+                raise SessionError(
+                    f"drive {name} must be an int in "
+                    f"0..{hi} (got {val!r}); refusing to "
+                    "truncate into the wire field")
+        if area_oid is None:
+            area_oid, n_areas = self._current_area_oid()
+            if area_oid is None:
+                raise SessionError(
+                    "drive: no area_object record seen on "
+                    "this session, so the current area oid "
+                    "is unknown - pass area_oid explicitly. "
+                    "The DriveControl gate requires the "
+                    "exact current area oid; a wrong one "
+                    "queues nothing, silently.")
+            area_source = (
+                f"latest area_object record "
+                f"({n_areas} area(s) seen)")
+        else:
+            area_source = "explicit"
+        dest = (float(x), float(y), 0.0)
+
+        def sample():
+            if position_provider is not None:
+                p = position_provider()
+                return tuple(p) if p is not None else None
+            return self._echo_position(
+                f"pcpos-{int(time.time() * 1000) % 100000000}")
+
+        start = sample()
+        self._raw_queue.put(build_input_drive_control(
+            dest[0], dest[1], area_oid, word=word,
+            byte1=byte1, byte2=byte2))
+        res = self._watch_movement(
+            dest, start, sample, timeout, arrive_radius,
+            poll_s, stuck_after)
+        res.update({"area_oid": area_oid,
+                    "area_source": area_source,
+                    "word": word, "byte1": byte1,
+                    "byte2": byte2})
+        return res
+
+    def drive_abort(self):
+        """AbortDriveControl (6, 0x21): remove the queued
+        action-51 (Drive) node. Empty body; no reply
+        frame, so the witness is position stopping."""
+        self._check_in_world("abort drive")
+        self._raw_queue.put(
+            build_input_abort_drive_control())
+        return {"sent": True}
+
+    def follow_drive(self, object_id, area_oid=None,
+               timeout=120.0, stop_radius=2.0,
+               slice_s=10.0, max_target_age_s=30.0):
+        """Follow a perceived creature by driving at its
+        latest perceived position in slices.
+
+        There is no server follow-a-party-member verb
+        (desk pin 2026-12-11: the (6, 0x1B) associate
+        command gate refuses non-associates, so the
+        queued-action stall reading was wrong - nothing
+        ever queued). Follow therefore rides DriveControl:
+        read the target position from the (5, 1) object
+        stream, drive_to it, re-read, repeat until within
+        stop_radius of the freshest perceived position,
+        the target goes stale/lost, a drive slice gets
+        stuck, or timeout. The stream is event-driven, so
+        a stationary target position can be old yet true;
+        max_target_age_s bounds how old a position may be
+        before follow reports target-lost instead of
+        driving at a ghost. Returns outcome one of
+        arrived / stuck / target-lost / timeout /
+        unverifiable, plus slices and last positions."""
+        self._check_in_world("follow")
+        t0 = time.time()
+        slices = 0
+        last_target = None
+        last_end = None
+        while time.time() - t0 < timeout:
+            entry = None
+            for e in self.object_stream_snapshot():
+                if e.get("object_id") == object_id \
+                        and e.get("position"):
+                    entry = e
+                    break
+            if entry is None \
+                    or entry.get("age_s", 0) \
+                    > max_target_age_s:
+                return {"outcome": "target-lost",
+                        "object_id": object_id,
+                        "target": last_target,
+                        "end": last_end, "slices": slices,
+                        "elapsed_s":
+                            round(time.time() - t0, 1)}
+            tx, ty = entry["position"][0], \
+                entry["position"][1]
+            last_target = (tx, ty)
+            remaining = timeout - (time.time() - t0)
+            res = self.drive_to(
+                tx, ty, area_oid=area_oid,
+                timeout=min(slice_s, remaining),
+                arrive_radius=stop_radius)
+            slices += 1
+            last_end = res.get("end")
+            if res["outcome"] == "arrived":
+                # Arrived at the perceived spot; one fresh
+                # read decides whether the target is still
+                # there (arrived) or moved on (keep going).
+                fresh = None
+                for e in self.object_stream_snapshot():
+                    if e.get("object_id") == object_id \
+                            and e.get("position"):
+                        fresh = e
+                        break
+                if fresh is None or last_end is None \
+                        or _dist2d(
+                            last_end,
+                            (fresh["position"][0],
+                             fresh["position"][1],
+                             0.0)) <= stop_radius:
+                    return {"outcome": "arrived",
+                            "object_id": object_id,
+                            "target": last_target,
+                            "end": last_end,
+                            "slices": slices,
+                            "elapsed_s":
+                                round(time.time() - t0, 1)}
+                continue
+            if res["outcome"] in ("stuck",
+                                  "unverifiable"):
+                return {"outcome": res["outcome"],
+                        "object_id": object_id,
+                        "target": last_target,
+                        "end": last_end, "slices": slices,
+                        "elapsed_s":
+                            round(time.time() - t0, 1)}
+            # slice timeout: target may have moved; loop
+            # re-reads its position and drives again.
+        return {"outcome": "timeout",
+                "object_id": object_id,
+                "target": last_target, "end": last_end,
+                "slices": slices,
+                "elapsed_s": round(time.time() - t0, 1)}
 
     def _record_levelup(self, payload: bytes):
         """Record the server's level-up family messages
@@ -4215,6 +4525,7 @@ class PlayerSession(DMSession):
                 "major": maj, "minor": mino,
                 "parsed": parsers[(maj, mino)](body),
                 "body": body, "at": time.time()})
+
     def _record_message_census(self, payload: bytes):
         """Census every server->client message (major, minor,
         body capped at 8 KiB) for dialog_witnessed; the

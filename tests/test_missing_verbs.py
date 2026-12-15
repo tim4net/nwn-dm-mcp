@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.join(
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
     FEAT_DISARM, FEAT_KNOCKDOWN, MODE_COUNTERSPELL,
-    MODE_STEALTH, OBJECT_INVALID, SKILL_SEARCH,
+    MODE_STEALTH, OBJECT_INVALID, SKILL_HEAL, SKILL_SEARCH,
     SKILL_TAUNT, build_input_lock_object,
     build_input_toggle_mode, build_input_unlock_object,
     build_input_use_feat, build_input_use_skill)
@@ -94,6 +94,16 @@ def main():
                               position=(4.0, 5.0, 0.0))
     assert m[7] == 14, m.hex()
     assert m[13:25] == struct.pack("<fff", 4.0, 5.0, 0.0), m.hex()
+    # Heal (skill 4) on a creature target: the targeted
+    # heal-kit route (#42); use_item discards its target.
+    assert SKILL_HEAL == 4
+    m = build_input_use_skill(SKILL_HEAL, OID,
+                              position=(57.0, 35.0, 0.0))
+    check_message(m, 0x06, 0x07)
+    assert m[7] == 4 and m[8] == 0, m.hex()
+    assert m[9:13] == struct.pack("<I", OID), m.hex()
+    assert m[13:25] == struct.pack(
+        "<fff", 57.0, 35.0, 0.0), m.hex()
 
     # Session methods queue the builders, refuse pre-world.
     s = PlayerSession()

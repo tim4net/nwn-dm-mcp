@@ -2157,3 +2157,32 @@ CORRECTION PASS (2026-12-15, Lane B, #42 + SLA blocker):
   creature (DM possess verb, not yet built) or another
   in-world grant path; PC-seat SLA via .bic is impossible by
   engine design, not a fixture bug.
+## DriveControl tool wiring (2026-12-11 ~23:52 CT, Arc 1 session)
+
+Saskia pinned DriveControl (6, 0x1D) + Abort (6, 0x21)
+desk-side (b98b7b2 on deploy: wire, gates +0x8a4==0 /
+area oid exact / +0xec==1, action 51 AIActionDrive
+SetPositions server-side - the locomotion path that
+does not wait on the client, unlike WalkTo's
+MoveToPoint, live-fired stuck earlier tonight).
+Builders cherry-picked onto the PR chain; this leg
+wires the seat side Eltharion named missing:
+session.drive_to / drive_abort, tools player_drive /
+player_drive_abort. Area oid resolves from the latest
+area_object stream record (seen_at latest-wins) and
+refuses to fire when none seen - a guessed oid hits
+the exact-match gate and queues nothing silently, the
+silent-drop class. word/byte1/byte2 zeroed default,
+out-of-range raises instead of truncating. Arrival
+watch shared with move_to (_watch_movement).
+Live discriminator owed: placed seat, zeroed
+word/bytes, short hop, position witness; stuck with a
+correct area oid = +0xec/+0x8a4 gates, not wire.
+
+Port note (2026-12-15): the drive wiring above reached main
+via the deployed-13 port leg (#24) - cherry-picked from
+feat/player-drive-tool onto main 8776225, conflicts unioned
+(tool registry + http name set + this section). The rest of
+the deployed-only 13 still needs the deployed tree diff;
+the glimmer ssh account on xps-1 cannot read
+/home/saskia/nwn-dm-mcp.

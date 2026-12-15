@@ -131,6 +131,12 @@ def main():
             "player_lock", "player_unlock",
             "player_toggle_mode", "player_use_skill",
             "player_use_feat",
+            "player_drive", "player_drive_abort",
+            # deployed-13 port (#24)
+            "dm_runscript", "dm_setvar", "dm_heal", "dm_kill",
+            "dm_goto", "dm_select", "player_follow_drive",
+            "player_party_transfer", "player_door_state",
+            "player_area_loaded_reanswer",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",

@@ -72,6 +72,7 @@ class ToolError(Exception):
 
 
 class Context:
+
     def __init__(self):
         self.session = DMSession()
         self.player = PlayerSession()
@@ -154,6 +155,7 @@ def _text(s, is_error=False):
 
 
 # ------------------------------------------------------------------ tools
+
 
 def tool_connect(args):
     host = args.get("host") or _env("NWN_DM_HOST")
@@ -437,6 +439,122 @@ def tool_say(args):
         "tells and shouts from GUI and protocol senders are "
         "delivered and readable via dm_chat / player_chat "
         "(PLAYER.md, Chat).")
+
+
+def tool_dm_runscript(args):
+    script = (args.get("script") or "").strip()
+    if not script:
+        raise ToolError("dm_runscript needs a non-empty 'script' "
+                        "(a module script resref, e.g. "
+                        "rgx_a1_clrarc)")
+    try:
+        target = int(args.get("target") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("dm_runscript 'target' must be an integer "
+                        "object id (default 0, the module object)")
+    try:
+        CTX.session.run_script(script, target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Cheat_RunScript (15, 0x08) queued on the DM session for "
+        f"script '{script}' (target object 0x{target:08x}). "
+        f"There is no reply frame: verify by the script's effect "
+        f"(its DMVOICE line in the spike log, a DB row, a journal "
+        f"stage). First use: rgx_a1_clrarc, the Arc 1 flag-clear "
+        f"utility, against the stale Nov 28 levee flags that kept "
+        f"the Full-Moon Watch trigger from firing.")
+
+
+def tool_dm_setvar(args):
+    name = (args.get("name") or "").strip()
+    if not name:
+        raise ToolError("dm_setvar needs a non-empty 'name' "
+                        "(the local variable name)")
+    try:
+        target = int(args.get("target") or 0)
+        value = int(args.get("value") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("dm_setvar 'target' and 'value' must be "
+                        "integers (target defaults to 0, the "
+                        "module object)")
+    try:
+        CTX.session.set_var_int(target, name, value)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM SetVar INT (31, 0x86) queued on the DM session: "
+        f"'{name}' = {value} on object 0x{target:08x}. There is "
+        f"no reply frame: verify by the effect (a trigger firing, "
+        f"a journal stage). First use: zeroing the stale Nov 28 "
+        f"levee flags (RGX_ARC1_LEVEE_DONE / LEVEE2_DONE) on the "
+        f"module object so the Full-Moon Watch trigger fires.")
+
+
+def _dm_target_oid(args, tool):
+    try:
+        target = int(args.get("target"))
+    except (TypeError, ValueError):
+        raise ToolError(f"{tool} needs 'target' as an integer "
+                        f"object id (from dm_roster / "
+                        f"dm_perception)")
+    return target
+
+
+def tool_dm_heal(args):
+    target = _dm_target_oid(args, "dm_heal")
+    try:
+        CTX.session.heal(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Heal (31, 0x20) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by the target's HP report. First use: "
+        f"stabilizing Eltharion, down bleeding at the Arc 1 "
+        f"finale trigger (2026-12-10).")
+
+
+def tool_dm_kill(args):
+    target = _dm_target_oid(args, "dm_kill")
+    try:
+        CTX.session.kill(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Kill (31, 0x21) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by the death line / journal stage. First "
+        f"use: hand-clearing the Arc 1 finale rougarou when "
+        f"neither tester seat has an attack verb "
+        f"(2026-12-10).")
+
+
+def tool_dm_goto(args):
+    target = _dm_target_oid(args, "dm_goto")
+    try:
+        CTX.session.goto(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Goto (31, 0x22) queued on the DM session for "
+        f"object 0x{target:08x}. There is no reply frame: "
+        f"verify by dm_perception filling with the target "
+        f"area. First use: DM avatar into the Gibberling "
+        f"Lair so heal/kill targets are perceived "
+        f"(2026-12-10 finale).")
+
+
+def tool_dm_select(args):
+    target = _dm_target_oid(args, "dm_select")
+    try:
+        CTX.session.select(target)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"DM Select (31, 0x28) queued on the DM session "
+        f"for object 0x{target:08x}. Chooser selection "
+        f"before a targeted verb; no reply frame.")
 
 
 def _tool_chat(session, label, args):
@@ -1686,6 +1804,89 @@ def tool_player_move(args):
         "(PLAYER.md, Movement).")
 
 
+def tool_player_drive(args):
+    try:
+        x = float(args.get("x"))
+        y = float(args.get("y"))
+    except (TypeError, ValueError):
+        raise ToolError("player_drive needs numeric 'x' "
+                        "and 'y'")
+    kwargs = {}
+    for name in ("area_oid", "word", "byte1", "byte2"):
+        if args.get(name) is not None:
+            try:
+                kwargs[name] = int(args[name])
+            except (TypeError, ValueError):
+                raise ToolError(
+                    f"player_drive '{name}' must be an "
+                    "integer")
+    if args.get("timeout") is not None:
+        kwargs["timeout"] = float(args["timeout"])
+    try:
+        res = CTX.player.drive_to(x, y, **kwargs)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Drive outcome: {res['outcome']} "
+        f"(from {res['from']}, destination "
+        f"{res['destination']}, end {res['end']}, "
+        f"{res['elapsed_s']} s, {res['samples']} position "
+        f"samples) via DriveControl (6/0x1D, action 51 "
+        f"executes server-side; area_oid "
+        f"0x{res['area_oid']:08x} from "
+        f"{res['area_source']}, word {res['word']}, "
+        f"byte1 {res['byte1']}, byte2 {res['byte2']}; "
+        "handler-pinned 2026-12-11, INTERACT.md). "
+        "'stuck' with a correct area oid points at the "
+        "creature+0xec / +0x8a4 gates, not the wire.")
+
+
+def tool_player_follow_drive(args):
+    try:
+        object_id = int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_follow_drive needs integer "
+                        "'object_id' (the roster/object "
+                        "stream id to follow)")
+    kwargs = {}
+    if args.get("area_oid") is not None:
+        try:
+            kwargs["area_oid"] = int(args["area_oid"])
+        except (TypeError, ValueError):
+            raise ToolError("player_follow_drive area_oid "
+                            "must be an integer")
+    for key in ("timeout", "stop_radius"):
+        if args.get(key) is not None:
+            kwargs[key] = float(args[key])
+    try:
+        res = CTX.player.follow_drive(object_id, **kwargs)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Follow outcome: {res['outcome']} "
+        f"(target 0x{res['object_id']:x} last perceived "
+        f"at {res['target']}, end {res['end']}, "
+        f"{res['slices']} drive slices, "
+        f"{res['elapsed_s']} s). No server follow verb "
+        "exists (associate-command gate, desk pin "
+        "2026-12-11); this rides DriveControl slices "
+        "toward the (5,1) object-stream position. "
+        "target-lost means no fresh perceived position; "
+        "stuck means a drive slice stopped locomoting.")
+
+
+def tool_player_drive_abort(args):
+    try:
+        CTX.player.drive_abort()
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "AbortDriveControl sent (wire 6/0x21): the "
+        "queued action-51 Drive node is removed "
+        "server-side; no reply frame - the witness is "
+        "position stopping.")
+
+
 #: player_use bit forms: the two ReadBOOLs of (6, 0x0B)
 #: (close_inventory at mask 0x80, left_click at mask
 #: 0x40) in the combinations the 2026-12-06 probes
@@ -1751,7 +1952,8 @@ _MODE_NAMES = {
     "defensive_cast": 10, "dirty_fighting": 11,
 }
 _SKILL_NAMES = {
-    "disable_trap": 2, "hide": 5, "move_silently": 8,
+    "disable_trap": 2, "heal": 4, "hide": 5,
+    "move_silently": 8,
     "open_lock": 9, "pickpocket": 13, "search": 14,
     "set_trap": 15, "taunt": 18,
 }
@@ -2076,7 +2278,6 @@ def tool_player_pickup(args):
             "reply form differs live). Not proof of "
             "failure - witness the inventory/.bic.")
     return _text("\n".join(lines))
-
 
 
 def tool_player_store(args):
@@ -2499,6 +2700,7 @@ def tool_player_dialog_reply(args):
         lines.extend(_dialog_frame_lines(f))
     return _text("\n".join(lines))
 
+
 def tool_player_rest(args):
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
@@ -2536,6 +2738,89 @@ def tool_player_rest(args):
             "restored) lands seconds later and is "
             "witnessed in the saved .bic after logout, "
             "not on the wire.")
+    return _text("\n".join(lines))
+
+
+def tool_player_door_state(args):
+    try:
+        oid = int(args.get("object_id"))
+        animation = int(args.get("animation"))
+    except (TypeError, ValueError):
+        raise ToolError("player_door_state needs integer "
+                        "'object_id' (the door's game "
+                        "object id) and integer "
+                        "'animation' (the WORD selector; "
+                        "the open/close enum is "
+                        "probe-settled, INTERACT.md)")
+    if not 0 <= animation <= 0xFFFF:
+        raise ToolError("'animation' must fit a WORD "
+                        "(0..65535)")
+    try:
+        CTX.player.change_door_state(oid, animation)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "ChangeDoorState sent on the player session "
+        f"(wire message 6/03, door object 0x{oid:08x}, "
+        f"animation WORD {animation}). The handler "
+        "queues AddOpenDoorAction for WORD 21, AddCloseDoorAction otherwise; "
+        "there is no reply frame and no queue witness. "
+        "Witness the door state server-side (bridge "
+        "inspect open:/locked:) or in the object "
+        "stream. Live evidence 2026-12-11: player_use "
+        "on an already-open door walks to it but does "
+        "not close it, so closing rides this verb.")
+
+
+def tool_player_area_loaded_reanswer(args):
+    snap = CTX.player.perception_snapshot()["stream"]
+    ticks_before = snap["ticks_54_2"]
+    answers_before = getattr(
+        CTX.player, "area_loaded_answers", None)
+    try:
+        CTX.player.area_loaded_reanswer()
+    except SessionError as e:
+        raise ToolError(str(e))
+    timeout = float(args.get("timeout") or 10.0)
+    t0 = time.time()
+    ticks_after = ticks_before
+    while time.time() - t0 < timeout:
+        ticks_after = CTX.player.perception_snapshot(
+            )["stream"]["ticks_54_2"]
+        if ticks_after > ticks_before:
+            break
+        time.sleep(0.25)
+    answers_after = getattr(
+        CTX.player, "area_loaded_answers", None)
+    lines = [
+        "Manual AreaLoaded re-answer sent on the player "
+        "session (wire message 4/03, bare form). "
+        f"(54, 2) ticks {ticks_before} -> {ticks_after} "
+        f"within {timeout:g} s."]
+    if answers_before is not None:
+        lines.append(
+            f"area_loaded_answers {answers_before} -> "
+            f"{answers_after}.")
+    if ticks_before > 0:
+        lines.append(
+            "Ticks were already nonzero before the fire; "
+            "seat was placed, not in entry limbo, so "
+            "this fire is a harmless no-verdict (live "
+            "2026-12-12 glimmer seat: answers 2 -> 3, "
+            "ticks kept climbing).")
+    elif ticks_after > ticks_before:
+        lines.append(
+            "Tick stream is moving: the server accepted "
+            "the late (4, 3) and committed the area "
+            "transition (entry limbo recovered without "
+            "reconnect).")
+    else:
+        lines.append(
+            "Ticks still 0: the server did not commit on "
+            "a late (4, 3) alone - it needs a fresh "
+            "(4, 1) ClientArea, or the repeating onenter "
+            "resets the transition. Witness prc_onenter / "
+            "LOCPERSIST server-side before reconnecting.")
     return _text("\n".join(lines))
 
 
@@ -2911,6 +3196,7 @@ def tool_player_party_say(args):
         "party-channel send verb (tool gap closed "
         "2026-12-11, Eltharion/Tharivol witness).")
 
+
 def tool_player_follow(args):
     oid = _party_object_id(args)
     try:
@@ -2959,6 +3245,20 @@ def tool_player_respawn(args):
         "next hold-loop tick). Live-proven 2026-12-10; "
         "witness is server-side (location row moves / "
         "reconnect alive), no seat-side confirmation.")
+
+
+def tool_player_party_transfer(args):
+    oid = _party_object_id(args)
+    try:
+        CTX.player.party_transfer(oid)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        f"Party leadership transfer queued on the player "
+        f"session (wire message 14/8 to object 0x{oid:08x}, "
+        "sent on the next hold-loop tick). Sender must be "
+        "the current leader; witness via player_party_list "
+        "and party_say on both seats.")
 
 
 def _bridge_enqueue_id(action, fields):
@@ -3533,6 +3833,108 @@ TOOLS = [
         "handler": tool_give,
     },
     {
+    "name": "dm_runscript",
+    "description": "Run a module script from the DM seat "
+                   "(wire message 15/0x08 Cheat_RunScript, "
+                   "the dm_runscript console path, "
+                   "COMMANDS.md §4). 'script' is a module "
+                   "script resref; 'target' is the script's "
+                   "OBJECT_SELF as an integer object id "
+                   "(default 0, the module object). The "
+                   "message is queued on the live DM "
+                   "session and sent on the next hold-loop "
+                   "tick. There is no reply frame: verify "
+                   "by the script's effect (its DMVOICE "
+                   "line, a DB row, a journal stage).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"script": _STR,
+                       "target": {"type": "integer"}},
+        "required": ["script"],
+    },
+    "handler": tool_dm_runscript,
+    },
+    {
+    "name": "dm_setvar",
+    "description": "Set a local int on an object from the DM "
+                   "seat (wire message 31/0x86 SetVar, INT "
+                   "form, COMMANDS.md §2). 'target' is the "
+                   "object id (default 0, the module object); "
+                   "'name' is the local variable name; "
+                   "'value' is the int to set. The message "
+                   "is queued on the live DM session and "
+                   "sent on the next hold-loop tick. There "
+                   "is no reply frame: verify by the effect.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"target": {"type": "integer"},
+                       "name": _STR, "value": {"type": "integer"}},
+        "required": ["name"],
+    },
+    "handler": tool_dm_setvar,
+    },
+    {
+    "name": "dm_heal",
+    "description": "DM Heal (wire message 31/0x20, "
+                   "COMMANDS.md §2a targeted verbs) on "
+                   "one object: 'target' is the integer "
+                   "object id (from dm_roster / "
+                   "dm_perception). Queued on the live "
+                   "DM session; no reply frame, verify "
+                   "by the target's HP report.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"target": {"type": "integer"}},
+        "required": ["target"],
+    },
+    "handler": tool_dm_heal,
+    },
+    {
+    "name": "dm_kill",
+    "description": "DM Kill (wire message 31/0x21, "
+                   "COMMANDS.md §2a targeted verbs) on "
+                   "one object: 'target' is the integer "
+                   "object id. Queued on the live DM "
+                   "session; no reply frame, verify by "
+                   "the death line / journal stage.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"target": {"type": "integer"}},
+        "required": ["target"],
+    },
+    "handler": tool_dm_kill,
+    },
+    {
+    "name": "dm_goto",
+    "description": "DM Goto (wire message 31/0x22, "
+                   "COMMANDS.md §2a targeted verbs): DM "
+                   "avatar jumps to one object; 'target' "
+                   "is the integer object id. Queued on "
+                   "the live DM session; no reply frame, "
+                   "verify by dm_perception filling with "
+                   "the target area.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"target": {"type": "integer"}},
+        "required": ["target"],
+    },
+    "handler": tool_dm_goto,
+    },
+    {
+    "name": "dm_select",
+    "description": "DM Select object (wire message "
+                   "31/0x28, COMMANDS.md §2a): chooser "
+                   "selection before a targeted verb "
+                   "(heal/kill/goto). 'target' is the "
+                   "integer object id. No reply frame.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {"target": {"type": "integer"}},
+        "required": ["target"],
+    },
+    "handler": tool_dm_select,
+    },
+    {
         "name": "dm_perception",
         "description": "What the DM session can currently "
                        "perceive: the in-world roster (names, "
@@ -3961,7 +4363,13 @@ TOOLS = [
                        "taunt 18, pickpocket 13, "
                        "open_lock 9, disable_trap 2, "
                        "set_trap 15, hide 5, "
-                       "move_silently 8. 'object_id' "
+                       "move_silently 8, heal 4 (the "
+                       "targeted heal-kit route: skill "
+                       "heal on self/ally consumes a "
+                       "healer kit from inventory; "
+                       "use_item 6/09 discards its "
+                       "target and cannot heal). "
+                       "'object_id' "
                        "target (OBJECT_INVALID "
                        "2130706432 for ground skills), "
                        "x/y/z ground point, optional "
@@ -4006,6 +4414,97 @@ TOOLS = [
             "required": ["feat", "object_id"],
         },
         "handler": tool_player_use_feat,
+    },
+    {
+        "name": "player_drive",
+        "description": "Drive the player session's "
+                       "character to (x, y) in the "
+                       "current area via DriveControl "
+                       "(wire 6/0x1D): queues action 51, "
+                       "which the server executes itself "
+                       "(SetPosition at walk/run rate) - "
+                       "unlike wire WalkTo (player_move "
+                       "wire=true), whose MoveToPoint "
+                       "starves awaiting client "
+                       "locomotion on a protocol seat. "
+                       "The handler gate requires the "
+                       "exact current area oid; by "
+                       "default it resolves from the "
+                       "latest area_object stream "
+                       "record and refuses to fire if "
+                       "none has been seen (a wrong oid "
+                       "queues nothing, silently). Pass "
+                       "'area_oid' to override. 'word' "
+                       "(12-bit) / 'byte1' / 'byte2' "
+                       "meanings are unpinned; zeroed "
+                       "defaults are the first live "
+                       "discriminator. Watches position "
+                       "to arrived / stuck / timeout / "
+                       "unverifiable like player_move. "
+                       "Ported to main 2026-12-15 from "
+                       "the deployed seat tree (#24), "
+                       "where this wiring has been "
+                       "running; handler pinned "
+                       "2026-12-11 (INTERACT.md).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "area_oid": {"type": "integer"},
+                "word": {"type": "integer"},
+                "byte1": {"type": "integer"},
+                "byte2": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["x", "y"],
+        },
+        "handler": tool_player_drive,
+    },
+    {
+        "name": "player_drive_abort",
+        "description": "Abort a DriveControl drive on "
+                       "the player session (wire "
+                       "6/0x21): removes the queued "
+                       "action-51 Drive node. No reply "
+                       "frame; witness is position "
+                       "stopping.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+        },
+        "handler": tool_player_drive_abort,
+    },
+    {
+    "name": "player_follow_drive",
+    "description": "Follow a perceived creature by "
+                   "driving at its latest (5,1) "
+                   "object-stream position in "
+                   "DriveControl slices until within "
+                   "'stop_radius' (default 2 m), the "
+                   "target position goes stale, a "
+                   "slice gets stuck, or 'timeout' "
+                   "(default 120 s). There is no "
+                   "server follow verb (associate-"
+                   "command gate refuses non-"
+                   "associates, desk pin 2026-12-11); "
+                   "this is the client-side loop over "
+                   "player_drive. 'object_id' is the "
+                   "roster/object-stream id; "
+                   "'area_oid' as in player_drive "
+                   "(deployed seats resolve it from "
+                   "the (4,1) header when omitted).",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "object_id": {"type": "integer"},
+            "area_oid": {"type": "integer"},
+            "timeout": {"type": "number"},
+            "stop_radius": {"type": "number"},
+        },
+        "required": ["object_id"],
+    },
+    "handler": tool_player_follow_drive,
     },
     {
         "name": "player_use",
@@ -4357,6 +4856,67 @@ TOOLS = [
         "handler": tool_player_rest,
     },
     {
+    "name": "player_door_state",
+    "description": "Drive a door's state directly "
+                   "from the player session (wire "
+                   "message 6/03, ChangeDoorState: "
+                   "OBJECTID + WORD animation "
+                   "selector, queued server-side "
+                   "as AddOpenDoorAction (WORD 21) or AddCloseDoorAction (any other WORD); issue "
+                   "#12). 'object_id' is the "
+                   "door's game object id; "
+                   "'animation' is the raw WORD "
+                   "selector (open/close enum "
+                   "probe-settled, INTERACT.md). "
+                   "player_use on an already-open "
+                   "door walks to it but does not "
+                   "close it (live 2026-12-11), so "
+                   "closing rides this verb. No "
+                   "reply frame; witness door "
+                   "state via bridge inspect "
+                   "open:/locked:. Requires the "
+                   "player session in-world.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "object_id": {"type": "integer"},
+            "animation": {"type": "integer"},
+        },
+        "required": ["object_id", "animation"],
+    },
+    "handler": tool_player_door_state,
+    },
+    {
+    "name": "player_area_loaded_reanswer",
+    "description": "Send one manual (4, 3) "
+                   "AreaLoaded answer from the "
+                   "player session and watch the "
+                   "(54, 2) tick stream. Entry-"
+                   "limbo discriminator/recovery "
+                   "(2026-12-12): the automatic "
+                   "entry answer plus its 18 "
+                   "retries end ~load+104 s, after "
+                   "which a seat whose transition "
+                   "never committed (ticks 0, "
+                   "prc_onenter repeating) never "
+                   "answers again. Ticks starting "
+                   "after this fire = the server "
+                   "accepted a late (4, 3); ticks "
+                   "staying 0 = it needs a fresh "
+                   "(4, 1) or the onenter repeat "
+                   "resets the transition. "
+                   "Optional 'timeout' seconds to "
+                   "watch (default 10). Requires "
+                   "the player session in-world.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "timeout": {"type": "number"},
+        },
+    },
+    "handler": tool_player_area_loaded_reanswer,
+    },
+    {
         "name": "player_cast",
         "description": "Cast a memorized spell from the "
                        "player session's in-world character "
@@ -4704,6 +5264,12 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
         "handler": tool_player_respawn,
     },
+    {
+    "name": "player_party_transfer",
+    "description": "Transfer party leadership (wire 14/8) to party member object_id. Sender must be leader.",
+    "inputSchema": {"type": "object", "properties": {"object_id": {"type": "integer"}}, "required": ["object_id"]},
+    "handler": tool_player_party_transfer,
+    },
 ]
 
 _TOOL_MAP = {t["name"]: t for t in TOOLS}
@@ -4715,6 +5281,7 @@ _HANDLE_LOCK = threading.Lock()
 
 
 # ------------------------------------------------------------------ JSON-RPC
+
 
 def _handle(msg):
     """Returns a response dict, or None for notifications."""
@@ -4764,6 +5331,7 @@ def _handle(msg):
 
 
 # ------------------------------------------------------------------ HTTP
+
 
 def run_http(bind: str, port: int) -> int:
     """Serve the same JSON-RPC surface over HTTP POST.
@@ -4864,6 +5432,7 @@ def run_http(bind: str, port: int) -> int:
 
 
 # ------------------------------------------------------------------ stdio
+
 
 def run_stdio() -> int:
     print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
