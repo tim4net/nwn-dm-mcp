@@ -115,8 +115,9 @@ DriveControl stuck at (52.07, 32.89), no abort verb in the
 script allowlist), attack FAIL (no (5,1) queue witness in 6 s
 behind the stuck drive), loot/store/death INCOMPLETE unstaged.
 No census flip on that run (walk/attack already works on prior
-live evidence). Frontier: re-fire with rotated walk retries +
-DriveControl abort between legs, store open server-side, a
+live evidence). Rotated walk retries + DriveControl abort
+between legs landed PR #106 (merged 2026-12-15); frontier is
+the staged re-fire in #107: store open server-side, a
 lootable container in reach, and a lethal encounter staged for
 `--allow-death`. Targeted heal-kit (#42) is proven and closed,
 no longer frontier.
