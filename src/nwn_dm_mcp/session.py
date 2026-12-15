@@ -360,6 +360,39 @@ class NWNSession:
         self.z_dg_remainder_bytes = 0
         self.z_dg_remainder_echo_signatures = 0
         self.z_dg_break_examples = []
+        # Recv-level census (PR #72 witness 2026-12-12:
+        # arrives-unwalked refuted -- limbo dg_buffers
+        # 485 walked=680 breaks=0 remainder=0 non-magic
+        # sig=0, fid repeats 376 all same-hash; the echo
+        # never reaches the expander as new content).
+        # The remaining split is above the expander:
+        # dropped in _recv/recv_plaintext before
+        # expansion, or the datagram never reaches the
+        # socket at all. Both drop lanes were invisible:
+        # _recv discarded the source address, and a
+        # session-id mismatch trips the assert in
+        # recv_plaintext, which the hold loop catches
+        # and silently continues past. Count every
+        # socket datagram with its source (capped dict),
+        # bad type bytes, session mismatches, decrypt
+        # failures (secretbox returns None), and echo
+        # signatures in the decrypted plaintext BEFORE
+        # expansion. Behavior unchanged: the assert
+        # still fires, decrypt failure still propagates.
+        # rx_datagrams flat between retransmits on limbo
+        # with all drop counts zero = never reaches the
+        # socket (server send queued behind the unacked
+        # window, or sent to a stale address); any drop
+        # count climbing at the ~6 s echo cadence names
+        # the lane. Examples capped at 16.
+        self.z_rx_datagrams = 0
+        self.z_rx_bytes = 0
+        self.z_rx_sources = {}
+        self.z_rx_bad_type = 0
+        self.z_rx_session_mismatch = 0
+        self.z_rx_decrypt_failures = 0
+        self.z_rx_pre_expansion_echo_signatures = 0
+        self.z_rx_examples = []
 
     @property
     def local_port(self) -> int:
@@ -368,8 +401,34 @@ class NWNSession:
     def _send(self, data: bytes):
         self.sock.sendto(data, self.addr)
 
+    def _note_rx_drop(self, reason, data, source=None):
+        if len(self.z_rx_examples) < 16:
+            self.z_rx_examples.append({
+                "reason": reason,
+                "source": source,
+                "len": len(data),
+                "head": data[:12].hex()})
+
     def _recv(self) -> bytes:
-        data, _ = self.sock.recvfrom(65535)
+        data, addr = self.sock.recvfrom(65535)
+        if not hasattr(self, "z_rx_datagrams"):
+            # __new__-constructed sessions in tests.
+            self.z_rx_datagrams = 0
+            self.z_rx_bytes = 0
+            self.z_rx_sources = {}
+            self.z_rx_bad_type = 0
+            self.z_rx_session_mismatch = 0
+            self.z_rx_decrypt_failures = 0
+            self.z_rx_pre_expansion_echo_signatures = 0
+            self.z_rx_examples = []
+        self.z_rx_datagrams += 1
+        self.z_rx_bytes += len(data)
+        source = "%s:%s" % (addr[0], addr[1])
+        if source in self.z_rx_sources:
+            self.z_rx_sources[source] += 1
+        elif len(self.z_rx_sources) < 16:
+            self.z_rx_sources[source] = 1
+        self._rx_last_source = source
         return data
 
     def handshake(self):
@@ -395,9 +454,27 @@ class NWNSession:
         if timeout is not None:
             self.sock.settimeout(timeout)
         data = self._recv()
+        if not data or data[0] != 0x49:
+            self.z_rx_bad_type += 1
+            self._note_rx_drop(
+                "bad_type", data,
+                getattr(self, "_rx_last_source", None))
+        elif data[1:5] != self.session_id:
+            self.z_rx_session_mismatch += 1
+            self._note_rx_drop(
+                "session_mismatch", data,
+                getattr(self, "_rx_last_source", None))
         assert data[0] == 0x49 and data[1:5] == self.session_id
         rx = self.kx.session[0]
         plain = secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
+        if plain is None:
+            self.z_rx_decrypt_failures += 1
+            self._note_rx_drop(
+                "decrypt_failure", data,
+                getattr(self, "_rx_last_source", None))
+        else:
+            self.z_rx_pre_expansion_echo_signatures += \
+                plain.count(ECHO_SIGNATURE)
         return self._expand_compressed(plain)
 
     @staticmethod
@@ -816,7 +893,13 @@ def _empty_z_census():
             "dg_non_magic_echo_signatures": 0,
             "dg_walk_breaks": 0, "dg_remainder_bytes": 0,
             "dg_remainder_echo_signatures": 0,
-            "dg_break_examples": []}
+            "dg_break_examples": [],
+            "rx_datagrams": 0, "rx_bytes": 0,
+            "rx_sources": {}, "rx_bad_type": 0,
+            "rx_session_mismatch": 0,
+            "rx_decrypt_failures": 0,
+            "rx_pre_expansion_echo_signatures": 0,
+            "rx_examples": []}
 
 
 class DMSession:
@@ -1440,7 +1523,30 @@ class DMSession:
                     self._sess
                     .z_dg_remainder_echo_signatures,
                 "dg_break_examples": list(
-                    self._sess.z_dg_break_examples)}
+                    self._sess.z_dg_break_examples),
+                "rx_datagrams":
+                    getattr(self._sess,
+                            "z_rx_datagrams", 0),
+                "rx_bytes":
+                    getattr(self._sess, "z_rx_bytes", 0),
+                "rx_sources": dict(getattr(
+                    self._sess, "z_rx_sources", {})),
+                "rx_bad_type":
+                    getattr(self._sess,
+                            "z_rx_bad_type", 0),
+                "rx_session_mismatch":
+                    getattr(self._sess,
+                            "z_rx_session_mismatch", 0),
+                "rx_decrypt_failures":
+                    getattr(self._sess,
+                            "z_rx_decrypt_failures", 0),
+                "rx_pre_expansion_echo_signatures":
+                    getattr(
+                        self._sess,
+                        "z_rx_pre_expansion_echo_"
+                        "signatures", 0),
+                "rx_examples": list(getattr(
+                    self._sess, "z_rx_examples", []))}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
@@ -2443,10 +2549,36 @@ class DMSession:
                 # dispatched buffer, and a limbo witness
                 # read after the entry must show the ack
                 # state as of the read, not the last buffer.
+                # rx_* refreshed live for the same
+                # reason, sharper: a dropped datagram
+                # never dispatches, so a snapshot-only
+                # rx census would hide exactly the
+                # drops it exists to count.
                 "z_census": dict(
                     self.z_census,
                     last_ack=self._last_ack,
-                    ack_frames_sent=self.ack_frames_sent),
+                    ack_frames_sent=self.ack_frames_sent,
+                    **({"rx_datagrams":
+                        self._sess.z_rx_datagrams,
+                        "rx_bytes":
+                        self._sess.z_rx_bytes,
+                        "rx_sources": dict(
+                            self._sess.z_rx_sources),
+                        "rx_bad_type":
+                        self._sess.z_rx_bad_type,
+                        "rx_session_mismatch":
+                        self._sess.z_rx_session_mismatch,
+                        "rx_decrypt_failures":
+                        self._sess.z_rx_decrypt_failures,
+                        "rx_pre_expansion_echo_"
+                        "signatures": self._sess
+                        .z_rx_pre_expansion_echo_signatures,
+                        "rx_examples": list(
+                            self._sess.z_rx_examples)}
+                       if self._sess is not None
+                       and hasattr(self._sess,
+                                   "z_rx_datagrams")
+                       else {})),
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
                 "chats_heard": len(self.chat_log),
