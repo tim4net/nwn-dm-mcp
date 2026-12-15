@@ -288,3 +288,42 @@ def test_stuck_walk_aborts_retries_then_attack_retries():
     # Abort after stuck drive AND before attack.
     assert calls.count("player_drive_abort") == 2, calls
     assert out.returncode == 2  # loot/store/death unstaged
+
+
+def test_auto_stage_preflight_dead_own_surface_exits_2():
+    # #107: own=(unknown) oid=None baseline must exit 2
+    # before any walk/perceive staging is consumed
+    calls = []
+
+    def handler(tool, args):
+        calls.append(tool)
+        if tool == "player_status":
+            return "Player session state: in-world (phase: in-world)"
+        if tool == "player_perception":
+            return ("Own character: (unknown) (resref ?, "
+                    "object ?).\n"
+                    "Current area: Hall (hall), landing "
+                    "(54.49, 34.0, 0.0), announced 9 s ago.\n")
+        raise AssertionError(tool)
+
+    srv = _fake_feed(handler)
+    try:
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--feed",
+             f"http://127.0.0.1:{srv.server_address[1]}",
+             "--auto-stage", "--allow-death",
+             "--stage-wait", "0.2", "--poll-interval", "0.05"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        srv.shutdown()
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert "[INCOMPLETE] own-surface" in out.stdout, out.stdout
+    assert "auto-stage baseline" in out.stdout, out.stdout
+    assert "player_drive" not in calls, calls
+    cap = _load_capstone()
+    assert cap.own_surface_ready(
+        cap.parse_perception(PERCEPTION_BASE)) is True
+    assert cap.own_surface_ready(
+        {"own_oid": None, "landing": (1.0, 2.0)}) is False
+    assert cap.own_surface_ready(
+        {"own_oid": 0x7FFFFFFF, "landing": None}) is False

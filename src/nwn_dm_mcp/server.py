@@ -1831,12 +1831,12 @@ def tool_player_drive(args):
         f"(from {res['from']}, destination "
         f"{res['destination']}, end {res['end']}, "
         f"{res['elapsed_s']} s, {res['samples']} position "
-        f"samples) via DriveControl (6/0x1D, action 51 "
-        f"executes server-side; area_oid "
-        f"0x{res['area_oid']:08x} from "
+        f"samples) via DriveControl (6/0x1D direction "
+        f"stream, {res.get('sends', '?')} sends + abort; "
+        f"area_oid 0x{res['area_oid']:08x} from "
         f"{res['area_source']}, word {res['word']}, "
         f"byte1 {res['byte1']}, byte2 {res['byte2']}; "
-        "handler-pinned 2026-12-11, INTERACT.md). "
+        "live-proven form 2026-12-12, INTERACT.md). "
         "'stuck' with a correct area oid points at the "
         "creature+0xec / +0x8a4 gates, not the wire.")
 
