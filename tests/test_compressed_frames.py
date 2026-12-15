@@ -281,7 +281,10 @@ def test_orphan_continuation_counted():
     sess._zfid = 0
     sess._znext = 0
     sess._zcont_fids = set()
-    sess._zskip = 0
+    sess._zskips = []
+    sess._ztotal = 0
+    sess._zseq = 0
+    sess._zopen_seq = 0
     sess._zseen = set()
     sess._zseen_order = collections.deque()
     sess.z_messages = 0
@@ -419,7 +422,8 @@ def test_expanded_census_and_dedup_swallow():
         assert sess.z_swallowed == 0
         # Retransmission whose start over-reads total by 3:
         # deduped, real continuations swallowed, leftover
-        # _zskip discarded by the next segment start.
+        # Over-read remainder stays pending by fid; the
+        # next segment neither discards nor feeds it.
         resends = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
                    for fr in frames]
         start = bytearray(resends[0])
@@ -437,7 +441,8 @@ def test_expanded_census_and_dedup_swallow():
         assert sess.z_expanded_buffers == 1
         for fr in second:
             sess._expand_compressed(fr)
-        assert sess.z_skip_leftover == 3, sess.z_skip_leftover
+        assert sess.z_skip_leftover == 0, sess.z_skip_leftover
+        assert sess._zskips[0]["remaining"] == 3
         assert sess.z_messages == 2, sess.z_messages
         assert sess.z_expanded_buffers == 2
         assert sess.z_expanded_raw_signatures == 4
@@ -449,13 +454,123 @@ def test_expanded_census_and_dedup_swallow():
         z = dm.status()["z_census"]
         assert z["dedup_hits"] == 1, z
         assert z["swallowed"] == len(frames) - 1, z
-        assert z["skip_leftover"] == 3, z
+        assert z["skip_leftover"] == 0, z
         assert z["expanded_buffers"] == 2, z
         assert z["expanded_raw_signatures"] == 4, z
         assert z["expanded_with_signature"] == 2, z
     finally:
         sess.close()
     print("test_compressed_frames expanded census: PASS")
+
+def test_dedup_retransmission_does_not_clobber_open():
+    """PR #65 witness 2026-12-12: limbo entry
+    dedup_hits=129 swallowed=67 skip_leftover=0 vs
+    placed 0/0 - dedup-swallow pinned. Mechanism: the
+    dedup branch set _zseg=None unconditionally, so a
+    retransmitted start arriving while a NEW segment
+    was open awaiting continuations destroyed the open
+    segment; its continuations then fed _zskip by
+    count. The destroyed bundle never emits or acks,
+    the server retransmits more starts, each clobbers
+    again. Fix: a deduped start never touches the open
+    segment, and continuations route by fid range
+    (start fid + total) for open vs deduped segments,
+    count only as the fid=0 batched fallback."""
+    import random
+    rng = random.Random(20261213)
+
+    def bundle(tag, n):
+        body = (tag * 40
+                + bytes(rng.randrange(256) for _ in range(n)))
+        return (b"P" + bytes([5, 1])
+                + struct.pack("<I", 6 + len(body)) + body)
+
+    bundle_a = bundle(b"Alpha bundle. ", 3000)
+    bundle_b = bundle(b"Bravo bundle, longer. ", 4200)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames_a = server_frames(comp, 10, bundle_a)
+    frames_b = server_frames(comp, 20, bundle_b)
+    assert len(frames_a) > 1 and len(frames_b) > 2
+    resends_a = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+                 for fr in frames_a]
+    resends_a = [fr[:1]
+                 + frame_checksum(fr).to_bytes(2, "big")
+                 + fr[3:] for fr in resends_a]
+
+    # B open, A retransmission interleaves: B must
+    # survive and inflate; A's continuations swallow
+    # by fid, B's route to the open segment by fid.
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        got = [sess._expand_compressed(fr) for fr in frames_a]
+        got.append(sess._expand_compressed(frames_b[0]))
+        got.append(sess._expand_compressed(resends_a[0]))
+        rest_b, rest_a = frames_b[1:], resends_a[1:]
+        for i in range(max(len(rest_b), len(rest_a))):
+            if i < len(rest_b):
+                got.append(sess._expand_compressed(rest_b[i]))
+            if i < len(rest_a):
+                got.append(sess._expand_compressed(rest_a[i]))
+    finally:
+        sess.close()
+    assert sess.z_errors == 0, sess.z_errors
+    assert sess.z_messages == 2, sess.z_messages
+    assert sess.z_orphans == 0, sess.z_orphans
+    assert sess.z_dedup_hits == 1, sess.z_dedup_hits
+    assert sess.z_swallowed == len(frames_a) - 1, \
+        sess.z_swallowed
+    found = messages_in(got)
+    assert (5, 1, len(bundle_a)) in found, found
+    assert (5, 1, len(bundle_b)) in found, found
+
+    # Batched (fid=0) dedup continuations after the
+    # deduped start: count fallback swallows them, the
+    # open segment's real-fid continuations still land.
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames_a = server_frames(comp, 10, bundle_a)
+    frames_b = server_frames(comp, 20, bundle_b)
+    resends_a = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+                 for fr in frames_a]
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        got = [sess._expand_compressed(fr) for fr in frames_a]
+        got.append(sess._expand_compressed(frames_b[0]))
+        got.append(sess._expand_compressed(resends_a[0]))
+        plain = make_frame(
+            9, 0x0A, 1, b"P\x09\x01\x0a\x00\x00\x00hey\x00")
+        for fr in resends_a[1:]:
+            got.append(sess._expand_compressed(
+                plain + b"\x00" * 7 + fr[7:]))
+        for fr in frames_b[1:]:
+            got.append(sess._expand_compressed(fr))
+    finally:
+        sess.close()
+    assert sess.z_errors == 0, sess.z_errors
+    assert sess.z_messages == 2, sess.z_messages
+    assert sess.z_orphans == 0, sess.z_orphans
+    assert sess.z_swallowed == len(frames_a) - 1, \
+        sess.z_swallowed
+    assert (5, 1, len(bundle_b)) in messages_in(got)
+
+    # A foreign continuation (fid in neither range)
+    # must not be appended to the open segment: orphan,
+    # and the open segment still completes clean.
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames_b = server_frames(comp, 20, bundle_b)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        got = [sess._expand_compressed(frames_b[0]),
+               sess._expand_compressed(
+                   make_frame(99, 0x48, 0, b"foreign-bytes"))]
+        got += [sess._expand_compressed(fr)
+                for fr in frames_b[1:]]
+    finally:
+        sess.close()
+    assert sess.z_orphans == 1, sess.z_orphans
+    assert sess.z_errors == 0, sess.z_errors
+    assert sess.z_messages == 1, sess.z_messages
+    assert (5, 1, len(bundle_b)) in messages_in(got)
+    print("test_compressed_frames dedup no-clobber: PASS")
 
 
 def main():
@@ -465,6 +580,7 @@ def main():
     test_orphan_continuation_counted()
     test_batched_segment_reassembly()
     test_expanded_census_and_dedup_swallow()
+    test_dedup_retransmission_does_not_clobber_open()
     print("test_compressed_frames: PASS")
     return 0
 

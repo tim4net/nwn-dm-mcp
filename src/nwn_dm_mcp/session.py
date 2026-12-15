@@ -207,10 +207,24 @@ class NWNSession:
         self._zfid = 0       # the start frame's id
         self._znext = 0      # next continuation id expected
         self._zcont_fids = set()  # continuation ids consumed
-        # Continuations still owed by a deduped (already
-        # expanded) segment's retransmission: swallowed
-        # without counting as orphans.
-        self._zskip = 0
+        self._ztotal = 0     # open segment's frame count
+        # Deduped (already expanded) segments whose
+        # retransmitted continuations are still owed:
+        # swallowed by fid range without counting as
+        # orphans, and WITHOUT touching the open segment
+        # (PR #65 witness: the old single _zskip count
+        # plus _zseg=None clobbered a new open segment
+        # whenever a retransmitted start interleaved,
+        # and the destroyed bundle's continuations fed
+        # the swallow - dedup_hits=129 swallowed=67 on
+        # the limbo entry vs 0/0 placed). Each entry:
+        # {fid, total, remaining, seen, seq}. seq orders
+        # starts so a fid=0 batched continuation falls
+        # back by count to the most recently started
+        # incomplete segment, open or deduped.
+        self._zskips = []
+        self._zseq = 0       # start-order counter
+        self._zopen_seq = 0  # open segment's seq
         self._zseen = set()  # expanded frame ids (dedup)
         self._zseen_order = deque()
         self.z_messages = 0  # compressed messages expanded
@@ -236,8 +250,8 @@ class NWNSession:
         # inflation, echo invisible. dedup_hits counts
         # 0x0F starts dropped via _zseen; swallowed counts
         # continuations consumed by _zskip; skip_leftover
-        # counts _zskip discarded when the next start
-        # overwrote it (the over-count evidence itself).
+        # counts pending dedup remainders evicted past
+        # the _zskips bound (the over-count evidence).
         # Swallowed>0 on a limbo entry with raw=0 pins the
         # swallow; swallowed=0 kills it.
         self.z_dedup_hits = 0
@@ -293,6 +307,88 @@ class NWNSession:
         plain = secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
         return self._expand_compressed(plain)
 
+    @staticmethod
+    def _fid_in_segment(fid, start_fid, total):
+        """True when fid is a continuation id of the
+        segment starting at start_fid spanning total
+        frames (ids wrap at 16 bits)."""
+        return total > 1 and 1 <= ((fid - start_fid)
+                                   & 0xFFFF) < total
+
+    def _route_continuation(self, fid, payload, buf, pos,
+                            out):
+        """Route a 0x08 continuation to the open segment
+        or to a deduped segment's swallow, by fid range;
+        fid=0 (batched, header zeroed) falls back by
+        count to the most recently started incomplete
+        segment. Returns (handled, out); unhandled is
+        an orphan for the caller to count. A known-fid
+        continuation in neither range is never appended
+        to the open segment - that foreign append is
+        the corruption half of the dedup-swallow loop."""
+        dedup = None
+        if fid:
+            for d in self._zskips:
+                if fid in d["seen"] or self._fid_in_segment(
+                        fid, d["fid"], d["total"]):
+                    dedup = d
+                    break
+        open_known = (self._zseg is not None and fid
+                      and self._zfid
+                      and (fid in self._zcont_fids
+                           or self._fid_in_segment(
+                               fid, self._zfid,
+                               self._ztotal)))
+        if fid and dedup is not None and not open_known:
+            if out is None:
+                out = bytearray(buf[:pos])
+            self.z_swallowed += 1
+            if fid not in dedup["seen"]:
+                dedup["seen"].add(fid)
+                dedup["remaining"] -= 1
+                if dedup["remaining"] <= 0:
+                    self._zskips.remove(dedup)
+            return True, out
+        if fid:
+            # Open segment accepts its own fid range, or
+            # any fid when its start rode batched (fid 0,
+            # range unknown) and no deduped segment owns
+            # this fid (handled above).
+            if self._zseg is None or not (
+                    open_known or not self._zfid):
+                return False, out
+            if out is None:
+                out = bytearray(buf[:pos])
+            if fid not in self._zcont_fids:
+                self._zcont_fids.add(fid)
+                self._zseg += payload
+                self._zfrags -= 1
+                self._znext = (fid + 1) & 0xFFFF
+                if self._zfrags <= 0:
+                    self._emit_segment(out)
+            return True, out
+        # fid=0 batched continuation: count fallback to
+        # the most recently started incomplete segment.
+        candidates = [(d["seq"], d) for d in self._zskips]
+        if self._zseg is not None:
+            candidates.append((self._zopen_seq, None))
+        if not candidates:
+            return False, out
+        _, dedup = max(candidates, key=lambda c: c[0])
+        if out is None:
+            out = bytearray(buf[:pos])
+        if dedup is not None:
+            self.z_swallowed += 1
+            dedup["remaining"] -= 1
+            if dedup["remaining"] <= 0:
+                self._zskips.remove(dedup)
+        else:
+            self._zseg += payload
+            self._zfrags -= 1
+            if self._zfrags <= 0:
+                self._emit_segment(out)
+        return True, out
+
     def _expand_compressed(self, buf: bytes) -> bytes:
         """Expand net-layer compressed frames in a received
         buffer (see __init__): 0x0F start frames and their
@@ -345,59 +441,58 @@ class NWNSession:
             if base == 0x0F and len(payload) >= 4:
                 if out is None:
                     out = bytearray(buf[:pos])
+                self._zseq += 1
                 if fid and fid in self._zseen:
                     # Reliable-window retransmission of a
                     # segment already expanded: drop it and
-                    # swallow its continuations by count -
-                    # they are not orphans.
+                    # swallow its continuations by fid
+                    # range - they are not orphans. Never
+                    # touch the open segment: a retransmitted
+                    # start interleaving a new segment used
+                    # to destroy it (see _zskips).
                     self.z_dedup_hits += 1
-                    self.z_skip_leftover += self._zskip
-                    self._zseg = None
-                    self._zskip = max(0, total - 1)
+                    if total > 1 and not any(
+                            d["fid"] == fid
+                            for d in self._zskips):
+                        self._zskips.append({
+                            "fid": fid, "total": total,
+                            "remaining": total - 1,
+                            "seen": set(),
+                            "seq": self._zseq})
+                        # Bound the pending set; evicted
+                        # remainders are the skip_leftover
+                        # census (over-read totals etc.).
+                        while len(self._zskips) > 32:
+                            old = self._zskips.pop(0)
+                            self.z_skip_leftover += \
+                                old["remaining"]
                 else:
                     self._zhdr = bytes(buf[pos:pos + 12])
                     self._zfid = fid
+                    self._ztotal = total
+                    self._zopen_seq = self._zseq
                     self._zsize = int.from_bytes(
                         payload[:4], "little")
                     self._zseg = bytearray(payload[4:])
                     self._zfrags = max(0, total - 1)
                     self._znext = (fid + 1) & 0xFFFF
                     self._zcont_fids = set()
-                    self.z_skip_leftover += self._zskip
-                    self._zskip = 0
                     if self._zfrags == 0:
                         self._emit_segment(out)
-            elif base == 0x08 and self._zseg is not None:
-                if out is None:
-                    out = bytearray(buf[:pos])
-                if fid and fid in self._zcont_fids:
-                    # Retransmitted continuation already
-                    # consumed: feeding it twice would
-                    # corrupt the persistent stream.
-                    pass
-                else:
-                    if fid:
-                        self._zcont_fids.add(fid)
-                    self._zseg += payload
-                    self._zfrags -= 1
-                    self._znext = (fid + 1) & 0xFFFF
-                    if self._zfrags <= 0:
-                        self._emit_segment(out)
-            elif base == 0x08 and self._zskip > 0:
-                # Continuation of a deduped retransmission.
-                if out is None:
-                    out = bytearray(buf[:pos])
-                self._zskip -= 1
-                self.z_swallowed += 1
             elif base == 0x08:
-                # Orphan continuation: no segment open and
-                # none deduped - the start was lost or
-                # reordered behind it. The bundle it
-                # belongs to can never inflate; count it
-                # (see z_orphans).
-                self.z_orphans += 1
-                if out is not None:
-                    out += buf[pos:pos + 12 + plen]
+                handled, out = self._route_continuation(
+                    fid, payload, buf, pos, out)
+                if not handled:
+                    # Orphan continuation: no segment open
+                    # and no deduped segment owns this
+                    # fid - the start was lost or
+                    # reordered behind it. The bundle it
+                    # belongs to can never inflate; count
+                    # it (z_orphans), never append it to
+                    # a foreign open segment.
+                    self.z_orphans += 1
+                    if out is not None:
+                        out += buf[pos:pos + 12 + plen]
             elif base == 0x0E and len(payload) >= 4:
                 if out is None:
                     out = bytearray(buf[:pos])
