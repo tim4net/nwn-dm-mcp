@@ -2265,6 +2265,19 @@ class DMSession:
                                 list(rec["target"])
                                 if rec["target"] is not None
                                 else None)
+                        if rec["kind"] == "bundled_add":
+                            # Spawn Add bundled after a
+                            # PlayerUpdate (#39): the
+                            # entry is a creature only
+                            # for subtype 5; position
+                            # and name ride the Add.
+                            if rec.get("subtype") != 5:
+                                entry["kind"] = "area"
+                            if rec.get("position"):
+                                entry["position"] = list(
+                                    rec["position"])
+                            if rec.get("name"):
+                                entry["name"] = rec["name"]
                     entry["seen_at"] = now
                     entry["updates"] += 1
                 # Witness events for the interaction verbs:
