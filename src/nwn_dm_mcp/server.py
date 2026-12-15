@@ -735,7 +735,7 @@ def tool_dm_perception(args):
             "the object was when it last changed, not a "
             "continuous feed):")
         for o in snap["objects"]:
-            label = names.get(o["object_id"])
+            label = names.get(o["object_id"]) or o.get("name")
             head = (f"- {label} " if label else "- ")
             head += f"object 0x{o['object_id']:08x} " \
                     f"({o['kind']})"
@@ -1526,7 +1526,7 @@ def tool_player_perception(args):
             "the object was when it last changed, not a "
             "continuous feed):")
         for o in snap["objects"]:
-            label = names.get(o["object_id"])
+            label = names.get(o["object_id"]) or o.get("name")
             head = (f"- {label} " if label else "- ")
             head += f"object 0x{o['object_id']:08x} " \
                     f"({o['kind']})"
