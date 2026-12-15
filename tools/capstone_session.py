@@ -10,19 +10,21 @@ attack it, loot, use inventory/store, die, and respawn.
 Witness discipline: each step checks seat-visible evidence in the
 tool reply / perception text. A step with no witness FAILS the run
 (exit 1) and names the census row / issue it maps to -- it never
-falls back to a DM/bridge verb to paper over the gap. Step 3
-(post-arrival spawn perception, issue #39) was the known honest
-failure until 2026-12-15, when PR #84/#85 landed and two live
-witnesses closed #39. The expected failure frontier is now step 5
-loot take (issue #41, merged, live witness owed) and deploy
-currency of the seat tree on xps-1 (issue #24); residuals from
-#39 are tracked in issue #90.
+falls back to a DM/bridge verb to paper over the gap. A leg the
+operator did not stage is reported INCOMPLETE (exit 2), never
+silently skipped into a PASS. Step 3 spawn perception (#39) and
+step 5 loot take (#41, repository_move to OBJECT_INVALID) both
+closed live 2026-12-15; every leg now has an individual live
+witness and the frontier is one seat through all legs in a single
+run on a current deployed tree (#24). Residuals: #90; targeted
+heal-kit use (#42) is not a leg yet (use_item discards target).
 
 Usage (dry run first -- prints the plan, touches nothing):
   capstone_session.py --dry-run
   capstone_session.py --feed http://127.0.0.1:8800 \
-      --walk-to X Y --spawn-name NAME --store-item-id OID \
-      --loot-item-id OID [--allow-death]
+      --walk-to X Y --spawn-name NAME --attack-target-id OID \
+      --loot-container-id OID --loot-item-id OID \
+      --store-item-id OID [--allow-death]
 
 --allow-death is required for the die/respawn leg: it sends no kill
 verb (there is none player-side); the operator stages a lethal
@@ -91,6 +93,8 @@ def main():
     ap.add_argument("--spawn-name",
                     help="name/tag text the post-arrival spawn must "
                          "show in player_perception")
+    ap.add_argument("--attack-target-id", type=int,
+                    help="oid of perceived spawn to attack")
     ap.add_argument("--loot-container-id", type=int)
     ap.add_argument("--loot-item-id", type=int)
     ap.add_argument("--store-item-id", type=int)
@@ -108,10 +112,20 @@ def main():
     feed = Feed(a.feed)
     results = []
 
-    text, err = feed.call("player_connect")
-    results.append(check("enter", not err, text.splitlines()[:1], STEPS[0][2]))
+    text, err = feed.call("player_status")
+    if not err and "in-world" in text:
+        results.append(check("enter", True,
+                             "seat already in-world (no reconnect)",
+                             STEPS[0][2]))
+    else:
+        text, err = feed.call("player_connect")
+        results.append(check("enter", not err,
+                             text.splitlines()[:1], STEPS[0][2]))
+    unstaged = []
 
-    if a.walk_to:
+    if not a.walk_to:
+        unstaged.append("walk")
+    else:
         text, err = feed.call("player_move",
                               {"x": a.walk_to[0], "y": a.walk_to[1]})
         bridged = "via the module bridge" in text
@@ -122,51 +136,80 @@ def main():
 
     # Post-arrival spawn: operator/content spawns AFTER entry; the
     # seat must perceive it unaided. No dm_inspect oid-buying.
-    seen, deadline = False, time.time() + a.spawn_wait
-    while a.spawn_name and time.time() < deadline:
-        text, _ = feed.call("player_perception")
-        if a.spawn_name.lower() in text.lower():
-            seen = True
-            break
-        time.sleep(5)
-    results.append(check("perceive-spawn", seen,
-                         f"{a.spawn_name!r} in perception" if seen else
-                         "spawn never streamed to seat (issue #39)",
-                         STEPS[2][2]))
-    if not seen:
-        print("CAPSTONE FAIL at perceive-spawn; attack/loot legs "
-              "would need a bought oid = rescue. Stopping honestly.")
-        return 1
+    if not a.spawn_name:
+        unstaged.append("perceive-spawn")
+    else:
+        seen, deadline = False, time.time() + a.spawn_wait
+        while time.time() < deadline:
+            text, _ = feed.call("player_perception")
+            if a.spawn_name.lower() in text.lower():
+                seen = True
+                break
+            time.sleep(5)
+        results.append(check(
+            "perceive-spawn", seen,
+            f"{a.spawn_name!r} in perception" if seen else
+            "spawn never streamed to seat (issue #39)",
+            STEPS[2][2]))
+        if not seen:
+            print("CAPSTONE FAIL at perceive-spawn; attack/loot "
+                  "legs would need a bought oid = rescue.")
+            return 1
+    if not a.attack_target_id:
+        unstaged.append("attack")
+    else:
+        text, err = feed.call(
+            "player_attack", {"object_id": a.attack_target_id})
+        results.append(check(
+            "attack", not err and "Queue witness" in text,
+            text.splitlines()[-1:] if text else "no reply",
+            STEPS[3][2]))
 
     text, err = feed.call("player_status")
     results.append(check("status", not err, text.splitlines()[:1], "seat state"))
 
-    if a.loot_container_id:
+    if not (a.loot_container_id and a.loot_item_id):
+        unstaged.append("loot")
+    else:
         text, err = feed.call("player_container",
                               {"object_id": a.loot_container_id,
                                "action": "open"})
         results.append(check("loot-open", not err,
                              text.splitlines()[:1], STEPS[4][2]))
-    if a.loot_item_id:
-        text, err = feed.call("player_pickup",
-                              {"item_id": a.loot_item_id})
-        inv, _ = feed.call("player_inventory", {"action": "gui_open"})
-        results.append(check("loot-take", not err,
-                             text.splitlines()[:1], STEPS[4][2]))
-
-    if a.store_item_id:
+        text, err = feed.call(
+            "player_inventory",
+            {"action": "repository_move",
+             "item_id": a.loot_item_id,
+             "repository_id": 0x7F000000})
+        results.append(check(
+            "loot-take",
+            not err and "Reply (12," in text
+            and "cancel" not in text.lower(),
+            text.splitlines()[-1:] if text else "no reply",
+            STEPS[4][2]))
+    if not a.store_item_id:
+        unstaged.append("inventory-store")
+    else:
         text, err = feed.call("player_store",
                               {"action": "buy",
                                "item_id": a.store_item_id})
-        results.append(check("store-buy", not err,
-                             text.splitlines()[:1], STEPS[5][2]))
-
+        results.append(check(
+            "store-buy", not err and "Confirm reply" in text,
+            text.splitlines()[-1:] if text else "no reply",
+            STEPS[5][2]))
     if not a.allow_death:
-        print("INCOMPLETE: die/respawn leg not armed "
-              "(--allow-death + staged lethal encounter). Not a PASS.")
+        unstaged.append("die-respawn")
+        print("INCOMPLETE: unstaged legs: "
+              + ", ".join(unstaged) + ". Not a PASS.")
         return 2
-    text, _ = feed.call("player_chat")
-    died = "dead" in text.lower() or "died" in text.lower()
+    deadline = time.time() + a.spawn_wait
+    died = False
+    while time.time() < deadline:
+        text, _ = feed.call("player_chat")
+        if "dead" in text.lower() or "died" in text.lower():
+            died = True
+            break
+        time.sleep(5)
     results.append(check("die", died, "death text in chat", STEPS[6][2]))
     if died:
         text, err = feed.call("player_respawn")
@@ -175,6 +218,10 @@ def main():
         results.append(check("respawn", not err and not err2,
                              text2.splitlines()[:1], STEPS[6][2]))
 
+    if unstaged:
+        print("INCOMPLETE: unstaged legs: "
+              + ", ".join(unstaged) + ". Not a PASS.")
+        return 2
     ok = all(results)
     print("CAPSTONE", "PASS" if ok else "FAIL", f"({sum(results)}/{len(results)} checks)")
     return 0 if ok else 1
