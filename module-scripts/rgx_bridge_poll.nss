@@ -6,10 +6,11 @@
 //     NPC tagged RGX_MOUTHPIECE - Célie, until more agent NPCs exist.
 //     Actions queue on the actor in order; the engine sequences them,
 //     so a wait issued after a move runs after the move finishes.
-//   DM verbs (jump/spawn/freeze/inspect) execute in-engine for the MCP
+//   DM verbs (jump/spawn/freeze/inspect/give) execute in-engine for the MCP
 //     DM client (rgx_bridge_dm.nss). They branch before the stand-in
 //     actor gate: spawn/freeze/inspect need no actor, and jump's
-//     default actor is the DM avatar, not the stand-in.
+//     default actor is the DM avatar, not the stand-in. give needs
+//     no actor at all (recipient is the target).
 //
 // Every row is claimed before execution (pending -> processing, see
 // ClaimRow in rgx_bridge_inc.nss); a row the server cannot perform is
@@ -114,7 +115,7 @@ int ProcessFirstPending()
     if (IsDmVerb(sAction))
     {
         ClearBridgeDetail();
-        string sDmRefusal = DoDmAction(nId, sAction, sActorTag, sTargetTag, sLocation, sParam);
+        string sDmRefusal = DoDmAction(nId, sAction, sActorTag, sTargetTag, sLocation, sMessage, sParam);
         if (sDmRefusal == "")
         {
             string sDetail = GetBridgeDetail();

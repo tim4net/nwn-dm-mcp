@@ -1,6 +1,9 @@
-// Rougaroux bridge: DM-verb consumer (jump / spawn / freeze / inspect).
+// Rougaroux bridge: DM-verb consumer (jump / spawn / freeze / inspect /
+// give). Reconciled 2026-12-15 (rougaroux docs/pack-order.md): this
+// consumer is the base; give + inspect-nth folded in from rougaroux
+// PR #30, with the idempotency/stack/verdict guards #30 lacked.
 //
-// Executes the four DM verbs the MCP server queues into
+// Executes the five DM verbs the MCP server queues into
 // bridge_action_queue. Design: docs/dm-action-consumer-design.md (§3
 // semantics and refusal tables are the contract; refusal strings here
 // are verbatim and asserted by tests/test_consumer_contract.py).
@@ -25,7 +28,9 @@ string JumpeeLabel(object oJumpee)
 }
 
 // jump - teleport the DM/actor to a target object or a location.
-// Interim verb (wire jump supersedes it): thin on purpose.
+// Interim verb (wire jump supersedes it): thin on purpose. The
+// verdict says "queued", never landed: JumpTo* queues on the actor,
+// landing is witnessed by the paired inspect row (nwn-dm-mcp #29).
 string DoDmJump(string sActorTag, string sTargetTag, string sLocation)
 {
     object oJumpee = ResolveDmActor(sActorTag);
@@ -42,7 +47,7 @@ string DoDmJump(string sActorTag, string sTargetTag, string sLocation)
         if (!GetIsObjectValid(oTarget)) return "no such target: " + sTargetTag;
         if (oTarget == oJumpee) return "jump target is the actor";
         AssignCommand(oJumpee, JumpToObject(oTarget));
-        SetBridgeDetail("jump " + JumpeeLabel(oJumpee) + " to " + GetTag(GetArea(oTarget)) + " at " + sTargetTag);
+        SetBridgeDetail("queued jump " + JumpeeLabel(oJumpee) + " to " + GetTag(GetArea(oTarget)) + " at " + sTargetTag);
         return "";
     }
     if (sLocation != "")
@@ -50,7 +55,7 @@ string DoDmJump(string sActorTag, string sTargetTag, string sLocation)
         location lDest = ParseBridgeLocation(sLocation);
         if (!GetIsObjectValid(GetAreaFromLocation(lDest))) return "bad location: " + sLocation;
         AssignCommand(oJumpee, JumpToLocation(lDest));
-        SetBridgeDetail("jump " + JumpeeLabel(oJumpee) + " to " + GetTag(GetAreaFromLocation(lDest)));
+        SetBridgeDetail("queued jump " + JumpeeLabel(oJumpee) + " to " + GetTag(GetAreaFromLocation(lDest)) + " (" + sLocation + ")");
         return "";
     }
     return "jump needs target_tag or location";
@@ -172,18 +177,18 @@ string DoDmFreeze(string sTargetTag, string sParam)
     if (sParam == "")
     {
         ApplyFreeze(oTarget);
-        SetBridgeDetail("freeze " + sTargetTag);
+        SetBridgeDetail("frozen indefinite " + sTargetTag);
         return "";
     }
     if (fSecs == 0.0)
     {
         DoUnfreeze(oTarget);
-        SetBridgeDetail("unfreeze " + sTargetTag);
+        SetBridgeDetail("unfrozen " + sTargetTag);
         return "";
     }
     ApplyFreeze(oTarget);
     DelayCommand(fSecs, DelayedUnfreeze(oTarget, nGen));
-    SetBridgeDetail("freeze " + sTargetTag + " for " + sParam + "s");
+    SetBridgeDetail("frozen " + sParam + "s " + sTargetTag);
     return "";
 }
 
@@ -260,15 +265,46 @@ string InspectObject(object oObj)
     return s;
 }
 
-string DoDmInspect(string sTargetTag)
+// Resolve the Nth object by tag (folded from rougaroux PR #30): PCs
+// by iteration matching GetTag first (the #27 path), nth counting
+// across the PC matches then the GetObjectByTag matches. Tags shared
+// by several objects (RiverthrowVillager, Villager) were first-match
+// only without it; later matches had no seat-reachable oid.
+object ResolveBridgeObjectNth(string sTag, int nNth)
+{
+    object oPC = GetFirstPC();
+    while (GetIsObjectValid(oPC))
+    {
+        if (GetTag(oPC) == sTag)
+        {
+            if (nNth == 0) return oPC;
+            nNth--;
+        }
+        oPC = GetNextPC();
+    }
+    return GetObjectByTag(sTag, nNth);
+}
+
+string DoDmInspect(string sTargetTag, string sParam)
 {
     if (sTargetTag == "") return "inspect needs target_tag";
-    object oObj = GetObjectByTag(sTargetTag);
+    // param = nth match (empty = 0, first match). Garbage refuses
+    // before any resolution: StringToInt("abc") is 0, which must not
+    // silently mean first match.
+    int nNth = 0;
+    if (sParam != "")
+    {
+        if (!IsIntegerString(sParam)) return "bad nth: " + sParam;
+        nNth = StringToInt(sParam);
+        if (nNth < 0) return "inspect nth must be >= 0";
+    }
+    object oObj = ResolveBridgeObjectNth(sTargetTag, nNth);
     if (GetIsObjectValid(oObj))
     {
-        SetBridgeDetail(InspectObject(oObj));
+        SetBridgeDetail(InspectObject(oObj) + " nth=" + IntToString(nNth));
         return "";
     }
+    if (nNth > 0) return "no such target: " + sTargetTag + " (nth " + IntToString(nNth) + ")";
     object oArea = BridgeGetAreaByTag(sTargetTag);
     if (!GetIsObjectValid(oArea)) return "no such target: " + sTargetTag;
     int nCreatures = 0;
@@ -286,25 +322,107 @@ string DoDmInspect(string sTargetTag)
     SetBridgeDetail("inspect type=area tag=" + sTargetTag
         + " name=" + QuoteName(GetName(oArea))
         + " creatures=" + IntToString(nCreatures)
-        + " placeables=" + IntToString(nPlaceables));
+        + " placeables=" + IntToString(nPlaceables)
+        + " nth=0");
     return "";
 }
 
-// TRUE for the four verbs this file owns. The poller branches on this
+// give - create an item on a recipient (folded from rougaroux PR #30;
+// enqueue tool is dm_give, nwn-dm-mcp PR #79: param = item resref,
+// message = stack size, target_tag = recipient). Recipient resolution
+// covers creature tags, PC bridge tags, and PC names (GetObjectByTag
+// cannot see PCs; a non-creature tagged with a PC name must not
+// shadow that PC - the name fallback fires on invalid OR
+// non-creature, and no PC match leaves the target untouched so the
+// not-a-creature refusal stands verbatim).
+//
+// Idempotency (the guard #30 lacked, same shape as spawn): the item
+// is created with deterministic tag RGX_GIVE_<rowid>; a requeued row
+// finds that tag first - matching resref verdicts done "(already
+// given)", different resref refuses. Create+marker are atomic.
+// Residuals are witness legs, not assumptions (pack-order point 2):
+// stackable merge may eat the tag when the recipient already holds
+// the resref (fallback then: SetLocalInt on the recipient keyed by
+// rowid set before create, at-most-once); an item consumed before
+// requeue duplicates (accepted; a dropped item is caught by the
+// global tag check). Stack is bounded both ends: garbage, <1, and
+// >100 refuse before any state change.
+string DoDmGive(int nRowId, string sTargetTag, string sMessage, string sParam)
+{
+    if (sParam == "") return "give needs a resref in param";
+    if (GetStringLength(sParam) > 16) return "bad resref: " + sParam;
+    if (sTargetTag == "") return "give needs target_tag";
+    int nStack = 1;
+    if (sMessage != "")
+    {
+        if (!IsIntegerString(sMessage)) return "bad stack: " + sMessage;
+        nStack = StringToInt(sMessage);
+        if (nStack < 1) return "bad stack: " + sMessage;
+        if (nStack > 100) return "stack too large: " + sMessage;
+    }
+    object oTarget = ResolveBridgeObjectNth(sTargetTag, 0);
+    if (!GetIsObjectValid(oTarget)
+        || GetObjectType(oTarget) != OBJECT_TYPE_CREATURE)
+    {
+        object oPC = GetFirstPC();
+        while (GetIsObjectValid(oPC))
+        {
+            if (GetName(oPC) == sTargetTag) { oTarget = oPC; break; }
+            oPC = GetNextPC();
+        }
+    }
+    if (!GetIsObjectValid(oTarget)) return "no such recipient: " + sTargetTag;
+    if (GetObjectType(oTarget) != OBJECT_TYPE_CREATURE)
+        return "give recipient is not a creature: " + sTargetTag;
+    string sTag = "RGX_GIVE_" + IntToString(nRowId);
+    object oExisting = GetObjectByTag(sTag);
+    if (GetIsObjectValid(oExisting))
+    {
+        if (GetResRef(oExisting) == sParam)
+        {
+            // Name the item's actual possessor, not the row's
+            // recipient: the item may have moved since the first
+            // execution, and "to=<recipient>" would misstate where
+            // it is now.
+            object oPossessor = GetItemPossessor(oExisting);
+            string sHeldBy = "none";
+            if (GetIsObjectValid(oPossessor))
+                sHeldBy = GetName(oPossessor);
+            SetBridgeDetail("give " + sParam + " as " + sTag
+                + " oid=" + ObjectToString(oExisting)
+                + " held_by=" + sHeldBy
+                + " stack=" + IntToString(GetItemStackSize(oExisting))
+                + " (already given)");
+            return "";
+        }
+        return "tag already exists: " + sTag;
+    }
+    object oItem = CreateItemOnObject(sParam, oTarget, nStack, sTag);
+    if (!GetIsObjectValid(oItem)) return "resref not found: " + sParam;
+    SetBridgeDetail("give " + sParam + " as " + GetTag(oItem)
+        + " oid=" + ObjectToString(oItem)
+        + " to=" + GetName(oTarget)
+        + " stack=" + IntToString(GetItemStackSize(oItem)));
+    return "";
+}
+
+// TRUE for the five verbs this file owns. Actor bypass is exactly
+// inspect/spawn/give/freeze/jump: DM verbs never need a stand-in. The poller branches on this
 // before the stand-in actor gate.
 int IsDmVerb(string sAction)
 {
-    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect";
+    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect" || sAction == "give";
 }
 
 // Dispatches one DM row. Returns "" on success (detail set), or the
 // refusal reason. The fallback is unreachable through IsDmVerb but
 // keeps the refusal vocabulary identical to the inhabitant path.
-string DoDmAction(int nRowId, string sAction, string sActorTag, string sTargetTag, string sLocation, string sParam)
+string DoDmAction(int nRowId, string sAction, string sActorTag, string sTargetTag, string sLocation, string sMessage, string sParam)
 {
     if (sAction == "jump") return DoDmJump(sActorTag, sTargetTag, sLocation);
     if (sAction == "spawn") return DoDmSpawn(nRowId, sActorTag, sTargetTag, sLocation, sParam);
     if (sAction == "freeze") return DoDmFreeze(sTargetTag, sParam);
-    if (sAction == "inspect") return DoDmInspect(sTargetTag);
+    if (sAction == "inspect") return DoDmInspect(sTargetTag, sParam);
+    if (sAction == "give") return DoDmGive(nRowId, sTargetTag, sMessage, sParam);
     return "unknown action: " + sAction;
 }
