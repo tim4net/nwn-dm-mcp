@@ -196,6 +196,16 @@ class NWNSession:
         self._zseen_order = deque()
         self.z_messages = 0  # compressed messages expanded
         self.z_errors = 0    # segments that failed to inflate
+        # Continuation (0x08/0x48) frames the expander could
+        # not accept: no open segment, or a frame id other
+        # than the next expected. Each one is a compressed
+        # bundle that never surfaces - entry limbo census
+        # 2026-12-12 showed 0x08/0x48 surviving expansion on
+        # limbo entries while placed entries showed none,
+        # so an echo riding such a bundle is invisible to
+        # every plaintext counter. Counted, never dropped
+        # silently again.
+        self.z_orphans = 0
 
     @property
     def local_port(self) -> int:
@@ -304,6 +314,14 @@ class NWNSession:
                 self._znext = (fid + 1) & 0xFFFF
                 if self._zfrags <= 0:
                     self._emit_segment(out)
+            elif base == 0x08:
+                # Orphan continuation: the segment start was
+                # missed, deduped, or this id is not the next
+                # expected. The bundle it belongs to can
+                # never inflate; count it (see z_orphans).
+                self.z_orphans += 1
+                if out is not None:
+                    out += buf[pos:pos + 12 + plen]
             elif base == 0x0E and len(payload) >= 4:
                 if out is None:
                     out = bytearray(buf[:pos])
@@ -428,6 +446,27 @@ class DMSession:
         self.frames_in = 0
         self.frames_out = 0
         self.chats_sent = 0
+        # Raw echo census (2026-12-12, PR #63 residual):
+        # frame-iteration counts some echoes (ticks=1) and
+        # misses others (ticks=0, answers stop at 2), so
+        # count the full EchoRequest signature
+        # 50 36 02 0b000000 in EVERY plaintext buffer
+        # before dispatch, plus a frame-type census.
+        # raw > stream_ticks = echo arrived in plaintext
+        # but was not walked (fragment/compressed frame
+        # or desync the tail scan misses); raw == 0 while
+        # the server sends = never arrived in plaintext.
+        self.raw_echo_signatures = 0
+        self.frame_type_census = {}
+        # Transport compression census snapshot (z_messages /
+        # z_errors / z_orphans from NWNSession), refreshed on
+        # every dispatched buffer so it survives disconnect:
+        # the census counts POST-expansion buffers, so 0x08
+        # frames in frame_type_census are orphans the
+        # expander dropped, and these three numbers say how
+        # much compressed traffic never surfaced.
+        self.z_census = {"messages": 0, "errors": 0,
+                         "orphans": 0}
         # character-list / entry state (INWORLD.md): after the
         # flood the server sends the DM vault character list
         # (P 11 02); when it names a character the session
@@ -633,6 +672,10 @@ class DMSession:
         self.repository_items_by_tag = {}
         self.object_update_events = deque(maxlen=100)
         self.stream_ticks = 0
+        self.raw_echo_signatures = 0
+        self.frame_type_census = {}
+        self.z_census = {"messages": 0, "errors": 0,
+                         "orphans": 0}
         self._area_loaded_sent = False
         # (4, 3) AreaLoaded answers sent this connection:
         # the scheduled entry answer plus one re-answer
@@ -852,9 +895,22 @@ class DMSession:
         them - never reached the recorders while perception
         from frame 1 stayed live."""
         control_seen = False
+        # Census BEFORE dispatch (see field note): the
+        # raw count must include buffers/frames dispatch
+        # never walks, or it cannot discriminate.
+        self.raw_echo_signatures += plain.count(
+            b"P\x36\x02\x0b\x00\x00\x00")
+        if self._sess is not None:
+            self.z_census = {
+                "messages": self._sess.z_messages,
+                "errors": self._sess.z_errors,
+                "orphans": self._sess.z_orphans}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
+            key = f"0x{ftype:02x}"
+            self.frame_type_census[key] = \
+                self.frame_type_census.get(key, 0) + 1
             # Cumulative ack bookkeeping: register
             # every frame id in the buffer (datagrams
             # batch frames; compressed traffic arrives
@@ -1832,6 +1888,11 @@ class DMSession:
                 "server_name": self.server_name,
                 "module": self.module,
                 "frames_in": self.frames_in,
+                "raw_echo_signatures":
+                    self.raw_echo_signatures,
+                "frame_type_census":
+                    dict(self.frame_type_census),
+                "z_census": dict(self.z_census),
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
                 "chats_heard": len(self.chat_log),

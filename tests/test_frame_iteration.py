@@ -114,6 +114,33 @@ def main():
     s._dispatch_buffer(bytes(bad))
     assert s.stream_ticks == 1, s.stream_ticks
 
+    # Raw echo census (PR #63 residual): full signature
+    # 50 36 02 0b000000 counted in every plaintext buffer
+    # before dispatch, frame types censused beside it.
+    real_echo = server_msg(0x36, 0x02, b"\x00" * 5)
+    assert real_echo[:7] == b"P\x36\x02\x0b\x00\x00\x00"
+    s = FakePlayer()
+    s._dispatch_buffer(server_frame(7, real_echo)
+                       + server_frame(8, status))
+    assert s.raw_echo_signatures == 1, s.raw_echo_signatures
+    assert s.stream_ticks == 1, s.stream_ticks
+    assert s.frame_type_census == {"0x4a": 2}, \
+        s.frame_type_census
+    st = s.status()
+    assert st["raw_echo_signatures"] == 1, st
+    assert st["frame_type_census"] == {"0x4a": 2}, st
+
+    # Echo signature inside a non-DATA frame (fragment
+    # form): raw counts it, walked ticks do not - the
+    # exact raw > ticks discriminator for the residual.
+    s = FakePlayer()
+    s._dispatch_buffer(server_frame(7, real_echo,
+                                    ftype=0x0F))
+    assert s.raw_echo_signatures == 1, s.raw_echo_signatures
+    assert s.stream_ticks == 0, s.stream_ticks
+    assert s.frame_type_census == {"0x0f": 1}, \
+        s.frame_type_census
+
     print("test_frame_iteration: ok")
 
 
