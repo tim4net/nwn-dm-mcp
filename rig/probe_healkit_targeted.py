@@ -558,6 +558,14 @@ def main():
             # then self-heal with a kit.
             log["examine_self_before"] = \
                 s.examine_witnessed(own)
+            try:
+                log["respawn"] = s.respawn()
+            except Exception as e:
+                log["respawn_error"] = "%s: %s" % (
+                    type(e).__name__, e)
+            print("RESPAWN", log.get("respawn"),
+                  log.get("respawn_error"), flush=True)
+            time.sleep(15)
             s.say("!saskiahall")
             print("SAID hall keyword", flush=True)
             time.sleep(20)
@@ -568,7 +576,17 @@ def main():
                   % (hex(own) if own else None,
                      log["area_after_keyword"],
                      log["pos_after_keyword"]), flush=True)
-            time.sleep(90)
+            if (log["area_after_keyword"] or {}).get(
+                    "resref") != "dmfi_start_area":
+                time.sleep(90)
+                s.say("!saskiahall")
+                print("SAID hall keyword again", flush=True)
+                time.sleep(20)
+                log["area_after_keyword2"] = s.current_area
+                log["pos_after_keyword2"] = \
+                    s._own_perceived_position()
+                print("AREA2", log["area_after_keyword2"],
+                      log["pos_after_keyword2"], flush=True)
             log["pos_after_respawn"] = \
                 s._own_perceived_position()
             log["area_after_respawn"] = s.current_area
@@ -590,8 +608,24 @@ def main():
                       log["self_heal_feedback"], flush=True)
             log["examine_self_after"] = \
                 s.examine_witnessed(own)
-            for dest in ((54.0, 34.0), (65.0, 55.0),
-                         (72.0, 72.0), (73.5, 78.0)):
+            area_resref = (s.current_area or {}).get(
+                "resref")
+            if area_resref == "thegatesofhades":
+                door_tag, door_nth = "FenceDoor", "0"
+                dests = ((74.0, 60.0), (74.0, 40.0),
+                         (74.0, 20.0), (74.0, 13.5))
+            else:
+                door_tag, door_nth = "EvilStoneDoor", "3"
+                dests = ((54.0, 34.0), (65.0, 55.0),
+                         (72.0, 72.0), (73.5, 78.0))
+            log["flip_target"] = {"tag": door_tag,
+                                  "nth": door_nth,
+                                  "area": area_resref}
+            log["flip_door_before"] = bridge(
+                "inspect", door_tag, param=door_nth)
+            print("FLIP TARGET", log["flip_target"],
+                  log["flip_door_before"], flush=True)
+            for dest in dests:
                 try:
                     res = s.drive_to(dest[0], dest[1],
                                      timeout=60.0)
@@ -650,24 +684,225 @@ def main():
                                    s.server_messages)
                                if e["received_at"] >= t0],
                            "inspect": bridge(
-                               "inspect", "EvilStoneDoor",
-                               param="3")}
+                               "inspect", door_tag,
+                               param=door_nth)}
                     log[label] = out
                     print(label.upper(), out, flush=True)
                     return out
 
-                # Close (use toggles), lock, unlock, reopen:
-                # leave the door as found (open, unlocked).
-                flip("close", lambda:
-                     s.use_object_witnessed(door, timeout=10.0))
-                flip("lock", lambda:
-                     s.lock_object_witnessed(door,
-                                             timeout=10.0))
+                if door_tag == "FenceDoor":
+                    # Locked+closed as found: unlock, then
+                    # lock back - leave as found.
+                    flip("unlock", lambda:
+                         s.unlock_object_witnessed(
+                             door, timeout=10.0))
+                    flip("lock", lambda:
+                         s.lock_object_witnessed(
+                             door, timeout=10.0))
+                else:
+                    # Close, lock, unlock, reopen: leave
+                    # the hall door as found (open,
+                    # unlocked).
+                    flip("close", lambda:
+                         s.use_object_witnessed(
+                             door, timeout=10.0))
+                    flip("lock", lambda:
+                         s.lock_object_witnessed(
+                             door, timeout=10.0))
+                    flip("unlock", lambda:
+                         s.unlock_object_witnessed(
+                             door, timeout=10.0))
+                    flip("reopen", lambda:
+                         s.use_object_witnessed(
+                             door, timeout=10.0))
+
+        if phase == "door-oid-sweep":
+            # FenceDoor oid hunt: examine sweep around the
+            # Gates authored id range (area 21738,
+            # creatures 21841-21850). Door examine replies
+            # carry kind door / name Door.
+            lo = int(sys.argv[2]) if len(sys.argv) > 2 else 21600
+            hi = int(sys.argv[3]) if len(sys.argv) > 3 else 22000
+            hits = []
+            for oid in range(lo, hi):
+                ex = s.examine_witnessed(oid, timeout=0.35)
+                if ex.get("replied"):
+                    reply = ex.get("reply") or {}
+                    panel = reply.get("panel") or {}
+                    hit = {"oid": oid,
+                           "kind": reply.get("kind"),
+                           "name": panel.get("name"),
+                           "strings": (reply.get("strings")
+                                       or [])[:2]}
+                    hits.append(hit)
+                    print("HIT", hit, flush=True)
+            log["sweep"] = {"lo": lo, "hi": hi, "hits": hits}
+            print("SWEEP DONE", len(hits), flush=True)
+            doors = [h for h in hits
+                     if h.get("kind") == "door"]
+            log["door_hits"] = doors
+            if doors:
+                door = doors[0]["oid"]
+                log["door_before"] = bridge(
+                    "inspect", "FenceDoor", param="0")
+                for dest in ((74.0, 60.0), (74.0, 40.0),
+                             (74.0, 20.0), (74.0, 13.5)):
+                    try:
+                        res = s.drive_to(dest[0], dest[1],
+                                         timeout=60.0)
+                    except Exception as e:
+                        res = {"error": "%s: %s" % (
+                            type(e).__name__, e)}
+                    log.setdefault("drives", []).append(
+                        {"dest": dest, "result": res})
+                    print("DRIVE", dest, res, flush=True)
+                    time.sleep(2)
+
+                def flip(label, fn):
+                    t0 = time.time()
+                    try:
+                        res = fn()
+                    except Exception as e:
+                        res = {"error": "%s: %s" % (
+                            type(e).__name__, e)}
+                    time.sleep(12)
+                    out = {"witnessed": res,
+                           "feedback": feedback_since(s, t0),
+                           "texts": [
+                               {"text": e["text"],
+                                "age_s": round(
+                                    time.time()
+                                    - e["received_at"], 1)}
+                               for e in list(
+                                   s.server_messages)
+                               if e["received_at"] >= t0],
+                           "inspect": bridge(
+                               "inspect", "FenceDoor",
+                               param="0")}
+                    log[label] = out
+                    print(label.upper(), out, flush=True)
+
                 flip("unlock", lambda:
                      s.unlock_object_witnessed(door,
                                                timeout=10.0))
-                flip("reopen", lambda:
-                     s.use_object_witnessed(door, timeout=10.0))
+                flip("lock", lambda:
+                     s.lock_object_witnessed(door,
+                                             timeout=10.0))
+
+        if phase == "door-flip-raw":
+            # Deployed driver has no lock/unlock methods
+            # or builders: raw (6,0x0C)/(6,0x0E) frames,
+            # OBJECTID + trailing zero (repo protocol
+            # build_input_unlock_object shape). Try each
+            # door oid from the sweep until FenceDoor
+            # inspect flips, then lock it back.
+            def raw_lockverb(minor, oid):
+                s._raw_queue.put(build_message(
+                    0x06, minor,
+                    struct.pack("<I", oid & 0xFFFFFFFF)
+                    + b"\x00"))
+                return {"minor": minor, "oid": oid}
+
+            log["door_before"] = bridge(
+                "inspect", "FenceDoor", param="0")
+            print("DOOR BEFORE", log["door_before"],
+                  flush=True)
+            flipped = None
+            for oid in (21739, 21740, 21870, 21693,
+                        21695, 21697, 21698):
+                t0 = time.time()
+                sent = raw_lockverb(0x0C, oid)
+                time.sleep(10)
+                out = {"sent": sent,
+                       "feedback": feedback_since(s, t0),
+                       "texts": [
+                           {"text": e["text"],
+                            "age_s": round(
+                                time.time()
+                                - e["received_at"], 1)}
+                           for e in list(s.server_messages)
+                           if e["received_at"] >= t0],
+                       "inspect": bridge(
+                           "inspect", "FenceDoor",
+                           param="0")}
+                log.setdefault("unlock_attempts",
+                               []).append(out)
+                print("UNLOCK TRY", oid, out, flush=True)
+                if "locked=0" in str(
+                        out["inspect"].get("result")):
+                    flipped = oid
+                    break
+            log["flipped_oid"] = flipped
+            if flipped is not None:
+                t0 = time.time()
+                sent = raw_lockverb(0x0E, flipped)
+                time.sleep(10)
+                log["lock_back"] = {
+                    "sent": sent,
+                    "feedback": feedback_since(s, t0),
+                    "texts": [
+                        {"text": e["text"],
+                         "age_s": round(
+                             time.time() - e["received_at"],
+                             1)}
+                        for e in list(s.server_messages)
+                        if e["received_at"] >= t0],
+                    "inspect": bridge(
+                        "inspect", "FenceDoor", param="0")}
+                print("LOCK BACK", log["lock_back"],
+                      flush=True)
+
+        if phase == "door-flip-retry":
+            # FenceDoor oid 21740 pinned by feedback 15
+            # on the raw unlock (door-flip-raw leg);
+            # Legal4 Open Lock +1 vs unknown DC - retry
+            # until the check passes, then lock back.
+            def raw_lockverb(minor, oid):
+                s._raw_queue.put(build_message(
+                    0x06, minor,
+                    struct.pack("<I", oid & 0xFFFFFFFF)
+                    + b"\x00"))
+                return {"minor": minor, "oid": oid}
+
+            door = 21740
+            log["door_before"] = bridge(
+                "inspect", "FenceDoor", param="0")
+            print("DOOR BEFORE", log["door_before"],
+                  flush=True)
+            flipped = False
+            for attempt in range(1, 31):
+                t0 = time.time()
+                raw_lockverb(0x0C, door)
+                time.sleep(7)
+                fb = feedback_since(s, t0)
+                out = {"attempt": attempt, "feedback": fb}
+                if attempt % 5 == 0 or attempt == 1:
+                    out["inspect"] = bridge(
+                        "inspect", "FenceDoor", param="0")
+                    if "locked=0" in str(
+                            out["inspect"].get("result")):
+                        flipped = True
+                log.setdefault("attempts", []).append(out)
+                print("TRY", attempt, fb,
+                      out.get("inspect"), flush=True)
+                if flipped:
+                    break
+            if not flipped:
+                log["door_after_tries"] = bridge(
+                    "inspect", "FenceDoor", param="0")
+                flipped = "locked=0" in str(
+                    log["door_after_tries"].get("result"))
+            log["flipped"] = flipped
+            if flipped:
+                t0 = time.time()
+                raw_lockverb(0x0E, door)
+                time.sleep(10)
+                log["lock_back"] = {
+                    "feedback": feedback_since(s, t0),
+                    "inspect": bridge(
+                        "inspect", "FenceDoor", param="0")}
+                print("LOCK BACK", log["lock_back"],
+                      flush=True)
 
         if phase == "damage-heal":
             log["stream_before"] = s.object_stream_snapshot()
