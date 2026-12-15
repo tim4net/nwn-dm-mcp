@@ -154,6 +154,23 @@ def test_parse_inspect_result():
     assert r["area_tag"] == "thereachingwoods"
     assert r["position"] == (28.72, 117.74, 0.0)
     assert r["nth"] == 0
+    # deployed consumer omits the RESULT: prefix (live
+    # 2026-12-15 bridge row)
+    r = parse_inspect_result(
+        "oid:7ffffffe type:1 "
+        "loc:TheReachingWoodsSouth:28.72:117.74:0.00 nth:0")
+    assert r["oid"] == 0x7FFFFFFE and r["type"] == 1
+    assert r["area_tag"] == "TheReachingWoodsSouth"
+    # newer consumer: no oid at all (live 2026-12-15)
+    r = parse_inspect_result(
+        "done: inspect type=door "
+        "tag=dmfi_start_door_merchants "
+        "name=\"dmfi_start_door_merchants\" "
+        "resref=nw_door_metal area=dmfi_start_area "
+        "pos=(35.0,20.0,0.0) locked=0 open=1 nth=0")
+    assert r["oid"] is None and r["type"] == "door"
+    assert r["area_tag"] == "dmfi_start_area"
+    assert r["position"] == (35.0, 20.0, 0.0)
     r = parse_inspect_result("RESULT:oid:0000001a")
     assert r["oid"] == 0x1A and r["type"] is None
     assert r["position"] is None and r["nth"] is None

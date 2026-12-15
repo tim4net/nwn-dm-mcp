@@ -2958,11 +2958,11 @@ def tool_player_resolve_tag(args):
     try:
         wait_s = float(args.get("wait_s")
                        if args.get("wait_s") is not None
-                       else 20.0)
+                       else 45.0)
     except (TypeError, ValueError):
         raise ToolError("player_resolve_tag 'wait_s' "
                         "must be a number of seconds")
-    wait_s = max(0.0, min(wait_s, 60.0))
+    wait_s = max(0.0, min(wait_s, 120.0))
     db = (args.get("bridge_db")
           or (CTX.player_world or {}).get("db")
           or CTX.bridge_db or _env("NWN_BRIDGE_DB")
@@ -2995,7 +2995,26 @@ def tool_player_resolve_tag(args):
             if row["status"] == "done":
                 resolved = parse_inspect_result(
                     row["result"])
-                if resolved is not None:
+                if resolved is not None \
+                        and resolved["oid"] is None:
+                    lines.append(
+                        f"Tag '{tag}' exists LIVE "
+                        f"({resolved['type']}"
+                        + (f" at {resolved['area_tag']}:"
+                           f"{resolved['position'][0]:.2f}:"
+                           f"{resolved['position'][1]:.2f}:"
+                           f"{resolved['position'][2]:.2f}"
+                           if resolved["position"]
+                           else "")
+                        + f", bridge inspect row "
+                        f"#{row_id}) but the deployed "
+                        f"consumer result carries NO oid "
+                        f"- tag->oid cannot complete "
+                        f"until the consumer reports it "
+                        f"again (the oid: form). Raw: "
+                        f"{row['result']}")
+                    resolved = None
+                elif resolved is not None:
                     lines.append(
                         f"Tag '{tag}'"
                         + (f" nth {nth}"
@@ -4158,7 +4177,7 @@ TOOLS = [
                        "PCs by tag iteration first, then "
                        "GetObjectByTag(tag, nth)) and "
                        "polls it up to 'wait_s' seconds "
-                       "(default 20, consumer heartbeat "
+                       "(default 45, consumer heartbeat "
                        "~6 s), then reports the oid, "
                        "object type, and live location. "
                        "'nth' picks the nth match for "
