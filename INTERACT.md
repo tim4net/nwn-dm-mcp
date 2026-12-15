@@ -1700,3 +1700,28 @@ Live close-out owed at a free seat: gui_open ->
 chest (25,1) -> repository_move(item,
 OBJECT_INVALID, free grid) witness (12,9) + R delta;
 sell an unrestricted type witness (7,3) + gold.
+
+## Thirteenth pass (2026-12-07 18:00–18:30 CT): the (0x1B, 0x03) creature-panel body parser — layout pinned from the Lane 2 fixture
+
+The tenth pass left "the (0x1B) body parser (ExamineGui panel fields)" as the remaining examine work. It is now implemented (`protocol.parse_examine_creature_panel`, wired into `parse_examine_reply` for minor 0x03; `tests/test_examine_panel.py`). The three fixture self-examine bodies are byte-identical, so the layout below is pinned, not inferred.
+
+LAYOUT (348-byte body incl. the trailing bit byte; 347 panel bytes + 1 trailing):
+
+```
+u32 LE      target oid              0xFFFFFFB2 (self)
+CExoString  description             281 chars, the kitsune background text
+CExoString  first name              "Eltharion"
+CExoString  last name               "Moonwatcher"
+u16         marker                  0xFFFE (opaque)
+CResRef     portrait, 16 bytes      "po_shkitsune9t_"
+tail        12 bytes                01 01 | float 1.0 | u16 2 | u16 44 | u16 43
+trailing    bit-region byte         0x86
+```
+
+CORRECTIONS to the record: (1) The creature form has NO WriteBOOL after the oid — the body goes oid straight into the description CExoString. The `parse_examine_reply` docstring's universal-BOOL claim came from the placeable form (the synthetic fixture there does carry `\x01`); corrected. (2) The (31, 03) roster message (`parse_play_module_character`) is the same skeleton minus the description — oid, first, last, a u16 at the same slot (0xFFFF there, 0xFFFE here), 16-byte portrait, 4-byte tail — which corroborates the marker/portrait split independently of the examine fixture.
+
+OPEN (tail semantics, explicitly unpinned): the 12-byte tail reads positionally as u8 1, u8 1, f32 1.0, u16 2, u16 44, u16 43. The f32/word boundary is the natural reading (a 1.0 float) but unconfirmed — the alternative split is a 4-byte tail `01 01 00 00` in the (31, 03) shape, leaving `80 3F` as a stray u16. What 44/43 are (HP pair? two counters?) cannot be settled from one character with no .bic ground truth in the repo; Eltharion's .bic is server-side only. The non-self 334-byte form (14 bytes shorter, verified live 17:00 CT) is NOT in the repo — which fields drop there is the next capture to pin, and the parser treats a short body as prefix + incomplete tail rather than failing.
+
+PROCESS NOTE: the first cut of the panel helper reused the name `_read_exo_string`, shadowing the chat parser's ValueError-raising helper of the same name and breaking `test_chat_parse.py` — the suite caught it (31/32), the helper was renamed `_read_panel_exo_string`, suite back to 32/32. Revert proof: the new test errors at import with the implementation stashed, passes with it applied.
+
+NEXT: (1) capture a non-self (0x1B, 0x03) body into the repo and pin the 14-byte difference; (2) settle the tail fields against a known .bic when one is available; (3) the `player_examine` tool itself (server.py) is the leg after the parser.
