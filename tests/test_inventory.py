@@ -65,7 +65,8 @@ class StubPlayer:
                 else [54.0, 34.0, 0.0],
                 "position_source": "explicit" if position
                 else "area_landing",
-                "target_discarded": target is not None}
+                "target_id": target,
+                "target_discarded": False}
 
     def gui_inventory(self, open_=True,
                       owner_id=OBJECT_INVALID,
@@ -201,7 +202,8 @@ def main():
     else:
         raise AssertionError("use_item no-position guard")
     assert len(queued) == n
-    # explicit position + discarded-target report
+    # explicit position + preserved-target report (#42:
+    # the handler stores target_id, never discards it)
     sent = sess.use_item(ITEM, 1, target_id=0x1234,
                          position=(54.0, 34.0, 0.0))
     assert queued[-1] == build_input_use_item(
@@ -209,7 +211,18 @@ def main():
         position=(54.0, 34.0, 0.0))
     assert sent == {"position": [54.0, 34.0, 0.0],
                     "position_source": "explicit",
-                    "target_discarded": True}, sent
+                    "target_id": 0x1234,
+                    "target_discarded": False}, sent
+    # target-only form: no position field on the wire
+    assert build_input_use_item(
+        ITEM, 0, target_id=0x1234) != build_input_use_item(
+        ITEM, 0, target_id=0x1234,
+        position=(54.0, 34.0, 0.0))
+    sent = sess.use_item(ITEM, 0, target_id=0x1234)
+    assert queued[-1] == build_input_use_item(
+        ITEM, 0, target_id=0x1234)
+    assert sent["position"] is None, sent
+    assert sent["position_source"] == "target_only", sent
     # default: (4,1) area landing position = own feet
     sess.current_area = {"position": [54.0, 34.0, 0.0]}
     sent = sess.use_item(ITEM, 0)
@@ -273,7 +286,8 @@ def main():
         assert stub.calls[-1][5] is None
         text = out["content"][0]["text"]
         assert "area_landing" in text, text
-        assert "DISCARDED" in text, text
+        assert "Target preserved" in text, text
+        assert "DISCARDED" not in text, text
         server.tool_player_inventory({"action": "gui_open"})
         assert stub.calls[-1] == (
             "gui", True, OBJECT_INVALID, None, False)

@@ -54,7 +54,8 @@ deploy+witness owed) · spell-like abilities · combat modes
 counterspell · player trade · lock/unlock · traps (set/disable) ·
 search mode · stealth · pick pocket · taunt · identify (store
 identify verb exists, unwitnessed†) · heal-other via use_item
-target (handler discards target, live-confirmed 2026-12-14)
+target (target preserved - 2026-12-14 discard claim corrected
+2026-12-15, self-heal witnessed; heal-other witness owed)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,

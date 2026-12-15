@@ -2133,17 +2133,29 @@ def parse_store_open(body: bytes):
 # [OBJECTID target], BOOL has-position [3 FLOAT] ->
 # CNWSCreature::UseItem; the three BOOLs ride the
 # fragment byte masks 0x10/0x08/0x04 in read order.
-# Anomaly: the handler reads the target OBJECTID and
-# then overwrites it with OBJECT_INVALID before the
-# UseItem call (@0x6675c5 -> @0x667013) - a targeted
-# use arrives targetless. ROOT CAUSE pinned
+# CORRECTION 2026-12-15 (Lane B, #42): the target is
+# NOT discarded. Has-target==1 jumps @0x667004 ->
+# @0x6675c5, which ReadOBJECTIDServer-s the target
+# and rejoins @0x667013, storing eax into the target
+# slot -0xa8(%rbp); has-target==0 stores INVALIDOBJID
+# into the same slot. The earlier discard claim
+# misread that convergence. UseItem @0x474f20 then
+# dispatches on the active property type: 0x0f cast
+# spell -> AddItemCastSpellActions, 0x37 ->
+# UseSkill(9), 0x46 -> AddTrapActions, 0x50 healer
+# kit -> UseSkill(4=Heal, 0, target, Vector, area,
+# item, property_index) -> AddHealActions (action
+# 0x38). ROOT CAUSE pinned
 # 2026-12-11 (Saskia): no position = Vector (0,0,0);
 # UseItem @0x474f20 -> AddItemCastSpellActions
 # @0x452680 range-checks creature->Vector and queues
 # AddMoveToPointAction ahead of the cast when out of
 # range - the potion sat behind a walk to the origin.
-# Fix shape: position = own feet, always (builder
-# requires it, session defaults it). CONTENTS ride the
+# Fix shape: targetless use sends position = own
+# feet (session defaults it); targeted use may omit
+# position - the handler Vector then defaults
+# (0,0,0) but the heal/skill branches act on the
+# target oid, not the Vector. CONTENTS ride the
 # undecoded (5, 1) repository update - these verbs act
 # on item oids the caller already knows; listing the
 # inventory remains blocked on that record (shared
@@ -2271,10 +2283,11 @@ def build_input_use_item(item_id: int, property_index: int = 0,
     """UseItem (6, 9): OBJECTID item, BYTE property
     index, BOOL has-subproperty [BYTE], BOOL has-target
     [OBJECTID], BOOL has-position [3 FLOAT]; BOOLs ride
-    the trailing bit byte masks 0x80/0x40/0x20.
+    the fragment byte (see fragment_byte).
 
-    position is REQUIRED (own feet for a self-use):
-    root cause pinned 2026-12-11 (Saskia, desk) - with
+    position is REQUIRED for targetless use (own feet
+    for a self-use): root cause pinned 2026-12-11
+    (Saskia, desk) - with
     no position the handler @0x666fa0 defaults the
     Vector to (0, 0, 0), CNWSCreature::UseItem
     @0x474f20 passes it to AddItemCastSpellActions
@@ -2284,34 +2297,49 @@ def build_input_use_item(item_id: int, property_index: int = 0,
     seats never drain, so the potion never fires.
     Sending position=own feet keeps it in range.
 
-    WARNING: target_id is read by the handler then
-    DISCARDED (@0x6675c5 -> @0x667013; UseItem always
-    gets target=INVALID) - it is sent only because the
-    client sends it; witness the effect, not the
-    target."""
-    if position is None:
+    target_id IS preserved by the handler (correction
+    2026-12-15, #42): has-target==1 reads the OBJECTID
+    @0x6675c5 and stores it as UseItem's target;
+    has-target==0 stores OBJECT_INVALID. A healer kit
+    (active property type 0x50) therefore heals the
+    named target via UseSkill(Heal) -> AddHealActions;
+    feedback 55+56 with no consumption is the
+    target-at-full-HP refusal (AIActionHeal
+    @0x4c31b7), not a discarded target.
+
+    position may be omitted only when target_id is
+    given (target-only form, has-position BOOL 0).
+    Targetless use still requires position: omitting
+    it defaults the handler Vector to (0, 0, 0) and
+    queues the item cast behind a walk to the origin
+    that never drains."""
+    if position is None and target_id is None:
         raise ValueError(
-            "use_item position is required (own feet, "
-            "[x, y, z]): omitting it defaults the handler "
-            "Vector to (0, 0, 0) and queues the item cast "
-            "behind a walk to the origin that never drains")
-    position = tuple(float(v) for v in position)
-    if len(position) != 3:
-        raise ValueError(
-            "use_item position must be [x, y, z]")
+            "use_item position is required for targetless "
+            "use (own feet, [x, y, z]): omitting it "
+            "defaults the handler Vector to (0, 0, 0) and "
+            "queues the item cast behind a walk to the "
+            "origin that never drains; pass target_id "
+            "for the target-only form")
+    if position is not None:
+        position = tuple(float(v) for v in position)
+        if len(position) != 3:
+            raise ValueError(
+                "use_item position must be [x, y, z]")
     body = (struct.pack("<I", item_id & 0xFFFFFFFF)
             + bytes([_byte_field('property_index', property_index)]))
     if subproperty is not None:
         body += bytes([_byte_field('subproperty', subproperty)])
     if target_id is not None:
         body += struct.pack("<I", target_id & 0xFFFFFFFF)
-    body += struct.pack("<fff", *position)
+    if position is not None:
+        body += struct.pack("<fff", *position)
     return build_message(
         0x06, 0x09,
         body + bytes([fragment_byte(
             [subproperty is not None,
              target_id is not None,
-             True])]))
+             position is not None])]))
 
 
 def parse_inventory_equip_reply(body: bytes):
