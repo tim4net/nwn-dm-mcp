@@ -85,7 +85,7 @@ search silent) · knockdown/disarm (refusal-path only) · taunt
 
 ## MISSING (5)
 Counterspell (builder desk-pinned PR #86, no live send) · player
-trade (barter pinned, not built) · traps set/disable (builders
+trade (barter builders + player_trade tool built 2026-12-15 lane A, no live send) · traps set/disable (builders
 exist, no live send) · pick pocket (send verb built, outcome
 witness missing, fire-ready recipe in #105) · identify (lore +
 store send verbs built, identified-state witness missing,

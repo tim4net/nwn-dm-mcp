@@ -2212,6 +2212,204 @@ def build_store_identify(item_id: int) -> bytes:
         struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
 
 
+# ------------------------------------------------------------ barter / trade
+#
+# Census missing row "player trade" desk leg (2026-12-15,
+# lane A). Barter is its own major 0x23 (35), not Input.
+# Wire forms pinned from the client senders
+# CNWCMessage::SendPlayerToServerBarter* and cross-checked
+# against the server handlers
+# CNWSMessage::HandlePlayerToServerBarter_* (dispatcher
+# minors <= 0x0D) in the local nwmain-linux build; the
+# spike-binary handler addresses are in INTERACT.md
+# (lane-4 pass). Client -> server minors:
+#   1  StartBarter: OBJECTID recipient, OBJECTID
+#      initiator. The server reads both and passes them
+#      to CNWSCreature::StartBarter(recipient, initiator,
+#      0): the FIRST oid is the trade partner (equal to
+#      own oid -> INVALIDTARGET reject; resolved creature
+#      is busy-recipient / invitations-ignored checked).
+#      The second oid is stored but never read by
+#      StartBarter; the GUI client writes its own oid.
+#   3  CloseBarter: BOOL (client hardcodes true).
+#   5  AddItem: OBJECTID item, BYTE x, BYTE y (barter
+#      grid position; CNWSBarter MAX_WIDTH 3, MAX_HEIGHT
+#      10, so x 0-2 / y 0-9 in the GUI grid).
+#   6  RemoveItem: OBJECTID item, BYTE x, BYTE y.
+#   7  LockList: BOOL locked.
+#   9  AcceptTrade: BOOL accepted.
+#   12 Window: BOOL (barter window open/close notice).
+#   13 MoveItem: OBJECTID item, BYTE x, BYTE y.
+# BOOLs ride the fragment byte (fragment_byte), exactly
+# as the GUI senders WriteBOOL them; OID/BYTE bodies
+# carry the usual trailing zero byte. Server replies
+# (same major): 2 StartBarter OBJECTID + OBJECTID,
+# 4 CloseBarter BOOL, 8 LockList BOOL + BOOL,
+# 10 AcceptTrade BOOL + BOOL, 11 Reject BYTE + BYTE +
+# OBJECTID (reason bytes below; the second BYTE is the
+# sender constant 1 in every StartBarter reject path
+# read). Add/remove/move have no dedicated reply sender;
+# the item lists ride the (5, 1) repository stream.
+# State bits (CNWSBarter::GetState): initiator locked 1,
+# initiator accepted 2, recipient locked 4, recipient
+# accepted 8. Nothing here is live-verified yet: the
+# witness is a two-seat trade (start reply (35, 2) or
+# reject (35, 11), then item transfer in both
+# inventories after lock + accept on both sides).
+
+BARTER_MAJOR = 0x23
+BARTER_MINOR_START = 1
+BARTER_MINOR_CLOSE = 3
+BARTER_MINOR_ADD_ITEM = 5
+BARTER_MINOR_REMOVE_ITEM = 6
+BARTER_MINOR_LOCK_LIST = 7
+BARTER_MINOR_ACCEPT = 9
+BARTER_MINOR_WINDOW = 12
+BARTER_MINOR_MOVE_ITEM = 13
+
+BARTER_REPLY_START = 2
+BARTER_REPLY_CLOSE = 4
+BARTER_REPLY_LOCK_LIST = 8
+BARTER_REPLY_ACCEPT = 10
+BARTER_REPLY_REJECT = 11
+
+# CNWSBarter::STARTBARTER_REJECTION_* byte values.
+BARTER_REJECT_REASONS = {
+    1: "invalid_target",
+    2: "busy_recipient",
+    3: "busy_initiator",
+    4: "recipient_reject",
+    5: "too_far_away",
+    6: "associate",
+}
+
+
+def build_barter_start(recipient_id: int,
+                       initiator_id: int = OBJECT_INVALID
+                       ) -> bytes:
+    """Barter start (35, 1): OBJECTID recipient (the
+    trade partner; own oid draws an INVALIDTARGET
+    reject), OBJECTID initiator (own oid in the GUI
+    client; unread server-side). Trailing zero byte."""
+    return build_message(
+        BARTER_MAJOR, BARTER_MINOR_START,
+        struct.pack("<II", recipient_id & 0xFFFFFFFF,
+                    initiator_id & 0xFFFFFFFF) + b"\x00")
+
+
+def build_barter_close() -> bytes:
+    """Barter close (35, 3): BOOL true, as the GUI
+    sender hardcodes it (fragment byte)."""
+    return build_message(
+        BARTER_MAJOR, BARTER_MINOR_CLOSE,
+        bytes([fragment_byte([True])]))
+
+
+def _build_barter_item(minor: int, item_id: int,
+                       x: int, y: int) -> bytes:
+    return build_message(
+        BARTER_MAJOR, minor,
+        struct.pack("<I", item_id & 0xFFFFFFFF)
+        + bytes([_byte_field('x', x), _byte_field('y', y)])
+        + b"\x00")
+
+
+def build_barter_add_item(item_id: int, x: int = 0,
+                          y: int = 0) -> bytes:
+    """Barter add item (35, 5): OBJECTID item, BYTE x,
+    BYTE y barter-grid position (grid is 3 wide, 10
+    tall). The item must be in own inventory and a
+    barter must be open. Trailing zero byte."""
+    return _build_barter_item(BARTER_MINOR_ADD_ITEM,
+                              item_id, x, y)
+
+
+def build_barter_remove_item(item_id: int, x: int = 0,
+                             y: int = 0) -> bytes:
+    """Barter remove item (35, 6): OBJECTID item,
+    BYTE x, BYTE y. Trailing zero byte."""
+    return _build_barter_item(BARTER_MINOR_REMOVE_ITEM,
+                              item_id, x, y)
+
+
+def build_barter_move_item(item_id: int, x: int = 0,
+                           y: int = 0) -> bytes:
+    """Barter move item (35, 13): OBJECTID item,
+    BYTE x, BYTE y (new grid position). Trailing zero."""
+    return _build_barter_item(BARTER_MINOR_MOVE_ITEM,
+                              item_id, x, y)
+
+
+def build_barter_lock_list(locked: bool = True) -> bytes:
+    """Barter lock list (35, 7): BOOL locked (fragment
+    byte). Both sides lock before either can accept."""
+    return build_message(
+        BARTER_MAJOR, BARTER_MINOR_LOCK_LIST,
+        bytes([fragment_byte([locked])]))
+
+
+def build_barter_accept(accepted: bool = True) -> bytes:
+    """Barter accept trade (35, 9): BOOL accepted
+    (fragment byte). The transfer fires when both
+    sides have locked and accepted."""
+    return build_message(
+        BARTER_MAJOR, BARTER_MINOR_ACCEPT,
+        bytes([fragment_byte([accepted])]))
+
+
+def build_barter_window(open_: bool = True) -> bytes:
+    """Barter window notice (35, 12): BOOL (fragment
+    byte), the GUI open/close notification."""
+    return build_message(
+        BARTER_MAJOR, BARTER_MINOR_WINDOW,
+        bytes([fragment_byte([open_])]))
+
+
+def parse_barter_reply(minor: int, body: bytes):
+    """Parse a server barter reply body (major 35).
+    Returns a dict naming the reply kind, or None for
+    an unpinned minor / short body. BOOLs ride the
+    fragment byte: first BOOL at mask 0x10, second at
+    0x08 (fragment_byte order)."""
+    if minor == BARTER_REPLY_START:
+        if len(body) < 8:
+            return None
+        return {"kind": "start",
+                "object_id": int.from_bytes(
+                    body[0:4], "little"),
+                "other_id": int.from_bytes(
+                    body[4:8], "little"),
+                "raw": body.hex()}
+    if minor == BARTER_REPLY_CLOSE:
+        if len(body) < 1:
+            return None
+        return {"kind": "close",
+                "flag": bool(body[0] & 0x10),
+                "fragment": body[0], "raw": body.hex()}
+    if minor in (BARTER_REPLY_LOCK_LIST,
+                 BARTER_REPLY_ACCEPT):
+        if len(body) < 1:
+            return None
+        return {"kind": ("lock_list"
+                         if minor == BARTER_REPLY_LOCK_LIST
+                         else "accept"),
+                "flags": [bool(body[0] & 0x10),
+                          bool(body[0] & 0x08)],
+                "fragment": body[0], "raw": body.hex()}
+    if minor == BARTER_REPLY_REJECT:
+        if len(body) < 6:
+            return None
+        return {"kind": "reject",
+                "reason": body[0],
+                "reason_name": BARTER_REJECT_REASONS.get(
+                    body[0], f"reason_{body[0]}"),
+                "byte2": body[1],
+                "object_id": int.from_bytes(
+                    body[2:6], "little"),
+                "raw": body.hex()}
+    return None
+
+
 def parse_store_confirm(body: bytes):
     """Parse a (7, 3) ConfirmTransaction body:
     OBJECTID item + INT store gold (-1 unlimited).

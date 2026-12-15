@@ -130,7 +130,7 @@ def main():
             "player_unmemorize", "player_respawn",
             "player_lock", "player_unlock",
             "player_toggle_mode", "player_use_skill",
-            "player_use_feat",
+            "player_use_feat", "player_trade",
             "player_drive", "player_drive_abort",
             # deployed-13 port (#24)
             "dm_runscript", "dm_setvar", "dm_heal", "dm_kill",

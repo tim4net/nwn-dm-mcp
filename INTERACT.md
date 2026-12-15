@@ -2186,3 +2186,42 @@ feat/player-drive-tool onto main 8776225, conflicts unioned
 the deployed-only 13 still needs the deployed tree diff;
 the glimmer ssh account on xps-1 cannot read
 /home/saskia/nwn-dm-mcp.
+
+## Lane A pass (2026-12-15, trade builder): barter major/minors pinned, builders + tool BUILT, live witness owed
+
+Desk-only (local nwmain-linux client senders
+CNWCMessage::SendPlayerToServerBarter* cross-checked
+against server HandlePlayerToServerBarter_*; no seat
+taken, sibling lanes owned the seats). Barter is major
+0x23 (35), dispatcher minors <= 0x0D. Client minors:
+1 StartBarter OBJECTID recipient + OBJECTID initiator
+(first oid is the partner: self -> INVALIDTARGET reject,
+resolved creature busy-recipient/invitations checked;
+second oid unread server-side, GUI writes own oid),
+3 CloseBarter BOOL true, 5 AddItem / 6 RemoveItem /
+13 MoveItem OBJECTID + BYTE x + BYTE y (grid 3x10),
+7 LockList BOOL, 9 AcceptTrade BOOL, 12 Window BOOL.
+BOOLs ride the fragment byte. Server replies: 2 start
+OBJECTID+OBJECTID, 4 close BOOL, 8 lock BOOL+BOOL,
+10 accept BOOL+BOOL, 11 reject BYTE reason + BYTE 1 +
+OBJECTID (reasons 1 invalid_target, 2 busy_recipient,
+3 busy_initiator, 4 recipient_reject, 5 too_far_away,
+6 associate). Add/remove/move have no dedicated reply;
+offer lists ride the (5, 1) repository stream. State
+bits: initiator locked 1 / accepted 2, recipient
+locked 4 / accepted 8.
+
+LANDED: builders + parse_barter_reply (protocol.py),
+session barter_* methods + barter_events recorder +
+witnessed start/lock/accept/close (session.py), MCP
+tool player_trade (action start/add/remove/move/lock/
+accept/close/window), tests/test_barter_trade.py +
+test_http tool set. Census: trade stays MISSING until
+a live two-seat witness (merged != witnessed, same
+rule as counterspell/traps builders). Witness recipe:
+two rig seats in barter range, A start(B) -> (35, 2)
+on both, each add a known item, both lock -> (35, 8),
+both accept -> (35, 10)/(35, 4), verify the items
+swapped in both inventories (.bic / repository read);
+a start at a busy/distant/self target should draw
+(35, 11) with the named reason as the refusal witness.
