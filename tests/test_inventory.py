@@ -29,7 +29,8 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     build_inventory_unequip, fragment_byte,
     parse_inventory_equip_reply,
     parse_oid_flag_reply)
-from nwn_dm_mcp.session import PlayerSession  # noqa: E402
+from nwn_dm_mcp.session import (  # noqa: E402
+    PlayerSession, SessionError)
 
 ITEM = 0x52E9
 
@@ -60,6 +61,11 @@ class StubPlayer:
                  target=None, position=None):
         self.calls.append(
             ("use_item", item, prop, sub, target, position))
+        return {"position": list(position) if position
+                else [54.0, 34.0, 0.0],
+                "position_source": "explicit" if position
+                else "area_landing",
+                "target_discarded": target is not None}
 
     def gui_inventory(self, open_=True,
                       owner_id=OBJECT_INVALID,
@@ -103,8 +109,22 @@ def main():
         "700d010b0000000000007f80"
     assert build_gui_inventory_panel(2, True).hex() == \
         "700d02080000000290"
-    assert build_input_use_item(ITEM, 1).hex() == \
-        "7006090c000000e952000001c0"
+    # use_item position REQUIRED (2026-12-11 root cause:
+    # omitted = Vector (0,0,0), cast queued behind a walk
+    # to the origin). Own-feet form pinned exact:
+    assert build_input_use_item(
+        ITEM, 1, position=(54.0, 34.0, 0.0)).hex() == \
+        "70060918000000e952000001000058420000084200000000c4"
+    for bad in (lambda: build_input_use_item(ITEM, 1),
+                lambda: build_input_use_item(
+                    ITEM, 1, position=(1.0, 2.0)),
+                lambda: build_inventory_drop(ITEM)):
+        try:
+            bad()
+        except (ValueError, TypeError):
+            pass
+        else:
+            raise AssertionError("origin-Vector guard")
     assert build_input_use_item(
         ITEM, 1, 2, 0x1234, (1.0, 2.0, 3.0)).hex() == \
         ("7006091d000000e9520000010234120000"
@@ -172,8 +192,55 @@ def main():
 
     sess.inventory_toggle(ITEM)
     assert queued[-1] == build_inventory_toggle(ITEM)
-    sess.use_item(ITEM, 1)
-    assert queued[-1] == build_input_use_item(ITEM, 1)
+    # use_item: no perceived position -> refuse, no send
+    n = len(queued)
+    try:
+        sess.use_item(ITEM, 1)
+    except SessionError:
+        pass
+    else:
+        raise AssertionError("use_item no-position guard")
+    assert len(queued) == n
+    # explicit position + discarded-target report
+    sent = sess.use_item(ITEM, 1, target_id=0x1234,
+                         position=(54.0, 34.0, 0.0))
+    assert queued[-1] == build_input_use_item(
+        ITEM, 1, target_id=0x1234,
+        position=(54.0, 34.0, 0.0))
+    assert sent == {"position": [54.0, 34.0, 0.0],
+                    "position_source": "explicit",
+                    "target_discarded": True}, sent
+    # default: (4,1) area landing position = own feet
+    sess.current_area = {"position": [54.0, 34.0, 0.0]}
+    sent = sess.use_item(ITEM, 0)
+    assert queued[-1] == build_input_use_item(
+        ITEM, 0, position=(54.0, 34.0, 0.0))
+    assert sent["position_source"] == "area_landing"
+    assert sent["target_discarded"] is False
+    # object-stream own position wins over landing
+    sess.characters = [("Lueur", "lueur")]
+    sess.selected_character = "lueur"
+    sess.roster = {7: {"name": "Lueur", "object_id": 7}}
+    sess.object_stream = {7: {"position": [10.0, 20.0]}}
+    sent = sess.use_item(ITEM, 0)
+    assert sent["position"] == [10.0, 20.0, 0.0]
+    assert sent["position_source"] == "object_stream"
+    # drop defaults to own perceived, never origin
+    deliver(reply_frame(
+        0x03, struct.pack("<I", ITEM) + bytes([0x80])))
+    res = sess.inventory_witnessed(
+        "drop", ITEM, timeout=2.0)
+    assert res["witnessed"] and res["minor"] == 3, res
+    assert queued[-1] == build_inventory_drop(
+        ITEM, 10.0, 20.0, 0.0)
+    sess.current_area = None
+    sess.object_stream = {}
+    try:
+        sess.inventory_witnessed("drop", ITEM, timeout=0.1)
+    except SessionError:
+        pass
+    else:
+        raise AssertionError("drop no-position guard")
     sess.gui_inventory()
     assert queued[-1] == build_gui_inventory_open()
 
@@ -192,11 +259,21 @@ def main():
         server.tool_player_inventory(
             {"action": "toggle", "item_id": ITEM})
         assert stub.calls[-1] == ("toggle", ITEM, None)
-        server.tool_player_inventory(
+        out = server.tool_player_inventory(
             {"action": "use_item", "item_id": ITEM,
-             "property_index": 1})
+             "property_index": 1,
+             "position": [54, 34, 0]})
         assert stub.calls[-1] == (
-            "use_item", ITEM, 1, None, None, None)
+            "use_item", ITEM, 1, None, None,
+            (54.0, 34.0, 0.0))
+        assert "explicit" in out["content"][0]["text"]
+        out = server.tool_player_inventory(
+            {"action": "use_item", "item_id": ITEM,
+             "target_id": 0x1234})
+        assert stub.calls[-1][5] is None
+        text = out["content"][0]["text"]
+        assert "area_landing" in text, text
+        assert "DISCARDED" in text, text
         server.tool_player_inventory({"action": "gui_open"})
         assert stub.calls[-1] == (
             "gui", True, OBJECT_INVALID, None, False)
@@ -206,7 +283,10 @@ def main():
         for args in ({"action": "bogus"},
                      {"action": "equip"},
                      {"action": "repository_move",
-                      "item_id": ITEM}):
+                      "item_id": ITEM},
+                     {"action": "use_item",
+                      "item_id": ITEM,
+                      "position": [1, 2]}):
             try:
                 server.tool_player_inventory(args)
             except server.ToolError:
