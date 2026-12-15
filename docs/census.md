@@ -11,6 +11,22 @@ uncertain, needs a live re-check before quoting.
 **2026-12-15 recount (Lane C): 55 = 30 works / 17 partial /
 6 missing / 2 not exercised.**
 
+**2026-12-15 afternoon flip (Glimmer, on Lane B live evidence):
+55 = 34 works / 14 partial / 5 missing / 2 not exercised.**
+Heal-kit partial->works and heal-other missing->works: targeted
+use_item route proven live 2026-12-15 (PR #97/#99; self-heal
+kits consumed, heal-other on wolf RGX_LANEB_WOLF2 hp 14/15->15/15
+~13:18-13:20 CT, kit consumed on save; #42 CLOSED 13:24 CT).
+Use_item consumable partial->works on the same evidence (target
+preserved, discard claim corrected; own-feet potion already
+proven 2026-12-11). Spell-like abilities partial->works:
+NWNX grant rgx_sla_grant (102 Mage Armor + 481 Cats Grace,
+CL5) then player_cast_spell_like 102 flags=1 self on rig
+seat 8797, 2026-12-15 ~14:10 CT: SpecAbilityList 102
+SpellFlags 1->0 in saved .bic, ArmorClass 12->16; #89
+CLOSED 14:13 CT. Caveat: re-grant after each login (PC
+load ignores SpecAbilityList).
+
 Works flips since Lane 5, each on live evidence (not merge alone):
 perceive post-arrival spawns missing->works (#39 CLOSED live
 2026-12-15, PR #84/#85, two witnesses; residuals in #90) and
@@ -29,10 +45,10 @@ unproven), knockdown/disarm (refusal-path only), taunt (refusal
 feedback only). Tag->oid stays partial: authored tags proven live
 2026-12-15 (PR #88, #89 narrowed to SLA) but spawns carry no resref
 tag (#90). Examine NPC partial->works live 2026-12-15 (#6 closed, panel
-reply 0.2s on seat 8797). Heal-kit stays partial: dm_give + inventory read proven,
-use_item fire left HP flat, kit unconsumed (#42 open).
+reply 0.2s on seat 8797). Heal-kit was partial at that recount
+(use_item fire HP flat); flipped works same afternoon, see above.
 
-## WORKS (30)
+## WORKS (34)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
 (2026-12-04) · level-up (.bic truth, 2026-12-04) · talk · shout ·
 whisper† · party say · tell by-id · hear chat channels · perception
@@ -47,33 +63,31 @@ unmemorize (2026-12-12) · attack melee/ranged (live 2026-12-10,
 #38 closed) · store buy (2026-12-10) · store sell (2026-12-11,
 #40 closed) · equip/unequip (2026-12-11/12) · drop (2026-12-13) ·
 ground pickup (2026-12-13) · container/corpse take
-(2026-12-15, #41 closed) · death/respawn (2026-12-10, #43 closed)
-— that is 31 named; one of whisper†/party-say† may have been a
-single chat row Dec 13. †Count held at 30 pending row-identity check.
+(2026-12-15, #41 closed) · death/respawn (2026-12-10, #43 closed) ·
+use_item consumable (target preserved, 2026-12-15, #42 closed) ·
+heal-kit self (2026-12-15) · heal-other via use_item target
+(2026-12-15, wolf hp 14/15->15/15) · spell-like abilities
+(2026-12-15, grant+fire 102, AC 12->16, #89 closed)
+— that is 35 named; one of whisper†/party-say† may have been a
+single chat row Dec 13. †Count held at 34 pending row-identity check.
 
-## PARTIAL (17)
+## PARTIAL (14)
 Cast (settle-wait only) ·
 inventory read (repository stream proven 2026-12-15, no general
-surface) · container open (works-with-Status-gap) · use_item
-consumable (target semantics broken, #42) · heal-kit (dm_give
-proven; use_item FAILS HP flat, #42) · sit/emotes (text-only) ·
+surface) · container open (works-with-Status-gap) · sit/emotes (text-only) ·
 flee · save/export (logout only) · party list/leadership ·
 tag->oid (authored proven live; spawns not tag-inspectable, #90) ·
-spell-like abilities (merged PR #87, fire blocked, #89) ·
 lock/unlock (feedback-15, flip unproven) · combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle
 stream-witnessed) · search mode (detect toggle witnessed; UseSkill
 search silent) · knockdown/disarm (refusal-path only) · taunt
 (refusal feedback only)
 
-## MISSING (6)
+## MISSING (5)
 Counterspell (builder desk-pinned PR #86, no live send) · player
 trade (barter pinned, not built) · traps set/disable (builders
 exist, no live send) · pick pocket (builder exists, no live send)
-· identify (store verb exists, unwitnessed †) · heal-other
-via use_item target (target preserved - discard claim
-corrected 2026-12-15 Lane B, self-heal witnessed live;
-heal-other witness owed)
+· identify (store verb exists, unwitnessed †)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,
@@ -90,9 +104,9 @@ spawn (new creature oid vs pre-walk baseline), attack oid, loot
 item ([C] repository, [R] inventory witness after take) and store
 item ([M] repository) from the seat's own perception in one
 process; explicit ids still win; die/respawn remains
-`--allow-death` operator-staged. #24 closed 2026-12-15 (PR #98:
-remaining 10 deployed-only tools ported, deployed-only delta zero
-by name, 64 tools on main). Frontier is now firing one
-`--auto-stage --allow-death` run live on a free seat (store open
-server-side + lethal encounter staged), plus targeted heal-kit
-(#42) if added.
+`--allow-death` operator-staged. #24: remaining 10 deployed-only tools ported PR #98 (deployed-only
+delta zero by name, 64 tools on main), then REOPENED 2026-12-15 —
+tester drivers still run the deployed tree; reverse-deploy owed.
+Frontier is now firing one `--auto-stage --allow-death` run live
+on a free seat (store open server-side + lethal encounter staged).
+Targeted heal-kit (#42) is proven and closed, no longer frontier.
