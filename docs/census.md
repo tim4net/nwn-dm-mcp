@@ -8,7 +8,7 @@ reconstructed from memory/2026-12-09..13 notes, issues #38-#43, and
 this repo -- NOT blind: † = row identity or classification
 uncertain, needs a live re-check before quoting.
 
-**2026-12-15 recount (Lane C): 55 = 29 works / 18 partial /
+**2026-12-15 recount (Lane C): 55 = 30 works / 17 partial /
 6 missing / 2 not exercised.**
 
 Works flips since Lane 5, each on live evidence (not merge alone):
@@ -28,10 +28,11 @@ detect mode (toggle stream-witnessed, state unparsed, feat modes
 unproven), knockdown/disarm (refusal-path only), taunt (refusal
 feedback only). Tag->oid stays partial: authored tags proven live
 2026-12-15 (PR #88, #89 narrowed to SLA) but spawns carry no resref
-tag (#90). Heal-kit stays partial: dm_give + inventory read proven,
+tag (#90). Examine NPC partial->works live 2026-12-15 (#6 closed, panel
+reply 0.2s on seat 8797). Heal-kit stays partial: dm_give + inventory read proven,
 use_item fire left HP flat, kit unconsumed (#42 open).
 
-## WORKS (29)
+## WORKS (30)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
 (2026-12-04) · level-up (.bic truth, 2026-12-04) · talk · shout ·
 whisper† · party say · tell by-id · hear chat channels · perception
@@ -39,18 +40,19 @@ whisper† · party say · tell by-id · hear chat channels · perception
 spawns (2026-12-15, #39 closed) · walk (DriveControl,
 2026-12-12) · follow-drive (2026-12-12/13) · on-foot area transition
 (2026-12-12/13) · far Use (2026-12-12/13) · door open/close
-(range-gated, 2026-12-12/13) · dialog open · dialog reply · rest
+(range-gated, 2026-12-12/13) · dialog open · dialog reply · examine NPC (live panel reply
+2026-12-15, #6 closed) · rest
 (feedback-19 + .bic witness, closed by 2026-12-12) · memorize ·
 unmemorize (2026-12-12) · attack melee/ranged (live 2026-12-10,
 #38 closed) · store buy (2026-12-10) · store sell (2026-12-11,
 #40 closed) · equip/unequip (2026-12-11/12) · drop (2026-12-13) ·
 ground pickup (2026-12-13) · container/corpse take
 (2026-12-15, #41 closed) · death/respawn (2026-12-10, #43 closed)
-— that is 30 named; one of whisper†/party-say† may have been a
-single chat row Dec 13. †Count held at 29 pending row-identity check.
+— that is 31 named; one of whisper†/party-say† may have been a
+single chat row Dec 13. †Count held at 30 pending row-identity check.
 
-## PARTIAL (18)
-Cast (settle-wait only) · examine NPC † (#6 not reconciled) ·
+## PARTIAL (17)
+Cast (settle-wait only) ·
 inventory read (repository stream proven 2026-12-15, no general
 surface) · container open (works-with-Status-gap) · use_item
 consumable (target semantics broken, #42) · heal-kit (dm_give
