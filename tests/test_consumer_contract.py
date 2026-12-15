@@ -39,7 +39,7 @@ import tempfile
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
-from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
+from nwn_dm_mcp.bridge import BridgeQueue, parse_inspect_result  # noqa: E402
 
 SCRIPTS = os.path.join(ROOT, "module-scripts")
 SERVER_PY = os.path.join(ROOT, "src", "nwn_dm_mcp", "server.py")
@@ -81,6 +81,8 @@ DM_DETAIL_FRAGMENTS = [
     " (already spawned)",
     "RGX_SPAWN_",
     "inspect type=",
+    '" oid:" + ObjectToString(oObj)',
+    '"inspect type=area oid:" + ObjectToString(oArea)',
     "type=area",
     " frozen=",
     " hp=",
@@ -511,7 +513,43 @@ def check_spike_polish():
     assert "RGX_GIVE_" in give_row[3], give_row
 
 
+def check_inspect_oid_parse():
+    # Tag->oid contract: the reconciled consumer's done-form
+    # inspect verdict carries oid:<hex> and parse_inspect_result
+    # must return it WITHOUT dropping area/position/nth (the
+    # RESULT pattern matching the oid field alone was the trap).
+    got = parse_inspect_result(
+        'done: inspect type=creature oid:7ffffffe tag=RGX_X '
+        'name="Maria" resref=commoner003 '
+        'area=TheReachingWoodsSouth pos=(28.7,117.7,0.0) '
+        'hp=10/10 pc=0 dm=0 frozen=0 nth=0')
+    assert got == {"oid": 0x7FFFFFFE, "type": "creature",
+                   "area_tag": "TheReachingWoodsSouth",
+                   "position": (28.7, 117.7, 0.0), "nth": 0}, got
+    # Pre-fix consumer rows (no oid field) still parse, oid None.
+    got = parse_inspect_result(
+        'done: inspect type=creature tag=RGX_X name="Maria" '
+        'resref=commoner003 area=Hall pos=(1.0,2.0,0.0) '
+        'hp=10/10 pc=0 dm=0 frozen=0 nth=2')
+    assert got["oid"] is None and got["nth"] == 2, got
+    assert got["area_tag"] == "Hall", got
+    # Area-form verdict carries the area oid, no position.
+    got = parse_inspect_result(
+        'done: inspect type=area oid:80001987 tag=Hall '
+        'name="Hall" creatures=3 placeables=5 nth=0')
+    assert got == {"oid": 0x80001987, "type": "area",
+                   "area_tag": "Hall", "position": None,
+                   "nth": 0}, got
+    # Old consumer RESULT form and refusals unchanged.
+    got = parse_inspect_result(
+        "oid:7ffffffe type:1 "
+        "loc:TheReachingWoodsSouth:28.72:117.74:0.00 nth:0")
+    assert got["oid"] == 0x7FFFFFFE and got["type"] == 1, got
+    assert parse_inspect_result("no such target: foo") is None
+
+
 CHECKS = [
+    ("inspect oid parse", check_inspect_oid_parse),
     ("enqueue-shape coverage", check_enqueue_shape),
     ("static dispatch coverage", check_dispatch_coverage),
     ("verdict-lifecycle simulation", check_verdict_lifecycle),

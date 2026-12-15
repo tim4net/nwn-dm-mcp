@@ -194,6 +194,10 @@ string DoDmFreeze(string sTargetTag, string sParam)
 
 // inspect - read one object (or area) back into the row's result.
 // Interim verb (wire area/object lists supersede it): thin on purpose.
+// The oid:<hex> field is load-bearing: player_resolve_tag parses it
+// (bridge.py parse_inspect_result) to hand target verbs a live oid.
+// The first reconciled consumer omitted it (2026-12-15 regression:
+// tag-to-oid proven against the old consumer, dead against this one).
 
 // Double-quoted name for key=value output: embedded quotes stripped,
 // capped at 64 chars so one verdict line stays one line.
@@ -238,6 +242,7 @@ string InspectObject(object oObj)
     else if (nType == OBJECT_TYPE_ITEM) sType = "item";
     vector vPos = GetPositionFromLocation(GetLocation(oObj));
     string s = "inspect type=" + sType
+        + " oid:" + ObjectToString(oObj)
         + " tag=" + GetTag(oObj)
         + " name=" + QuoteName(GetName(oObj))
         + " resref=" + GetResRef(oObj)
@@ -319,7 +324,8 @@ string DoDmInspect(string sTargetTag, string sParam)
         nSeen++;
         oIn = GetNextObjectInArea(oArea);
     }
-    SetBridgeDetail("inspect type=area tag=" + sTargetTag
+    SetBridgeDetail("inspect type=area oid:" + ObjectToString(oArea)
+        + " tag=" + sTargetTag
         + " name=" + QuoteName(GetName(oArea))
         + " creatures=" + IntToString(nCreatures)
         + " placeables=" + IntToString(nPlaceables)
