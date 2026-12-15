@@ -91,14 +91,14 @@ def connect():
 
 
 def bridge(action, target_tag, param=None, message=None,
-           wait=90.0, location=None):
+           wait=90.0, location=None, actor=""):
     c = sqlite3.connect(DB)
     c.text_factory = lambda b: b.decode("utf-8", "replace")
     cur = c.execute(
         "insert into bridge_action_queue"
         "(actor_tag, action, target_tag, location, message,"
-        " param, status) values ('', ?, ?, ?, ?, ?,"
-        " 'pending')", (action, target_tag, location,
+        " param, status) values (?, ?, ?, ?, ?, ?,"
+        " 'pending')", (actor, action, target_tag, location,
                         message, param))
     rid = cur.lastrowid
     c.commit()
@@ -369,6 +369,306 @@ def main():
                 "inspect", "EvilStoneDoor")
             print("door after unlock",
                   log["door_after_unlock"], flush=True)
+        if phase == "heal-other":
+            # Damaged frozen wolf staged Dec 15 Lane B:
+            # RGX_LANEB_WOLF2 hp 14/15 at (57,35)
+            # dmfi_start_area. Healer = rig bot4/Legal4.
+            log["area"] = s.current_area
+            log["wolf_before"] = bridge(
+                "inspect", "RGX_LANEB_WOLF2")
+            print("WOLF BEFORE", log["wolf_before"],
+                  flush=True)
+            # Bring the wolf to the rig instead of driving
+            # the rig across the hall (drive stuck at
+            # (42,17) on the 13:13 leg): unfreeze, bridge
+            # jump with the wolf as actor (no DM avatar
+            # needed - ResolveDmActor by tag), refreeze.
+            log["stream_pre"] = s.object_stream_snapshot()
+            pre_oids = {e["object_id"]
+                        for e in log["stream_pre"]}
+            rig_xy = tuple(pos[0][:2]) if pos else (38.0, 13.0)
+            dest = "dmfi_start_area:%.1f:%.1f:0.0" % (
+                rig_xy[0] + 1.5, rig_xy[1])
+            log["wolf_dest"] = dest
+            log["unfreeze"] = bridge(
+                "freeze", "RGX_LANEB_WOLF2", param="0")
+            log["wolf_jump"] = bridge(
+                "jump", None, location=dest,
+                actor="RGX_LANEB_WOLF2")
+            print("WOLF JUMP", log["wolf_jump"], flush=True)
+            time.sleep(8)
+            log["refreeze"] = bridge(
+                "freeze", "RGX_LANEB_WOLF2")
+            log["wolf_staged"] = bridge(
+                "inspect", "RGX_LANEB_WOLF2")
+            print("WOLF STAGED", log["wolf_staged"],
+                  flush=True)
+            time.sleep(3)
+            stream = s.object_stream_snapshot()
+            log["stream"] = stream
+            cands = [e for e in stream
+                     if e.get("kind") == "creature"
+                     and e.get("object_id") not in (own, None)
+                     and e.get("object_id", 0) < 0x7F000000]
+            log["candidates"] = cands
+            print("CANDS", json.dumps(cands, default=str)
+                  [:3000], flush=True)
+            wolf = None
+            for e in cands:
+                ex = s.examine_witnessed(e["object_id"])
+                panel = ((ex.get("reply") or {})
+                         .get("panel") or {})
+                log.setdefault("candidate_examines", []).append(
+                    {"oid": e["object_id"],
+                     "name": panel.get("name"),
+                     "tail": panel.get("tail_fields")})
+                print("CAND EXAMINE", e["object_id"],
+                      panel.get("name"),
+                      panel.get("tail_fields"), flush=True)
+                if (panel.get("name") or "").lower() == "wolf":
+                    wolf = e["object_id"]
+                    log["wolf_examine_before"] = ex
+                    break
+            if wolf is None:
+                fresh = [e for e in cands
+                         if e["object_id"] not in pre_oids]
+                log["fresh_candidates"] = fresh
+                if len(fresh) == 1:
+                    wolf = fresh[0]["object_id"]
+                    log["wolf_oid_source"] = "stream-diff"
+            log["wolf_oid"] = wolf
+            if wolf is None:
+                log["error"] = "wolf oid not resolved"
+            elif not kits:
+                log["error"] = "no kit in inventory read"
+            else:
+                kit = kits[0]
+                kit_oid = kit.get("wire_oid") or \
+                    kit.get("object_id")
+                wpos = None
+                for e in cands:
+                    if e["object_id"] == wolf:
+                        wpos = e.get("position")
+                xyz = tuple(wpos) if wpos else (57.0, 35.0, 0.0)
+                if len(xyz) == 2:
+                    xyz = (xyz[0], xyz[1], 0.0)
+                t0 = time.time()
+                sent = s.use_item(kit_oid, 0, None, wolf, xyz)
+                log["fire"] = {"kit": kit, "kit_oid": kit_oid,
+                               "target_oid": wolf,
+                               "position": xyz, "sent": sent}
+                print("HEAL-OTHER FIRED", log["fire"],
+                      flush=True)
+                time.sleep(15)
+                log["feedback"] = feedback_since(s, t0)
+                log["server_texts"] = [
+                    {"text": e["text"],
+                     "age_s": round(time.time()
+                                    - e["received_at"], 1)}
+                    for e in list(s.server_messages)
+                    if e["received_at"] >= t0]
+                print("feedback", log["feedback"], flush=True)
+                print("texts", log["server_texts"], flush=True)
+                log["wolf_after"] = bridge(
+                    "inspect", "RGX_LANEB_WOLF2")
+                print("WOLF AFTER", log["wolf_after"],
+                      flush=True)
+                log["wolf_examine_after"] = \
+                    s.examine_witnessed(wolf)
+                inv3 = inventory(s, "inv_after_fire")
+                log["inv_after_fire"] = inv3
+                log["kits_after"] = [
+                    it for it in inv3["items"]
+                    if it.get("base_item") == 39]
+
+        if phase == "lockflip2":
+            log["door_before"] = bridge("inspect",
+                                        "EvilStoneDoor")
+            log["jump"] = bridge(
+                "jump", name,
+                location="LilBlynDaurOrbb:17.0:50.0:0.0")
+            print("JUMP", log["jump"], flush=True)
+            time.sleep(10)
+            log["area_after_jump"] = s.current_area
+            log["pos_after_jump"] = s._own_perceived_position()
+            log["stream_after_jump"] = \
+                s.object_stream_snapshot()
+            door = 0x714A
+            log["door_examine_before"] = \
+                s.examine_witnessed(door)
+            print("DOOR EXAMINE",
+                  log["door_examine_before"], flush=True)
+            t0 = time.time()
+            log["unlock_witnessed"] = \
+                s.unlock_object_witnessed(door, timeout=10.0)
+            print("UNLOCK", log["unlock_witnessed"],
+                  flush=True)
+            time.sleep(12)
+            log["unlock_feedback"] = feedback_since(s, t0)
+            log["unlock_texts"] = [
+                {"text": e["text"],
+                 "age_s": round(time.time()
+                                - e["received_at"], 1)}
+                for e in list(s.server_messages)
+                if e["received_at"] >= t0]
+            print("unlock feedback",
+                  log["unlock_feedback"], flush=True)
+            print("unlock texts", log["unlock_texts"],
+                  flush=True)
+            log["door_after_unlock"] = bridge(
+                "inspect", "EvilStoneDoor")
+            print("door after unlock",
+                  log["door_after_unlock"], flush=True)
+            if "locked=0" in str(
+                    log["door_after_unlock"].get("result")):
+                # Flip back: lock, witness, leave as found.
+                t1 = time.time()
+                log["lock_witnessed"] = \
+                    s.lock_object_witnessed(door, timeout=10.0)
+                print("LOCK", log["lock_witnessed"],
+                      flush=True)
+                time.sleep(12)
+                log["lock_feedback"] = feedback_since(s, t1)
+                log["lock_texts"] = [
+                    {"text": e["text"],
+                     "age_s": round(time.time()
+                                    - e["received_at"], 1)}
+                    for e in list(s.server_messages)
+                    if e["received_at"] >= t1]
+                print("lock feedback", log["lock_feedback"],
+                      flush=True)
+                log["door_after_lock"] = bridge(
+                    "inspect", "EvilStoneDoor")
+                print("door after lock",
+                      log["door_after_lock"], flush=True)
+
+        if phase == "lockflip-hall":
+            # Hall EvilStoneDoor nth=3 at (75,80),
+            # locked=0 open=1 (bridge row 841). Rig drives
+            # there, closes, locks, unlocks, reopens -
+            # inspect witness at each flip, feedback pinned.
+            log["door_before"] = bridge(
+                "inspect", "EvilStoneDoor", param="3")
+            print("DOOR BEFORE", log["door_before"],
+                  flush=True)
+            # Rig enters dead/dying (hp -7/-3, respawn
+            # lands in thegatesofhades): chat-keyword back
+            # to the hall, then hold a window for an
+            # external DM heal (dm_heal on seat 8795),
+            # then self-heal with a kit.
+            log["examine_self_before"] = \
+                s.examine_witnessed(own)
+            s.say("!saskiahall")
+            print("SAID hall keyword", flush=True)
+            time.sleep(20)
+            log["area_after_keyword"] = s.current_area
+            log["pos_after_keyword"] = \
+                s._own_perceived_position()
+            print("READY_FOR_DM_HEAL own=%s area=%s pos=%s"
+                  % (hex(own) if own else None,
+                     log["area_after_keyword"],
+                     log["pos_after_keyword"]), flush=True)
+            time.sleep(90)
+            log["pos_after_respawn"] = \
+                s._own_perceived_position()
+            log["area_after_respawn"] = s.current_area
+            print("POS AFTER RESPAWN",
+                  log["pos_after_respawn"],
+                  log["area_after_respawn"], flush=True)
+            if kits:
+                kit_oid = kits[0].get("wire_oid") or \
+                    kits[0].get("object_id")
+                p = s._own_perceived_position()
+                xyz = tuple(p[0]) if p else (0.0, 0.0, 0.0)
+                t0 = time.time()
+                log["self_heal"] = s.use_item(
+                    kit_oid, 0, None, own, xyz)
+                time.sleep(10)
+                log["self_heal_feedback"] = \
+                    feedback_since(s, t0)
+                print("SELF HEAL", log["self_heal"],
+                      log["self_heal_feedback"], flush=True)
+            log["examine_self_after"] = \
+                s.examine_witnessed(own)
+            for dest in ((54.0, 34.0), (65.0, 55.0),
+                         (72.0, 72.0), (73.5, 78.0)):
+                try:
+                    res = s.drive_to(dest[0], dest[1],
+                                     timeout=60.0)
+                except Exception as e:
+                    res = {"error": "%s: %s" % (
+                        type(e).__name__, e)}
+                log.setdefault("drives", []).append(
+                    {"dest": dest, "result": res})
+                print("DRIVE", dest, res, flush=True)
+                time.sleep(2)
+            log["pos_at_door"] = s._own_perceived_position()
+            stream = s.object_stream_snapshot()
+            log["stream_at_door"] = stream
+            print("STREAM", json.dumps(stream, default=str)
+                  [:3000], flush=True)
+            cands = [e for e in stream
+                     if e.get("kind") == "door"
+                     and e.get("object_id", 0) < 0x7F000000]
+            log["door_candidates"] = cands
+            door = None
+            for e in cands:
+                ex = s.examine_witnessed(e["object_id"])
+                panel = ((ex.get("reply") or {})
+                         .get("panel") or {})
+                strings = ((ex.get("reply") or {})
+                           .get("strings") or [])
+                log.setdefault("candidate_examines",
+                               []).append(
+                    {"oid": e["object_id"],
+                     "kind": e.get("kind"),
+                     "name": panel.get("name"),
+                     "strings": strings[:3]})
+                print("CAND", e["object_id"], e.get("kind"),
+                      panel.get("name"), strings[:2],
+                      flush=True)
+                if door is None:
+                    door = e["object_id"]
+            log["door_oid"] = door
+            if door is not None:
+                def flip(label, fn):
+                    t0 = time.time()
+                    try:
+                        res = fn()
+                    except Exception as e:
+                        res = {"error": "%s: %s" % (
+                            type(e).__name__, e)}
+                    time.sleep(12)
+                    out = {"witnessed": res,
+                           "feedback": feedback_since(s, t0),
+                           "texts": [
+                               {"text": e["text"],
+                                "age_s": round(
+                                    time.time()
+                                    - e["received_at"], 1)}
+                               for e in list(
+                                   s.server_messages)
+                               if e["received_at"] >= t0],
+                           "inspect": bridge(
+                               "inspect", "EvilStoneDoor",
+                               param="3")}
+                    log[label] = out
+                    print(label.upper(), out, flush=True)
+                    return out
+
+                # Close (use toggles), lock, unlock, reopen:
+                # leave the door as found (open, unlocked).
+                flip("close", lambda:
+                     s.use_object_witnessed(door, timeout=10.0))
+                flip("lock", lambda:
+                     s.lock_object_witnessed(door,
+                                             timeout=10.0))
+                flip("unlock", lambda:
+                     s.unlock_object_witnessed(door,
+                                               timeout=10.0))
+                flip("reopen", lambda:
+                     s.use_object_witnessed(door, timeout=10.0))
+
         if phase == "damage-heal":
             log["stream_before"] = s.object_stream_snapshot()
             log["spawn"] = bridge(
