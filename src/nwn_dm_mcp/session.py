@@ -73,7 +73,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_bncr, parse_bnvr,
                        parse_character_list, parse_chat_message,
                        parse_client_area,
-                       parse_feedback_message, parse_frame,
+                       parse_feedback_message,
                        parse_inventory_equip_reply,
                        parse_oid_flag_reply,
                        parse_store_confirm, parse_store_open,
@@ -114,25 +114,41 @@ def iter_message_kinds(payload: bytes):
         pos += 1 + mlen
 
 
-def _buffer_frame_ids(buf: bytes):
-    """Yield the frame id of every frame in a received
-    buffer. A datagram can batch several frames (later
-    headers carry zeroed id fields, read as 0); the walk
-    steps by the [10:12] length, with fragment frames
+def _iter_buffer_frames(buf: bytes):
+    """Yield (frame_id, type, payload) for every frame in
+    a received buffer. A datagram can batch several frames
+    (later headers carry zeroed id fields, read as 0); the
+    walk steps by the [10:12] length, with fragment frames
     (the compressed forms) running to the end of the
-    buffer when their length field is 0."""
+    buffer when their length field is 0. On a framing
+    surprise the un-walked remainder is yielded as one
+    last frame with payload to the end of the buffer -
+    dispatch never does worse than the single-frame parse
+    this replaces, which read only the buffer-leading
+    frame and lost every message riding a later frame
+    (entry limbo, 2026-12-12: EchoRequest sent every ~6 s,
+    seat ticks=0)."""
     pos, n = 0, len(buf)
-    while pos + 12 <= n and buf[0] == 0x4D:
+    while pos + 12 <= n and buf[pos] == 0x4D:
         ftype = buf[pos + 7]
         lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
         if (ftype & 0x3F) in (0x0F, 0x08) and lenf == 0:
             plen = n - (pos + 12)
         else:
             plen = lenf
+        fid = int.from_bytes(buf[pos + 3:pos + 5], "big")
         if plen < 0 or pos + 12 + plen > n:
+            yield fid, ftype, buf[pos + 12:]
             return
-        yield int.from_bytes(buf[pos + 3:pos + 5], "big")
+        yield fid, ftype, buf[pos + 12:pos + 12 + plen]
         pos += 12 + plen
+
+
+def _buffer_frame_ids(buf: bytes):
+    """Yield the frame id of every frame in a received
+    buffer (see _iter_buffer_frames for the walk)."""
+    for fid, _ftype, _payload in _iter_buffer_frames(buf):
+        yield fid
 
 
 class NWNSession:
@@ -825,6 +841,84 @@ class DMSession:
         self.frames_out += 1
         return time.time()
 
+    def _dispatch_buffer(self, plain: bytes) -> bool:
+        """Dispatch every frame in one received buffer;
+        return True when a control frame was among them.
+        Iterating frames is the entry-limbo fix
+        (2026-12-12): the single-frame parse this replaces
+        dispatched only the buffer-leading frame (with an
+        unbounded payload), so messages riding frame 2+ of
+        a batched datagram - EchoRequest (54, 2) among
+        them - never reached the recorders while perception
+        from frame 1 stayed live."""
+        control_seen = False
+        for fid, ftype, payload in \
+                _iter_buffer_frames(plain):
+            self.frames_in += 1
+            # Cumulative ack bookkeeping: register
+            # every frame id in the buffer (datagrams
+            # batch frames; compressed traffic arrives
+            # as fragments) and advance the ack to the
+            # highest id received. The exact-sequence
+            # rule this replaces only ever inspected the
+            # buffer-leading frame and deadlocked on the
+            # first gap: the ack starved, the server's
+            # reliable window jammed retransmitting the
+            # entry set, and new reliable deliveries -
+            # ExamineGui replies among them - were never
+            # sent (INTERACT.md pass 9).
+            self._note_server_frame(fid)
+            if ftype in (0x0A, 0x4A) \
+                    and payload[:1] == b"P":
+                kinds = {(maj, mino) for d, maj, mino
+                         in iter_message_kinds(payload)
+                         if d == 0x50}
+                if not kinds:
+                    # The walk desynced (a schema-less
+                    # message in the bundle): fall back to
+                    # scanning for the signatures we
+                    # act on - (36, 02) included: an echo
+                    # behind a schema-less message is
+                    # still the stream-start witness
+                    # (2026-12-12 limbo pin).
+                    if b"P\x31\x03" in payload:
+                        kinds.add((0x31, 0x03))
+                    if b"P\x01\x03" in payload:
+                        kinds.add((0x01, 0x03))
+                    if b"P\x36\x02" in payload:
+                        kinds.add((0x36, 0x02))
+                # A (31, 03) only confirms THIS session's
+                # entry when the session actually asked to
+                # enter (select/IFO or a direct load). The
+                # server also pushes (31, 03) for OTHER
+                # characters to sessions still sitting in
+                # the character-list lobby; flipping on
+                # those masked a real entry failure during
+                # the 2026-12-02 party test (lobby sessions
+                # reported in-world with no character
+                # loaded, so their party messages went
+                # nowhere). But the push can also race
+                # AHEAD of the entry request - same bundle
+                # as the character list, or before the
+                # select is sent - and filtering it out
+                # then strands the session: the server has
+                # the character in-world, no second push
+                # comes, and connect() times out (spike
+                # log 2026-12-02 14:55/14:59 CT). So the
+                # sighting is latched and re-evaluated by
+                # _maybe_mark_in_world whenever entry is
+                # requested or new evidence lands; the
+                # roster (which names the pushed
+                # characters) tells our own push from a
+                # lobby neighbour's.
+                self._note_kinds(kinds)
+                if (0x01, 0x03) in kinds:
+                    self.server_status_at = time.time()
+                self._handle_data_payload(payload)
+            if ftype == 0x10:
+                control_seen = True
+        return control_seen
+
     def _hold_loop(self):
         sess = self._sess
         sess.sock.settimeout(0.5)
@@ -861,66 +955,7 @@ class DMSession:
                     continue
                 if not plain or plain[0] != 0x4D:
                     continue
-                self.frames_in += 1
-                fr = parse_frame(plain)
-                # Cumulative ack bookkeeping: register
-                # every frame id in the buffer (datagrams
-                # batch frames; compressed traffic arrives
-                # as fragments) and advance the ack to the
-                # highest id received. The exact-sequence
-                # rule this replaces only ever inspected the
-                # buffer-leading frame and deadlocked on the
-                # first gap: the ack starved, the server's
-                # reliable window jammed retransmitting the
-                # entry set, and new reliable deliveries -
-                # ExamineGui replies among them - were never
-                # sent (INTERACT.md pass 9).
-                for bf in _buffer_frame_ids(plain):
-                    self._note_server_frame(bf)
-                payload = fr["payload"]
-                if fr["type"] in (0x0A, 0x4A) \
-                        and payload[:1] == b"P":
-                    kinds = {(maj, mino) for d, maj, mino
-                             in iter_message_kinds(payload)
-                             if d == 0x50}
-                    if not kinds:
-                        # The walk desynced (a schema-less
-                        # message in the bundle): fall back to
-                        # scanning for the two signatures we
-                        # act on.
-                        if b"P\x31\x03" in payload:
-                            kinds.add((0x31, 0x03))
-                        if b"P\x01\x03" in payload:
-                            kinds.add((0x01, 0x03))
-                    # A (31, 03) only confirms THIS session's
-                    # entry when the session actually asked to
-                    # enter (select/IFO or a direct load). The
-                    # server also pushes (31, 03) for OTHER
-                    # characters to sessions still sitting in
-                    # the character-list lobby; flipping on
-                    # those masked a real entry failure during
-                    # the 2026-12-02 party test (lobby sessions
-                    # reported in-world with no character
-                    # loaded, so their party messages went
-                    # nowhere). But the push can also race
-                    # AHEAD of the entry request - same bundle
-                    # as the character list, or before the
-                    # select is sent - and filtering it out
-                    # then strands the session: the server has
-                    # the character in-world, no second push
-                    # comes, and connect() times out (spike
-                    # log 2026-12-02 14:55/14:59 CT). So the
-                    # sighting is latched and re-evaluated by
-                    # _maybe_mark_in_world whenever entry is
-                    # requested or new evidence lands; the
-                    # roster (which names the pushed
-                    # characters) tells our own push from a
-                    # lobby neighbour's.
-                    self._note_kinds(kinds)
-                    if (0x01, 0x03) in kinds:
-                        self.server_status_at = time.time()
-                    self._handle_data_payload(payload)
-                if fr["type"] == 0x10:
+                if self._dispatch_buffer(plain):
                     last_send = self._send_control()
         finally:
             with self._state_lock:
@@ -1222,7 +1257,9 @@ class DMSession:
         complete the census of what reaches a protocol seat
         (2026-12-03: these, roster pushes, chat, and the
         small status ticks are the whole list)."""
+        walked_end = 0
         for off, d, maj, mino, total in _walk_messages(payload):
+            walked_end = off + total
             if d != 0x50:
                 continue
             if (maj, mino) == (0x12, 0x0B):
@@ -1233,16 +1270,33 @@ class DMSession:
                 with self._state_lock:
                     self.server_messages.append(entry)
             elif (maj, mino) == (0x36, 0x02):
-                with self._state_lock:
-                    self.stream_ticks += 1
-                    if self.first_stream_tick_at is None:
-                        self.first_stream_tick_at = time.time()
-                        self.entry_timeline.append({
-                            "at": self.first_stream_tick_at,
-                            "kind": "first_tick_54_2",
-                            "answers": self.area_loaded_answers,
-                            "client_area_messages":
-                                self.client_area_messages})
+                self._note_stream_tick()
+        if walked_end < len(payload):
+            # The walk desynced (a schema-less message in
+            # the bundle) before covering the payload: an
+            # EchoRequest in the unwalked tail is still the
+            # stream-start witness, so scan the tail for
+            # its signature - the same fallback the hold
+            # loop applies to (31, 03)/(01, 03) kinds
+            # (2026-12-12 limbo pin). Walked bytes are
+            # excluded, so a counted echo never double-counts.
+            for _ in range(payload.count(b"P\x36\x02",
+                                         walked_end)):
+                self._note_stream_tick()
+
+    def _note_stream_tick(self):
+        """Count one (54, 2) EchoRequest tick, stamping the
+        first into the entry timeline."""
+        with self._state_lock:
+            self.stream_ticks += 1
+            if self.first_stream_tick_at is None:
+                self.first_stream_tick_at = time.time()
+                self.entry_timeline.append({
+                    "at": self.first_stream_tick_at,
+                    "kind": "first_tick_54_2",
+                    "answers": self.area_loaded_answers,
+                    "client_area_messages":
+                        self.client_area_messages})
 
     def _record_client_area(self, payload: bytes):
         """Record (4, 1) ClientArea announces into

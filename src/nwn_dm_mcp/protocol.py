@@ -231,13 +231,29 @@ def build_frame_multi(frame_id: int, ack: int, ftype: int,
 
 
 def parse_frame(buf: bytes) -> dict:
+    # Payload is bounded by the [10:12] length when it fits
+    # the buffer: a datagram can batch several frames, and
+    # the unbounded buf[12:] this replaces fed frame 2's
+    # 'M' header to the message walker as a message - the
+    # walk desynced there and an EchoRequest (54, 2) riding
+    # a later frame was never counted (entry limbo,
+    # 2026-12-12 tap verdict: server sending, ticks=0).
+    # A length that does not fit (fragment forms carry 0,
+    # surprises happen) falls back to the rest of the
+    # buffer, never worse than the old parse.
+    lenf = int.from_bytes(buf[10:12], "big") \
+        if len(buf) >= 12 else 0
+    if 0 < lenf <= len(buf) - 12:
+        payload = buf[12:12 + lenf]
+    else:
+        payload = buf[12:]
     return {
         "checksum_ok": len(buf) >= 3
         and frame_checksum(buf) == int.from_bytes(buf[1:3], "big"),
         "frame_id": int.from_bytes(buf[3:5], "big"),
         "ack": int.from_bytes(buf[5:7], "big"),
         "type": buf[7],
-        "payload": buf[12:],
+        "payload": payload,
     }
 
 
