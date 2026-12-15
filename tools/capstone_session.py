@@ -10,9 +10,13 @@ attack it, loot, use inventory/store, die, and respawn.
 Witness discipline: each step checks seat-visible evidence in the
 tool reply / perception text. A step with no witness FAILS the run
 (exit 1) and names the census row / issue it maps to -- it never
-falls back to a DM/bridge verb to paper over the gap. Known honest
-failure today: step 3 (post-arrival spawn perception, issue #39)
-until the PlayerUpdate-split deploy is witnessed live.
+falls back to a DM/bridge verb to paper over the gap. Step 3
+(post-arrival spawn perception, issue #39) was the known honest
+failure until 2026-12-15, when PR #84/#85 landed and two live
+witnesses closed #39. The expected failure frontier is now step 5
+loot take (issue #41, merged, live witness owed) and deploy
+currency of the seat tree on xps-1 (issue #24); residuals from
+#39 are tracked in issue #90.
 
 Usage (dry run first -- prints the plan, touches nothing):
   capstone_session.py --dry-run
@@ -46,7 +50,7 @@ STEPS = [
     ("walk", "player_move arrival delta witnessed",
      "native walking (DriveControl; bridge-backed move = FAIL)"),
     ("perceive-spawn", "post-arrival spawn visible in perception",
-     "perceive spawned creatures (issue #39)"),
+     "perceive spawned creatures (issue #39, closed live 2026-12-15)"),
     ("attack", "player_attack queue/combat witness",
      "attack melee/ranged (issue #38, closed)"),
     ("loot", "container open + take, item in inventory read",
