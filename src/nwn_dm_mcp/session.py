@@ -3967,32 +3967,47 @@ class PlayerSession(DMSession):
         SessionError instead of sending the origin-
         Vector shape that queues the cast behind a walk
         (root cause 2026-12-11, build_input_use_item).
-        WARNING: the handler DISCARDS target_id - UseItem
-        always runs targetless; witness the effect.
-        Returns {position, position_source,
-        target_discarded} for the tool to report."""
+        target_id IS preserved by the handler
+        (correction 2026-12-15, #42 - the old discard
+        claim misread the @0x6675c5 -> @0x667013
+        convergence): a healer kit heals the named
+        target. With a target and no perceived position
+        the target-only form goes out (has-position
+        BOOL 0); targetless use still refuses rather
+        than queue behind a walk to the origin.
+        Returns {position, position_source, target_id,
+        target_discarded} - target_discarded is kept
+        for shape compatibility and is always False."""
         self._check_in_world("use an item")
         source = "explicit"
         if position is None:
             perceived = self._own_perceived_position()
             if perceived is None:
+                if target_id is None:
+                    raise SessionError(
+                        "use_item needs position=[x, y, z] "
+                        "(own feet): no own perceived "
+                        "position to default to, and "
+                        "omitting it queues the item cast "
+                        "behind a walk to the origin "
+                        "(0, 0, 0)")
+                source = "target_only"
+            else:
+                position, source = perceived
+        if position is not None:
+            position = tuple(float(v) for v in position)
+            if len(position) != 3:
                 raise SessionError(
-                    "use_item needs position=[x, y, z] "
-                    "(own feet): no own perceived "
-                    "position to default to, and omitting "
-                    "it queues the item cast behind a "
-                    "walk to the origin (0, 0, 0)")
-            position, source = perceived
-        position = tuple(float(v) for v in position)
-        if len(position) != 3:
-            raise SessionError(
-                "use_item position must be [x, y, z]")
+                    "use_item position must be [x, y, z]")
         self._raw_queue.put(build_input_use_item(
             item_id, property_index, subproperty,
             target_id, position))
-        return {"position": list(position),
+        return {"position": (list(position)
+                             if position is not None
+                             else None),
                 "position_source": source,
-                "target_discarded": target_id is not None}
+                "target_id": target_id,
+                "target_discarded": False}
 
     def gui_inventory(self, open_: bool = True,
                       owner_id: int = OBJECT_INVALID,

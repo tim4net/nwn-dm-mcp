@@ -2124,6 +2124,39 @@ creature template that natively carries SpecAbilityList possessed
 via DM. Wire form itself is pinned; tool is the probe vehicle.
 Rig .bic restored from backup after every leg; seat left to its
 supervisor.
+
+CORRECTION PASS (2026-12-15, Lane B, #42 + SLA blocker):
+- UseItem target is NOT discarded. The anomaly note above
+  (line ~1444) misread the handler convergence: has-target==1
+  jumps @0x667004 -> @0x6675c5, ReadOBJECTIDServer reads the
+  target, rejoins @0x667013 storing eax into target slot
+  -0xa8(%rbp); has-target==0 stores INVALIDOBJID into the same
+  slot. UseItem @0x474f20 dispatches on active property type:
+  0x0f cast spell, 0x37 UseSkill(9), 0x46 traps, 0x50 healer
+  kit -> UseSkill(4=Heal, 0, target, ...) -> AddHealActions
+  (action 0x38) -> AIActionHeal @0x4c2050. Feedback 55+56 with
+  kit unconsumed = target at full HP refusal (@0x4c31b7);
+  feedback 55 alone + stack -1 = heal resolved. Live on spike
+  rig bot4/Legal4 2026-12-15: three full-HP targeted fires
+  55+56 unconsumed; two damaged-target fires 55 only, kit
+  stacks nw_it_medkit004 3->2 and nw_it_medkit001 3->2 in the
+  saved .bic. Target-only form (has-position BOOL 0) also
+  reaches heal resolution. Builder/session/server corrected;
+  target_discarded is now always False.
+- SLA .bic blocker pinned exactly: ReadStatsFromGff
+  @0x4fd640 reads SpecAbilityList (Spell/SpellFlags/
+  SpellCasterLevel -> AddSpellLikeAbilityToList @0x50085a)
+  only when the MovementRate field was found AND arg2 (r9,
+  stored -0x1d4) == 0. CNWSPlayer::LoadCreatureData @0x59afa0
+  (PC .bic load) passes r9=1 @0x59b065, so PC SpecAbilityList
+  is never read - edited rig .bic entries vanish because they
+  were never loaded. CNWSCreature::LoadCreature @0x484b10
+  (creature template) passes r9=0 @0x484c1a, so native
+  creature templates keep SLA. No script grant symbol exists.
+  Genuine SLA fire therefore needs a possessed native-SLA
+  creature (DM possess verb, not yet built) or another
+  in-world grant path; PC-seat SLA via .bic is impossible by
+  engine design, not a fixture bug.
 ## DriveControl tool wiring (2026-12-11 ~23:52 CT, Arc 1 session)
 
 Saskia pinned DriveControl (6, 0x1D) + Abort (6, 0x21)

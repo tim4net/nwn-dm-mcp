@@ -71,8 +71,9 @@ Counterspell (builder desk-pinned PR #86, no live send) · player
 trade (barter pinned, not built) · traps set/disable (builders
 exist, no live send) · pick pocket (builder exists, no live send)
 · identify (store verb exists, unwitnessed †) · heal-other
-via use_item target (handler discards target, live-confirmed
-2026-12-14/15)
+via use_item target (target preserved - discard claim
+corrected 2026-12-15 Lane B, self-heal witnessed live;
+heal-other witness owed)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,
