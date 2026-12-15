@@ -1290,6 +1290,26 @@ class DMSession:
         self.area_loaded_send_headers = []
         self.z_census = _empty_z_census()
         self.ack_frames_sent = 0
+        # Cumulative ack bookkeeping is per-connection:
+        # the server frame-id space restarts every
+        # connection, so a _last_ack carried over from a
+        # previous connection in the same daemon acks
+        # fids the server has not sent yet this
+        # connection. PR #74 witness 2026-12-12: entry 1
+        # placed (ticks=13, server fids to 118), entry 2
+        # same daemon limbo (ticks=0/90 s) with every
+        # (4, 3) answer header ack=118 while the entry
+        # bundle fids ran 2-17 -- the server acked our
+        # answers fid by fid (0x50 control ack 75->90)
+        # yet retransmitted the bundle anyway and the
+        # echo never arrived: its reliable window never
+        # accepted our stale cumulative ack, so new
+        # reliable deliveries stayed queued behind the
+        # unacked entry bundle. Placed-first-entry-after-
+        # daemon-restart, limbo-second-entry is the
+        # signature all day. Reset with the rest of the
+        # per-connection census.
+        self._reset_ack_bookkeeping()
         self._area_loaded_sent = False
         # (4, 3) AreaLoaded answers sent this connection:
         # the scheduled entry answer plus one re-answer
@@ -1444,6 +1464,13 @@ class DMSession:
     FRAGMENT_BATCH = 12
     FRAGMENT_FRAME_PAUSE_S = 0.015
     FRAGMENT_BATCH_PAUSE_S = 0.4
+
+    def _reset_ack_bookkeeping(self):
+        """Per-connection cumulative-ack reset (see
+        connect): server frame ids restart every
+        connection, so the ack and seen set must too."""
+        self._last_ack = 0xFFFF
+        self._seen_server_ids = set()
 
     def _note_server_frame(self, fid):
         """Register a received server frame id and advance
