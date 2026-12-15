@@ -551,6 +551,45 @@ def main():
                 "inspect", "EvilStoneDoor", param="3")
             print("DOOR BEFORE", log["door_before"],
                   flush=True)
+            # Rig enters dead/dying (hp -7/-3, respawn
+            # lands in thegatesofhades): chat-keyword back
+            # to the hall, then hold a window for an
+            # external DM heal (dm_heal on seat 8795),
+            # then self-heal with a kit.
+            log["examine_self_before"] = \
+                s.examine_witnessed(own)
+            s.say("!saskiahall")
+            print("SAID hall keyword", flush=True)
+            time.sleep(20)
+            log["area_after_keyword"] = s.current_area
+            log["pos_after_keyword"] = \
+                s._own_perceived_position()
+            print("READY_FOR_DM_HEAL own=%s area=%s pos=%s"
+                  % (hex(own) if own else None,
+                     log["area_after_keyword"],
+                     log["pos_after_keyword"]), flush=True)
+            time.sleep(90)
+            log["pos_after_respawn"] = \
+                s._own_perceived_position()
+            log["area_after_respawn"] = s.current_area
+            print("POS AFTER RESPAWN",
+                  log["pos_after_respawn"],
+                  log["area_after_respawn"], flush=True)
+            if kits:
+                kit_oid = kits[0].get("wire_oid") or \
+                    kits[0].get("object_id")
+                p = s._own_perceived_position()
+                xyz = tuple(p[0]) if p else (0.0, 0.0, 0.0)
+                t0 = time.time()
+                log["self_heal"] = s.use_item(
+                    kit_oid, 0, None, own, xyz)
+                time.sleep(10)
+                log["self_heal_feedback"] = \
+                    feedback_since(s, t0)
+                print("SELF HEAL", log["self_heal"],
+                      log["self_heal_feedback"], flush=True)
+            log["examine_self_after"] = \
+                s.examine_witnessed(own)
             for dest in ((54.0, 34.0), (65.0, 55.0),
                          (72.0, 72.0), (73.5, 78.0)):
                 try:
@@ -588,7 +627,47 @@ def main():
                 print("CAND", e["object_id"], e.get("kind"),
                       panel.get("name"), strings[:2],
                       flush=True)
+                if door is None:
+                    door = e["object_id"]
             log["door_oid"] = door
+            if door is not None:
+                def flip(label, fn):
+                    t0 = time.time()
+                    try:
+                        res = fn()
+                    except Exception as e:
+                        res = {"error": "%s: %s" % (
+                            type(e).__name__, e)}
+                    time.sleep(12)
+                    out = {"witnessed": res,
+                           "feedback": feedback_since(s, t0),
+                           "texts": [
+                               {"text": e["text"],
+                                "age_s": round(
+                                    time.time()
+                                    - e["received_at"], 1)}
+                               for e in list(
+                                   s.server_messages)
+                               if e["received_at"] >= t0],
+                           "inspect": bridge(
+                               "inspect", "EvilStoneDoor",
+                               param="3")}
+                    log[label] = out
+                    print(label.upper(), out, flush=True)
+                    return out
+
+                # Close (use toggles), lock, unlock, reopen:
+                # leave the door as found (open, unlocked).
+                flip("close", lambda:
+                     s.use_object_witnessed(door, timeout=10.0))
+                flip("lock", lambda:
+                     s.lock_object_witnessed(door,
+                                             timeout=10.0))
+                flip("unlock", lambda:
+                     s.unlock_object_witnessed(door,
+                                               timeout=10.0))
+                flip("reopen", lambda:
+                     s.use_object_witnessed(door, timeout=10.0))
 
         if phase == "damage-heal":
             log["stream_before"] = s.object_stream_snapshot()
