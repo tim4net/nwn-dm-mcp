@@ -116,24 +116,30 @@ def iter_message_kinds(payload: bytes):
 
 def _iter_buffer_frames(buf: bytes):
     """Yield (frame_id, type, payload) for every frame in
-    a received buffer. A datagram can batch several frames
-    (later headers carry zeroed id fields, read as 0); the
-    walk steps by the [10:12] length, with fragment frames
-    (the compressed forms) running to the end of the
-    buffer when their length field is 0. On a framing
-    surprise the un-walked remainder is yielded as one
-    last frame with payload to the end of the buffer -
-    dispatch never does worse than the single-frame parse
-    this replaces, which read only the buffer-leading
-    frame and lost every message riding a later frame
-    (entry limbo, 2026-12-12: EchoRequest sent every ~6 s,
-    seat ticks=0)."""
+    a received buffer. A datagram can batch several frames:
+    only the first carries the 0x4D magic + id/ack fields,
+    later headers are seven zero bytes followed by type /
+    total / length (pinned from the lane2d capture,
+    INTERACT.md pass 26) - so the walk must accept a
+    zeroed header at any later offset, or it stops at
+    frame 1 exactly like the single-frame parse this
+    replaces (entry limbo, 2026-12-12: EchoRequest sent
+    every ~6 s, seat ticks=0; the golden capture walks
+    120 of 148 frames without this). The walk steps by
+    the [10:12] length; fragment frames (the compressed
+    forms) carry length 0 and run to the end of the
+    buffer, capped at the 948-byte fragment payload so a
+    full fragment batched ahead of another frame does
+    not swallow it. On a framing surprise the un-walked
+    remainder is yielded as one last frame with payload
+    to the end of the buffer."""
     pos, n = 0, len(buf)
-    while pos + 12 <= n and buf[pos] == 0x4D:
+    while pos + 12 <= n and (buf[pos] == 0x4D
+                             or buf[pos:pos + 7] == b"\x00" * 7):
         ftype = buf[pos + 7]
         lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
         if (ftype & 0x3F) in (0x0F, 0x08) and lenf == 0:
-            plen = n - (pos + 12)
+            plen = min(948, n - (pos + 12))
         else:
             plen = lenf
         fid = int.from_bytes(buf[pos + 3:pos + 5], "big")
@@ -142,6 +148,8 @@ def _iter_buffer_frames(buf: bytes):
             return
         yield fid, ftype, buf[pos + 12:pos + 12 + plen]
         pos += 12 + plen
+        if plen == 0 and (ftype & 0x3F) != 0x10:
+            return
 
 
 def _buffer_frame_ids(buf: bytes):
@@ -192,6 +200,11 @@ class NWNSession:
         self._zhdr = None    # the start frame's header
         self._zfid = 0       # the start frame's id
         self._znext = 0      # next continuation id expected
+        self._zcont_fids = set()  # continuation ids consumed
+        # Continuations still owed by a deduped (already
+        # expanded) segment's retransmission: swallowed
+        # without counting as orphans.
+        self._zskip = 0
         self._zseen = set()  # expanded frame ids (dedup)
         self._zseen_order = deque()
         self.z_messages = 0  # compressed messages expanded
@@ -255,13 +268,22 @@ class NWNSession:
         fresh stream the same way. The 0x40 bit (0x4F /
         0x48 / 0x4E) is the reliable-window copy of a
         frame: expansions are deduplicated by frame id,
-        and a continuation is only accepted with the next
-        sequential id of the open segment, so a
-        retransmission can neither re-dispatch a message
-        nor corrupt the persistent stream. A datagram can
-        batch several frames; the walk steps frame to
-        frame by the [10:12] length (fragment frames carry
-        length 0 and run to the end of the buffer).
+        and a continuation is accepted by fragment count
+        while a segment is open (exact-id repeats are
+        dropped as retransmissions). The sequential-id
+        rule this replaces orphaned every continuation of
+        a segment whose start rode batched in a datagram
+        (zeroed header, fid read as 0, so the expected
+        next id was 1) or whose continuation rode batched
+        (fid 0), and any fid gap from an interleaved
+        frame - entry limbo 2026-12-12: limbo census
+        0x08:4 / 0x48:60 with no 0x0F/0x4F ever counted,
+        raw echo signatures 0, because the bundle never
+        inflated. A datagram can batch several frames;
+        the walk steps frame to frame by the [10:12]
+        length (fragment frames carry length 0, capped
+        at the 948-byte fragment payload so a batched
+        follower is not swallowed).
         Buffers with no compressed frames are returned
         unchanged, and on any framing surprise the
         un-walked remainder passes through verbatim -
@@ -280,7 +302,7 @@ class NWNSession:
             total = int.from_bytes(buf[pos + 8:pos + 10], "big")
             lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
             if base in (0x0F, 0x08) and lenf == 0:
-                plen = n - (pos + 12)
+                plen = min(948, n - (pos + 12))
             else:
                 plen = lenf
             if plen < 0 or pos + 12 + plen > n:
@@ -292,9 +314,10 @@ class NWNSession:
                 if fid and fid in self._zseen:
                     # Reliable-window retransmission of a
                     # segment already expanded: drop it and
-                    # leave no segment open for its
-                    # continuations.
+                    # swallow its continuations by count -
+                    # they are not orphans.
                     self._zseg = None
+                    self._zskip = max(0, total - 1)
                 else:
                     self._zhdr = bytes(buf[pos:pos + 12])
                     self._zfid = fid
@@ -303,22 +326,37 @@ class NWNSession:
                     self._zseg = bytearray(payload[4:])
                     self._zfrags = max(0, total - 1)
                     self._znext = (fid + 1) & 0xFFFF
+                    self._zcont_fids = set()
+                    self._zskip = 0
                     if self._zfrags == 0:
                         self._emit_segment(out)
-            elif base == 0x08 and self._zseg is not None \
-                    and fid == self._znext:
+            elif base == 0x08 and self._zseg is not None:
                 if out is None:
                     out = bytearray(buf[:pos])
-                self._zseg += payload
-                self._zfrags -= 1
-                self._znext = (fid + 1) & 0xFFFF
-                if self._zfrags <= 0:
-                    self._emit_segment(out)
+                if fid and fid in self._zcont_fids:
+                    # Retransmitted continuation already
+                    # consumed: feeding it twice would
+                    # corrupt the persistent stream.
+                    pass
+                else:
+                    if fid:
+                        self._zcont_fids.add(fid)
+                    self._zseg += payload
+                    self._zfrags -= 1
+                    self._znext = (fid + 1) & 0xFFFF
+                    if self._zfrags <= 0:
+                        self._emit_segment(out)
+            elif base == 0x08 and self._zskip > 0:
+                # Continuation of a deduped retransmission.
+                if out is None:
+                    out = bytearray(buf[:pos])
+                self._zskip -= 1
             elif base == 0x08:
-                # Orphan continuation: the segment start was
-                # missed, deduped, or this id is not the next
-                # expected. The bundle it belongs to can
-                # never inflate; count it (see z_orphans).
+                # Orphan continuation: no segment open and
+                # none deduped - the start was lost or
+                # reordered behind it. The bundle it
+                # belongs to can never inflate; count it
+                # (see z_orphans).
                 self.z_orphans += 1
                 if out is not None:
                     out += buf[pos:pos + 12 + plen]
@@ -329,7 +367,21 @@ class NWNSession:
                     self._emit_standalone(out, buf[pos:pos + 12],
                                           fid, payload)
             elif out is not None:
-                out += buf[pos:pos + 12 + plen]
+                chunk = buf[pos:pos + 12 + plen]
+                if chunk[:7] == b"\x00" * 7:
+                    # Batched follower copied verbatim would
+                    # lead the expanded buffer with a zeroed
+                    # header once the segment ahead of it is
+                    # held for reassembly; restore the magic
+                    # + checksum so the output buffer is
+                    # canonical frames throughout (the fid
+                    # stays 0 - it was never on the wire).
+                    chunk = b"\x4d" + chunk[1:]
+                    csum = frame_checksum(chunk)
+                    chunk = (chunk[:1]
+                             + csum.to_bytes(2, "big")
+                             + chunk[3:])
+                out += chunk
             pos += 12 + plen
         if out is None:
             return buf
@@ -352,6 +404,9 @@ class NWNSession:
         hold loop's dispatch and ack bookkeeping see the
         frame the GUI client would have seen."""
         hdr = bytearray(hdr_src)
+        # A batched start's header is seven zero bytes;
+        # restore the magic so dispatch walks the bundle.
+        hdr[0] = 0x4D
         hdr[7] = 0x4A if hdr[7] & 0x40 else 0x0A
         hdr[8:10] = (1).to_bytes(2, "big")
         hdr[10:12] = (len(bundle) & 0xFFFF).to_bytes(2, "big")
@@ -971,7 +1026,11 @@ class DMSession:
                 if (0x01, 0x03) in kinds:
                     self.server_status_at = time.time()
                 self._handle_data_payload(payload)
-            if ftype == 0x10:
+            # 0x50 is control|0x40, the reliable-window
+            # copy (limbo census 0x50:10): it wants the
+            # same prompt ack reply as 0x10, not the
+            # 1.5 s hold-loop timer.
+            if (ftype & 0x3F) == 0x10:
                 control_seen = True
         return control_seen
 

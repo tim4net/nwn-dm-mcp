@@ -52,13 +52,17 @@ FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 
 def walk_frames(buf):
     """Yield (type, payload) per frame in a buffer, using
-    the expander's walk rules."""
+    the expander's walk rules: a frame header is either
+    the 0x4D magic form or, for frames batched behind
+    another in one datagram, seven zero bytes; fragment
+    frames (length 0) cap at the 948-byte payload."""
     pos, n = 0, len(buf)
-    while pos + 12 <= n:
+    while pos + 12 <= n and (buf[pos] == 0x4D
+                             or buf[pos:pos + 7] == b"\x00" * 7):
         ftype = buf[pos + 7]
         lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
-        if ftype in (0x0F, 0x08) and lenf == 0:
-            plen = n - (pos + 12)
+        if (ftype & 0x3F) in (0x0F, 0x08) and lenf == 0:
+            plen = min(948, n - (pos + 12))
         else:
             plen = lenf
         if plen < 0 or pos + 12 + plen > n:
@@ -71,7 +75,8 @@ def messages_in(buffers):
     """All (major, minor, span) across expanded buffers."""
     found = []
     for buf in buffers:
-        if not buf or buf[0] != 0x4D:
+        if not buf or (buf[0] != 0x4D
+                       and buf[:7] != b"\x00" * 7):
             continue
         for ftype, payload in walk_frames(buf):
             if ftype in (0x0A, 0x4A) and payload[:1] == b"P":
@@ -275,6 +280,8 @@ def test_orphan_continuation_counted():
     sess._zhdr = None
     sess._zfid = 0
     sess._znext = 0
+    sess._zcont_fids = set()
+    sess._zskip = 0
     sess._zseen = set()
     sess._zseen_order = collections.deque()
     sess.z_messages = 0
@@ -287,11 +294,102 @@ def test_orphan_continuation_counted():
     print("test_compressed_frames orphan census: PASS")
 
 
+def test_batched_segment_reassembly():
+    """Entry limbo 2026-12-12: limbo census showed orphan
+    continuations (0x08:4, 0x48:60) with no 0x0F/0x4F
+    counted and raw echo signatures 0 - the segment
+    start rode batched in a datagram (zeroed header, fid
+    read as 0), so the sequential-id rule expected
+    continuation id 1 and orphaned every real one; a
+    batched continuation (fid 0) orphaned the same way.
+    Continuations are now accepted by fragment count
+    while a segment is open, retransmitted continuations
+    of a deduped segment are swallowed (not orphans),
+    and a lenf=0 fragment no longer swallows a batched
+    follower past the 948-byte fragment cap."""
+    import random
+    rng = random.Random(20261212)
+    body = (b"Echo bundle. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000)))
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    plain = make_frame(9, 0x0A, 1,
+                       b"P\x09\x01\x0a\x00\x00\x00hey\x00")
+
+    def zeroed(fr):
+        return b"\x00" * 7 + fr[7:]
+
+    # Batched start (fid zeroed), leading continuations.
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    assert len(frames) > 1
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        out = sess._expand_compressed(plain + zeroed(frames[0]))
+        for fr in frames[1:]:
+            out += sess._expand_compressed(fr)
+    finally:
+        sess.close()
+    assert sess.z_messages == 1 and sess.z_orphans == 0, \
+        (sess.z_messages, sess.z_orphans)
+    assert (5, 1, len(bundle)) in messages_in([out])
+
+    # Leading start, batched continuation (fid zeroed).
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        out = sess._expand_compressed(frames[0])
+        out += sess._expand_compressed(plain + zeroed(frames[1]))
+        for fr in frames[2:]:
+            out += sess._expand_compressed(fr)
+    finally:
+        sess.close()
+    assert sess.z_messages == 1 and sess.z_orphans == 0, \
+        (sess.z_messages, sess.z_orphans)
+    assert (5, 1, len(bundle)) in messages_in([out])
+
+    # Retransmitted segment: start deduped, its
+    # continuations swallowed, not counted as orphans.
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        for fr in frames:
+            sess._expand_compressed(fr)
+        resends = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+                   for fr in frames]
+        for fr in resends:
+            sess._expand_compressed(fr)
+    finally:
+        sess.close()
+    assert sess.z_messages == 1 and sess.z_orphans == 0, \
+        (sess.z_messages, sess.z_orphans)
+
+    # lenf=0 start batched ahead of a plain frame: the
+    # plain frame survives (948 cap), segment completes.
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        out = sess._expand_compressed(frames[0] + zeroed(plain))
+        for fr in frames[1:]:
+            out += sess._expand_compressed(fr)
+    finally:
+        sess.close()
+    assert b"hey" in out
+    assert sess.z_messages == 1 and sess.z_orphans == 0, \
+        (sess.z_messages, sess.z_orphans)
+    assert (5, 1, len(bundle)) in messages_in([out])
+    print("test_compressed_frames batched reassembly: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
     test_ack_tracker()
     test_orphan_continuation_counted()
+    test_batched_segment_reassembly()
     print("test_compressed_frames: PASS")
     return 0
 
