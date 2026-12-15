@@ -131,6 +131,7 @@ def main():
             "player_lock", "player_unlock",
             "player_toggle_mode", "player_use_skill",
             "player_use_feat",
+            "player_drive", "player_drive_abort",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
