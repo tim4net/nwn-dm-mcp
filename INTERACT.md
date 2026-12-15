@@ -1607,3 +1607,59 @@ Honest limits: no live verification yet — deploy to
 the glimmer seat, gui_close (0x80) -> gui_open
 (0x90) + chest (25,1), GRA/GCA should surface and
 sell/pickup close out.
+
+## Sell/pickup pass (2026-12-11 ~03:52 CT, Arc 1 session): feedback 251 = restricted buy; pickup is ground-only, container take is (12,9)
+
+Live context: #52 fragment fix deployed + live-proven
+(GRA/GCA/GIA direct, 02:55 CT check); sell helm 32092
+(7,2) x3 drew feedback 251 each time, no (7,3);
+pickup chest items 6747/6750 (12,5) silent, C/R
+unchanged; spike log clean (Saskia 03:05 read).
+Desk-only (spike binary /tmp/nwserver.bin on xps-1,
+md5 0fa8c362, objdump/nm; no seat taken).
+
+- SELL: CNWSCreature::RequestSell @0x469bf0. Feedback
+  251 (0xfb) @0x469e08 is the
+  CNWSStore::GetIsRestrictedBuyItem(item+0x40 base
+  type) refusal @0x5dba90: restricted if the type is
+  in the store will-not-buy list (+0x390, count
+  +0x398), or an only-buy list (+0x3a0, count +0x3a8)
+  is non-empty and the type is not in it. The sell
+  verb reached the gate and was refused on store
+  configuration - the counter store will not buy the
+  helm base type. Sibling refusals: 250 @0x469d44
+  (item+0x450 == 1, stolen, and store+0x370 == 0,
+  does not buy stolen), 99 @0x469d5c (item+0x144 ==
+  1), 100 @0x469ce8 (item+0x3c8 chain flag), 101
+  @0x469d18 (item+0x448 / CanUnEquipWeapon). Close-
+  out: sell a base type the store buys (or Saskia
+  adjusts the fixture store lists); no wire change.
+- PICKUP: (12,5) AddPickUpItemActions @0x4532b0
+  queues action 7; AIActionPickUpItem @0x4a7670
+  @0x4a783e requires item possessor (item+0x3c0) ==
+  OBJECT_INVALID (0x7f000000) - a GROUND item. Chest
+  items' possessor is the container oid, so the
+  action fails silently, no reply. (12,5) was never
+  the container-take verb.
+- CONTAINER TAKE = (12,9) repository move:
+  AIActionRepositoryMove @0x4a4740, node p0 item,
+  p1 repository oid, p2/p3 grid. p1 is the
+  DESTINATION owner: OBJECT_INVALID = own inventory
+  (@0x4a4922 cmp vs INVALIDOBJID), a container oid
+  = deposit. Source repository resolves from the
+  item possessor (own oid -> creature+0x950
+  inventory @0x4a4967; else possessor's repository),
+  validated GetItemInRepository == 1 @0x4a49ae.
+  Replies (12,9) move / (12,10) cancel
+  (SendServerToPlayerInventory_RepositoryMove
+  @0x5b7820 / Cancel @0x5b78d0) - already wired in
+  inventory_witnessed('repository_move', ...).
+
+Shipped: docstrings corrected (build_inventory_
+pickup ground-only, build_inventory_repository_move
+destination semantics, build_store_sell refusal
+table, pickup_witnessed pointer). No wire change.
+Live close-out owed at a free seat: gui_open ->
+chest (25,1) -> repository_move(item,
+OBJECT_INVALID, free grid) witness (12,9) + R delta;
+sell an unrestricted type witness (7,3) + gold.
