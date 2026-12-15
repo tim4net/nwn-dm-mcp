@@ -20,6 +20,7 @@ import queue
 import socket
 import struct
 import threading
+import traceback
 import time
 import zlib
 from collections import deque
@@ -1792,6 +1793,12 @@ class DMSession:
                     continue
                 if self._dispatch_buffer(plain):
                     last_send = self._send_control()
+        except Exception as e:
+            # A hold-loop exception used to drop the seat silently
+            # (state flipped to disconnected, no reason anywhere).
+            # Record it where status surfaces it and log the trace.
+            self.last_error = f"hold loop: {type(e).__name__}: {e}"
+            traceback.print_exc()
         finally:
             with self._state_lock:
                 if self.state != "disconnecting":
