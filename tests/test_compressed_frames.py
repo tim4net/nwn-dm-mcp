@@ -988,6 +988,69 @@ def test_recv_census():
     print("test_compressed_frames recv census: PASS")
 
 
+def test_ctl_fid_census():
+    """Loopback-capture witness 2026-12-12: limbo wire
+    accounting exact (370 = rx_datagrams), post-entry
+    wire = 16-packet retransmit bundle every ~3.5 s
+    plus one 53-byte packet every ~5.5 s matching
+    frame_type 0x50 count 10, no datagram at the ~6 s
+    ECHO-SEND cadence. 0x50 is control|0x40 (reliable
+    retransmit copy) and dispatch already prompt-acks
+    it like 0x10; the open pin is its fid/ack identity
+    -- same fid retransmitted vs fresh keepalive, and
+    the ack value it carries (last client fid the
+    server consumed). Per-type fid/ack census in the
+    expander walk + verbatim control headers."""
+    from nwn_dm_mcp.session import DMSession
+    sess = NWNSession("127.0.0.1", 51220)
+    dm = DMSession()
+    dm._sess = sess
+
+    def ctl(fid, ftype, ack):
+        frame = bytearray(make_frame(fid, ftype, 1, b""))
+        frame[5:7] = struct.pack(">H", ack)
+        return bytes(frame)
+    try:
+        dm._dispatch_buffer(sess._expand_compressed(
+            ctl(5, 0x10, 76)))
+        # Reliable copy of the same control frame.
+        dm._dispatch_buffer(sess._expand_compressed(
+            ctl(5, 0x50, 76)))
+        dm._dispatch_buffer(sess._expand_compressed(
+            ctl(5, 0x50, 76)))
+        # Fresh control fid, ack advanced.
+        dm._dispatch_buffer(sess._expand_compressed(
+            ctl(6, 0x50, 87)))
+        dm._dispatch_buffer(sess._expand_compressed(
+            make_frame(7, 0x4A, 1, b"P\x05\x01hi")))
+        z = dm.status()["z_census"]
+        fids = z["frame_type_fids"]
+        assert fids["0x10"]["count"] == 1, z
+        assert fids["0x10"]["fid_unique"] == 1, z
+        assert fids["0x50"]["count"] == 3, z
+        assert fids["0x50"]["fid_min"] == 5, z
+        assert fids["0x50"]["fid_max"] == 6, z
+        assert fids["0x50"]["fid_unique"] == 2, z
+        assert fids["0x50"]["fid_last"] == 6, z
+        assert fids["0x50"]["ack_min"] == 76, z
+        assert fids["0x50"]["ack_max"] == 87, z
+        assert fids["0x50"]["ack_last"] == 87, z
+        assert fids["0x50"]["plen_max"] == 0, z
+        assert fids["0x4a"]["count"] == 1, z
+        assert z["ctl_examples"] == [
+            {"type": "0x10", "fid": 5, "ack": 76,
+             "plen": 0},
+            {"type": "0x50", "fid": 5, "ack": 76,
+             "plen": 0},
+            {"type": "0x50", "fid": 5, "ack": 76,
+             "plen": 0},
+            {"type": "0x50", "fid": 6, "ack": 87,
+             "plen": 0}], z
+    finally:
+        sess.close()
+    print("test_compressed_frames ctl fid census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
@@ -1003,6 +1066,7 @@ def main():
     test_inbound_fid_hash_census()
     test_datagram_census()
     test_recv_census()
+    test_ctl_fid_census()
     print("test_compressed_frames: PASS")
     return 0
 

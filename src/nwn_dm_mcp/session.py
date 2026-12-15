@@ -393,6 +393,32 @@ class NWNSession:
         self.z_rx_decrypt_failures = 0
         self.z_rx_pre_expansion_echo_signatures = 0
         self.z_rx_examples = []
+        # Control-frame fid census (loopback-capture
+        # witness 2026-12-12: limbo wire accounting exact,
+        # 370 datagrams = rx_datagrams, post-entry wire an
+        # exact 16-packet retransmit bundle every ~3.5 s
+        # plus one 53-byte packet every ~5.5 s matching
+        # frame_type 0x50 count 10; initial 74x 53-byte =
+        # 0x10 count 74; no datagram at the ~6 s ECHO-SEND
+        # cadence). 0x50 is control|0x40 -- the 0x40 bit
+        # marks the reliable-window retransmit copy on
+        # every frame type (0x4A/0x4F/0x48/0x4E) -- and
+        # dispatch already prompt-acks it exactly like
+        # 0x10 ((ftype & 0x3F) == 0x10). What is NOT known
+        # is its fid/ack identity: same fid retransmitted
+        # (server window still counts a control frame
+        # unacked) vs fresh fid each cadence (new keepalive
+        # marked reliable because the window is full), and
+        # what ack value it carries -- the last client fid
+        # the server net layer has consumed, which splits
+        # server-not-acking-our-answers from
+        # echo-held-behind-window. Count every frame the
+        # expander walk touches per raw type byte: count,
+        # fid min/max/unique/last, ack min/max/last; keep
+        # the last 32 control-frame headers verbatim.
+        # Unique-fid sets capped at 1024 per type.
+        self.z_frame_type_fids = {}
+        self.z_ctl_examples = []
 
     @property
     def local_port(self) -> int:
@@ -615,6 +641,11 @@ class NWNSession:
                                       "plen_overrun")
                 break
             self.z_dg_frames_walked += 1
+            self._note_frame_type(
+                ftype, fid,
+                int.from_bytes(buf[pos + 5:pos + 7],
+                               "big"),
+                plen)
             if not fid:
                 self.z_dg_fid0_frames += 1
             if fid:
@@ -750,6 +781,59 @@ class NWNSession:
                 "reason": reason, "pos": pos,
                 "remainder": len(remainder),
                 "head": remainder[:12].hex()})
+
+    def _note_frame_type(self, ftype, fid, ack, plen):
+        """Per-type fid/ack census (see __init__): every
+        frame the expander walk touches, keyed by the raw
+        type byte so 0x10 and its reliable copy 0x50 stay
+        separate. Control headers kept verbatim (last 32)
+        because their fid/ack sequence is the pin."""
+        if not hasattr(self, "z_frame_type_fids"):
+            # __new__-constructed sessions in tests.
+            self.z_frame_type_fids = {}
+            self.z_ctl_examples = []
+        key = "0x%02x" % ftype
+        rec = self.z_frame_type_fids.get(key)
+        if rec is None:
+            rec = {"count": 0, "fid_min": fid,
+                   "fid_max": fid, "fid_last": fid,
+                   "fids": set(), "ack_min": ack,
+                   "ack_max": ack, "ack_last": ack,
+                   "plen_max": plen}
+            self.z_frame_type_fids[key] = rec
+        rec["count"] += 1
+        rec["fid_min"] = min(rec["fid_min"], fid)
+        rec["fid_max"] = max(rec["fid_max"], fid)
+        rec["fid_last"] = fid
+        if len(rec["fids"]) < 1024:
+            rec["fids"].add(fid)
+        rec["ack_min"] = min(rec["ack_min"], ack)
+        rec["ack_max"] = max(rec["ack_max"], ack)
+        rec["ack_last"] = ack
+        rec["plen_max"] = max(rec["plen_max"], plen)
+        if (ftype & 0x3F) == 0x10:
+            self.z_ctl_examples.append(
+                {"type": key, "fid": fid, "ack": ack,
+                 "plen": plen})
+            del self.z_ctl_examples[:-32]
+
+    def frame_type_fids_snapshot(self):
+        """JSON-safe copy of the per-type fid census:
+        unique fid set rendered as its size."""
+        out = {}
+        for key, rec in getattr(
+                self, "z_frame_type_fids", {}).items():
+            out[key] = {
+                "count": rec["count"],
+                "fid_min": rec["fid_min"],
+                "fid_max": rec["fid_max"],
+                "fid_last": rec["fid_last"],
+                "fid_unique": len(rec["fids"]),
+                "ack_min": rec["ack_min"],
+                "ack_max": rec["ack_max"],
+                "ack_last": rec["ack_last"],
+                "plen_max": rec["plen_max"]}
+        return out
 
     def _note_fid_hash(self, fid, base, payload):
         """Inbound fid census (see __init__): first
@@ -899,7 +983,8 @@ def _empty_z_census():
             "rx_session_mismatch": 0,
             "rx_decrypt_failures": 0,
             "rx_pre_expansion_echo_signatures": 0,
-            "rx_examples": []}
+            "rx_examples": [],
+            "frame_type_fids": {}, "ctl_examples": []}
 
 
 class DMSession:
@@ -1546,7 +1631,15 @@ class DMSession:
                         "z_rx_pre_expansion_echo_"
                         "signatures", 0),
                 "rx_examples": list(getattr(
-                    self._sess, "z_rx_examples", []))}
+                    self._sess, "z_rx_examples", [])),
+                "frame_type_fids":
+                    self._sess.frame_type_fids_snapshot()
+                    if hasattr(
+                        self._sess,
+                        "frame_type_fids_snapshot")
+                    else {},
+                "ctl_examples": list(getattr(
+                    self._sess, "z_ctl_examples", []))}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
