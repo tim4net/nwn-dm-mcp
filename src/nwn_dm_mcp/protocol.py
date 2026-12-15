@@ -48,6 +48,7 @@ def md5hex(s: str) -> str:
 
 # ---------------------------------------------------------------- auth
 
+
 def platform_specific_identifier() -> str:
     """BNCS trailing identifier: hex of a secretbox encryption of
     the empty message (randomized AEAD; the server validates by
@@ -104,6 +105,7 @@ def load_cdkey_token(ini_path: str) -> str:
 
 
 # ---------------------------------------------------------------- BN messages
+
 
 def build_bncs(account: str, public_id: str, udp_port: int,
                client_random: int,
@@ -328,6 +330,97 @@ def build_dm_chat(text: str) -> bytes:
                          struct.pack("<I", len(t)) + t + b"\x00")
 
 
+def build_cheat_runscript(script: str, target_object_id: int = 0) -> bytes:
+    """Cheat_RunScript (15, 0x08) — the DM console dm_runscript
+    path (COMMANDS.md §4): CExoString script + OBJECTID target.
+    The target is the script's OBJECT_SELF; the module object is
+    0, and module scripts that only use GetModule() (e.g. the
+    Arc 1 flag-clear utility rgx_a1_clrarc) do not depend on it.
+    A server may gate the cheat family independently of DM
+    login, so the send is verified by its effect, not by an
+    ack — there is no reply frame."""
+    s = script.encode()
+    # Trailing zero byte: framing slack (see build_party_action).
+    # Without it the final OBJECTID read overflows the length-3
+    # bound and reads truncated/zero -- silent no-effect.
+    return build_message(0x0F, 0x08,
+                         struct.pack("<I", len(s)) + s
+                         + struct.pack("<I", target_object_id)
+                         + b"\x00")
+
+
+def build_dm_setvar_int(target_object_id: int, name: str,
+                        value: int) -> bytes:
+    """DM SetVar, INT form (31, 0x86) — the DM client's primary
+    family (COMMANDS.md §2): BYTE type (0 = INT), OBJECTID,
+    CExoString name, INT value. Sets a local int on the target
+    object; the module object is 0. This is the fallback when
+    the cheat family (15, x) does not execute: clearing a stale
+    Arc 1 flag is setting its module local int to 0, which is
+    exactly what Arc1ClearFlag does in memory (the DB mirror
+    is only rewritten when the flag is set again, which the
+    trigger itself does when it fires)."""
+    n = name.encode()
+    # Trailing zero byte: framing slack (see build_party_action).
+    # The no-slack form only ever worked for value 0, whose
+    # truncated final INT still reads 0 (Glimmer desk-check,
+    # 2026-12-10); a non-zero value would lose its top byte.
+    return build_message(0x1F, 0x86,
+                         bytes([0])
+                         + struct.pack("<I", target_object_id)
+                         + struct.pack("<I", len(n)) + n
+                         + struct.pack("<i", value)
+                         + b"\x00")
+
+
+def build_dm_targeted(minor: int, target_object_id: int) -> bytes:
+    """DM targeted verb (31, minor) — the generic
+    SendPlayerToServerDungeonMaster(minor, oid) helper
+    (COMMANDS.md §2a): payload is the OBJECTID only.
+    Heal is minor 0x20, Kill is minor 0x21. Same family as
+    the live-proven SetVar (31, 0x86); no reply frame, verify
+    by effect (HP restored / death line / journal stage).
+
+    The trailing zero byte is framing slack (see
+    build_party_action): an OBJECTID-only body without it
+    overflows the length-3 read bound, the oid reads 0, and
+    the handler silently returns. That was the 2026-12-10
+    finale failure -- heal/kill/goto/select all no-effect
+    bare and select-first (Glimmer desk-check of
+    HandlePlayerToServerDungeonMasterMessage: no DM
+    elevation/manifestation/area gate in the handler)."""
+    return build_message(0x1F, minor,
+                         struct.pack("<I", target_object_id)
+                         + b"\x00")
+
+
+def build_dm_heal(target_object_id: int) -> bytes:
+    """DM Heal (31, 0x20) on one object (COMMANDS.md §2a)."""
+    return build_dm_targeted(0x20, target_object_id)
+
+
+def build_dm_kill(target_object_id: int) -> bytes:
+    """DM Kill (31, 0x21) on one object (COMMANDS.md §2a)."""
+    return build_dm_targeted(0x21, target_object_id)
+
+
+def build_dm_goto(target_object_id: int) -> bytes:
+    """DM Goto (31, 0x22) — DM avatar jumps to the object
+    (COMMANDS.md §2a). Puts the DM in the target area so the
+    object stream perceives it; targeted verbs fired from
+    another area showed no effect live (2026-12-10 finale)."""
+    return build_dm_targeted(0x22, target_object_id)
+
+
+def build_dm_select(target_object_id: int) -> bytes:
+    """DM Select object (31, 0x28) — chooser selection
+    (COMMANDS.md §2a). Hypothesis (2026-12-10 finale):
+    targeted verbs heal/kill/goto showed no effect fired
+    bare; the chooser flow selects first, so selection may
+    be a server-side prerequisite."""
+    return build_dm_targeted(0x28, target_object_id)
+
+
 def build_player_chat(text: str) -> bytes:
     """Player talk message (9, 1)
     (CNWCMessage::SendPlayerToServerChat_Talk), in the full
@@ -470,6 +563,7 @@ def build_party_chat(text: str) -> bytes:
 
 PARTY_MINOR_LIST = 2
 PARTY_MINOR_REMOVE = 7
+PARTY_MINOR_TRANSFER = 8
 PARTY_MINOR_INVITE = 9
 PARTY_MINOR_IGNORE = 10
 PARTY_MINOR_DECLINE = 12
@@ -517,6 +611,10 @@ def build_party_invite(object_id: int) -> bytes:
     """Invite the character with this game object id to your
     party (14, 9)."""
     return build_party_action(PARTY_MINOR_INVITE, object_id)
+
+
+def build_party_transfer(object_id: int) -> bytes:
+    return build_party_action(PARTY_MINOR_TRANSFER, object_id)
 
 
 def build_party_accept(object_id: int) -> bytes:
@@ -1977,6 +2075,7 @@ def build_input_use_skill(skill_id: int, object_id: int,
 # container surfaces its status, not its items, until
 # that record is read. Nothing here is live-verified.
 
+
 def build_gui_container_open(object_id: int) -> bytes:
     """GuiContainer open/close (25, 1): OBJECTID only.
     A placeable/item oid opens its container GUI
@@ -2058,6 +2157,7 @@ def parse_oid_flag_reply(body: bytes):
 # +0x398/+0x3a8) - the tail is kept raw. Item contents
 # ride the repository update in the (5, 1) stream,
 # still undecoded. Nothing here is live-verified.
+
 
 def build_store_buy(item_id: int, x: int = 0, y: int = 0,
                     target_id: int = OBJECT_INVALID) -> bytes:
@@ -2202,6 +2302,7 @@ def parse_store_open(body: bytes):
 # on item oids the caller already knows; listing the
 # inventory remains blocked on that record (shared
 # #41/#40). Nothing here is live-verified.
+
 
 def build_inventory_equip(item_id: int, slot: int,
                           creature_id: int = OBJECT_INVALID
@@ -2394,6 +2495,7 @@ def parse_inventory_equip_reply(body: bytes):
 # with the reply's index in the entry's FULL RepliesList
 # (pass 18 proved it live: a visible-position send lands one
 # slot early wherever a gated reply precedes it).
+
 
 def parse_dialog_replies_frame(body):
     """Parse a (20, 2) dialog-replies frame body (pass 19,
