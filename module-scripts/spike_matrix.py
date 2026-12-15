@@ -137,6 +137,18 @@ def build_rows(location, door_tag, resref="nw_goblin",
         ("22 inspect unfrozen",
          dict(action="inspect", target_tag="spike_goblin"),
          "done", "frozen=0"),
+        # Leg (f) remainder (pack-order point 5, 2026-12-15 desk
+        # audit): refusals bare + no state change. Row 20 covers
+        # nth past end; these cover give-unresolvable and garbage
+        # location on jump (not only spawn).
+        ("23 give unresolvable recipient",
+         dict(action="give", target_tag="spike_no_such_recipient",
+              message="1", param=item_resref),
+         "refused", "no such recipient: spike_no_such_recipient"),
+        ("24 jump garbage location",
+         dict(action="jump", actor_tag="spike_goblin",
+              location="garbage"),
+         "refused", "bad location: garbage"),
     ]
 
 
@@ -181,6 +193,18 @@ manual steps:
     to the recipient SetLocalInt guard (pack-order point 2).
   inspect nth=2: queue inspect param=2 on a duplicated world tag
     (e.g. Villager) and confirm the third match, not the first.
+  stale timed unfreeze (leg e): queue freeze param=2 on
+    spike_goblin, then immediately freeze with empty param
+    (indefinite re-freeze before expiry); wait past the 2 s expiry,
+    queue inspect and confirm frozen=1 (generation counter held);
+    then freeze param=0 and confirm frozen=0 on a paired inspect.
+  stuck give row (leg g): UPDATE bridge_action_queue
+    SET status='processing' WHERE id=<row15 id> before a module
+    restart with the recipient stack counted; after load it must
+    requeue and execute exactly once - done "(already given)",
+    stack unchanged, no duplicate. In the same run, one DM verb
+    (freeze or inspect) must execute with no stand-in actor
+    present (actor bypass set).
   then: python3 spike_matrix.py check <spike-db>""")
 
 
