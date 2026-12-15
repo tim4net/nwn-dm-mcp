@@ -177,6 +177,29 @@ def discover_spawn(baseline_oids, snap):
     return None
 
 
+def own_surface_ready(snap):
+    """Auto-stage preflight gate (#107): own oid AND area
+    landing must both surface before any leg/staging is
+    consumed - the 15:05 run burned staging on a dead
+    own surface (own=(unknown) oid=None)."""
+    return bool(snap and snap.get("own_oid")
+                and snap.get("landing"))
+
+
+def wait_own_surface(feed, stage_wait, poll_interval):
+    """Poll perception up to stage_wait for the own
+    surface; return the ready snapshot or the last one
+    seen (caller judges with own_surface_ready)."""
+    deadline = time.time() + stage_wait
+    snap = None
+    while True:
+        text, _ = feed.call("player_perception")
+        snap = parse_perception(text)
+        if own_surface_ready(snap) or time.time() >= deadline:
+            return snap
+        time.sleep(poll_interval)
+
+
 class Feed:
     def __init__(self, base):
         self.base = base.rstrip("/")
@@ -260,13 +283,20 @@ def main():
     # discovery is defined against this snapshot.
     baseline = None
     if a.auto_stage:
-        text, _ = feed.call("player_perception")
-        baseline = parse_perception(text)
+        baseline = wait_own_surface(feed, a.stage_wait,
+                                    a.poll_interval)
         print(f"auto-stage baseline: own={baseline['own_name']} "
               f"oid={baseline['own_oid'] and hex(baseline['own_oid'])} "
               f"landing={baseline['landing']} creatures="
               f"{[hex(c['oid']) for c in baseline['creatures']]} "
               f"repo={ {k: len(v) for k, v in baseline['repo'].items()} }")
+        if not own_surface_ready(baseline):
+            print("[INCOMPLETE] own-surface: own oid / landing "
+                  "never surfaced within --stage-wait; no "
+                  "walk/perceive staging consumed (#107). "
+                  "Reconnect until baseline own name/oid + "
+                  "landing verify, then re-fire.")
+            return 2
 
     walk_candidates = [tuple(a.walk_to)] if a.walk_to else []
     if not walk_candidates and a.auto_stage:

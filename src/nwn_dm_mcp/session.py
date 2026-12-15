@@ -1245,6 +1245,8 @@ class DMSession:
         self.event_config = None
         self.event_sink = None
         self.selected_character = None
+        self._selected_name = None
+        self._pinned_own_oid = None
         self._want_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -1384,6 +1386,8 @@ class DMSession:
         self.entry_timeline = deque(maxlen=64)
         self.first_stream_tick_at = None
         self.selected_character = None
+        self._selected_name = None
+        self._pinned_own_oid = None
         self._select_sent = False
         self._ifo_sent = False
         self._ifo_confirmed = False
@@ -1897,6 +1901,40 @@ class DMSession:
             self._world_traffic_at = now
         self._maybe_mark_in_world()
 
+    def _merge_characters(self, chars):
+        """Merge a (11, 02) vault list into self.characters
+        by resref instead of replacing it wholesale: a
+        partial/second list that omits the selected resref
+        must not erase the own name/oid surface (#107,
+        2026-12-15 baseline own=(unknown) oid=None)."""
+        by_resref = {resref.lower(): i for i, (name, resref)
+                     in enumerate(self.characters)}
+        for name, resref in chars:
+            key = resref.lower()
+            if key in by_resref:
+                self.characters[by_resref[key]] = (name, resref)
+            else:
+                by_resref[key] = len(self.characters)
+                self.characters.append((name, resref))
+            if self.selected_character \
+                    and key == self.selected_character.lower() \
+                    and not getattr(self, "_selected_name", None):
+                self._selected_name = name
+
+    def _own_name(self):
+        """Selected character display name: the name latched
+        at select/direct-load time wins, else the current
+        vault-list match for the selected resref."""
+        latched = getattr(self, "_selected_name", None)
+        if latched:
+            return latched
+        for name, resref in self.characters:
+            if self.selected_character \
+                    and resref.lower() \
+                    == self.selected_character.lower():
+                return name
+        return None
+
     def _roster_has_self(self) -> bool:
         """True when the roster names this session's selected
         character: proof that a (31, 03) push was ours, not
@@ -1904,15 +1942,11 @@ class DMSession:
         name for the selected resref; a direct-loaded
         character with no list entry cannot be matched this
         way and relies on the other evidence rules."""
-        if not self.selected_character:
-            return False
-        names = {name for name, resref in self.characters
-                 if resref.lower()
-                 == self.selected_character.lower()}
-        if not names:
+        own_name = self._own_name()
+        if not own_name:
             return False
         with self._state_lock:
-            return any(e.get("name") in names
+            return any(e.get("name") == own_name
                        for e in self.roster.values())
 
     def _maybe_mark_in_world(self):
@@ -2365,24 +2399,51 @@ class DMSession:
         entries.sort(key=lambda e: -e["object_id"])
         return entries
 
-    def _own_object_id(self):
-        """This seat's own game object id from the roster
-        (the entry whose name matches the selected
-        character), or None when the roster does not name
-        us yet."""
-        own_name = None
-        for name, resref in self.characters:
-            if self.selected_character \
-                    and resref.lower() \
-                    == self.selected_character.lower():
-                own_name = name
-                break
+    def _pin_own_object_id(self):
+        """Pin this seat own oid at in-world entry (ported
+        from the deployed tree, #107). PC oids are assigned
+        downward from 0x7fffffff in join order, so at OUR
+        entry the lowest roster oid carrying our name is us;
+        the pin may move DOWN for 60 s after entry (our own
+        roster entry arriving late), then locks so a later
+        same-named joiner cannot steal it."""
+        pinned = getattr(self, "_pinned_own_oid", None)
+        if pinned is not None and self.in_world_at \
+                and time.time() - self.in_world_at > 60:
+            return
+        own_name = self._own_name()
         if not own_name:
-            return None
-        for e in self.roster.values():
-            if e["name"] == own_name:
-                return e["object_id"]
-        return None
+            return
+        with self._state_lock:
+            matches = [e["object_id"]
+                       for e in self.roster.values()
+                       if e.get("name") == own_name]
+        if matches and (pinned is None
+                        or min(matches) < pinned):
+            self._pinned_own_oid = min(matches)
+
+    def _same_name_object_ids(self):
+        """Every roster oid carrying our character name,
+        sorted; >1 means a same-name duplicate is in-world
+        and the pinned own oid is a guess to surface, not
+        a settled fact."""
+        own_name = self._own_name()
+        if not own_name:
+            return []
+        with self._state_lock:
+            return sorted(e["object_id"]
+                          for e in self.roster.values()
+                          if e.get("name") == own_name)
+
+    def _own_object_id(self):
+        """Own game object id: pinned at entry, else lowest
+        same-name roster oid, else None."""
+        self._pin_own_object_id()
+        pinned = getattr(self, "_pinned_own_oid", None)
+        if pinned is not None:
+            return pinned
+        matches = self._same_name_object_ids()
+        return min(matches) if matches else None
 
     def _own_perceived_position(self):
         """Best own-feet position this seat can perceive,
@@ -2454,18 +2515,9 @@ class DMSession:
         NOT delivered: a continuous position feed and any
         own-position stream."""
         now = time.time()
-        own_name = None
-        for name, resref in self.characters:
-            if self.selected_character \
-                    and resref.lower() \
-                    == self.selected_character.lower():
-                own_name = name
-                break
-        own_oid = None
-        if own_name:
-            for e in self.roster.values():
-                if e["name"] == own_name:
-                    own_oid = e["object_id"]
+        own_name = self._own_name()
+        own_oid = self._own_object_id()
+        same_name_ids = self._same_name_object_ids()
         heard = []
         with self._state_lock:
             chat_entries = [dict(e) for e in self.chat_log]
@@ -2541,7 +2593,10 @@ class DMSession:
             "module": self.module,
             "own": {"name": own_name,
                     "resref": self.selected_character,
-                    "object_id": own_oid},
+                    "object_id": own_oid,
+                    "object_id_ambiguous":
+                        len(same_name_ids) > 1,
+                    "same_name_object_ids": same_name_ids},
             "area": (
                 {"resref": area["resref"],
                  "name": area["name"],
@@ -2626,7 +2681,7 @@ class DMSession:
                 chars = parse_character_list(
                     payload[off:off + total])
                 if chars:
-                    self.characters = chars
+                    self._merge_characters(chars)
                     self._maybe_select()
                 if not self._ifo_sent \
                         and not self._direct_load_sent \
@@ -2665,6 +2720,7 @@ class DMSession:
         if pick is None:
             return
         self.selected_character = pick[1]
+        self._selected_name = pick[0]
         self._send_data(0x4A, build_character_select(0, pick[1]))
         self._select_sent = True
         self._send_data(0x4A, DM_LOGIN_IFO)
@@ -2680,6 +2736,10 @@ class DMSession:
         the only DM entry path that works on this build,
         whose DM character list is empty by construction."""
         self.selected_character = resref
+        for name, listed in self.characters:
+            if listed.lower() == resref.lower():
+                self._selected_name = name
+                break
         self._send_data(0x4A, build_login_load_character(resref))
         self._direct_load_sent = True
         self._mark_entry_requested()
@@ -3033,6 +3093,8 @@ class PlayerSession(DMSession):
         super().__init__()
         self.characters = []
         self.selected_character = None
+        self._selected_name = None
+        self._pinned_own_oid = None
         self._want_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -3083,6 +3145,8 @@ class PlayerSession(DMSession):
         self._want_upload = upload_bic
         self.characters = []
         self.selected_character = None
+        self._selected_name = None
+        self._pinned_own_oid = None
         self._select_sent = False
         self._ifo_sent = False
         self._load_sent_at = None
@@ -4495,47 +4559,72 @@ class PlayerSession(DMSession):
                 "elapsed_s": round(time.time() - t0, 1),
                 "samples": samples}
 
-    def _current_area_oid(self):
-        """Latest area_object oid from the object stream,
-        or None. The entry sync carries one per area
-        entry, so latest seen_at is the current area;
-        older entries are areas already left."""
-        areas = [e for e in self.object_stream.values()
-                 if e.get("kind") == "area"]
-        if not areas:
-            return None, 0
-        latest = max(areas,
-                     key=lambda e: e.get("seen_at") or 0)
-        return latest["object_id"], len(areas)
+    def _drive_area_oid(self):
+        """Current area wire oid from the latest (4, 1)
+        ClientArea, masked to the small server oid, or
+        None. Perception area_object stream records are
+        NOT wire oids (0x1a560941-style) and must never be
+        used here: the DriveControl gate wants area+0x140
+        (Hall 0x1987 = (4,1) body+20 0x80001987 masked)."""
+        area = getattr(self, "current_area", None)
+        if area and area.get("area_oid") is not None:
+            return area["area_oid"] & 0x7FFFFFFF
+        return None
 
-    def drive_to(self, x, y, area_oid=None, word=0,
-                 byte1=0, byte2=0, timeout=30.0,
+    def _drive_position_sample(self, position_provider=None):
+        """Own position for drive direction/watch, or None.
+        Order: injected provider; object-stream own entry;
+        shout echo only when non-(0,0,0) (the echo tail is
+        a known-invalid witness at origin, #107); (4,1)
+        landing last. Exact (0,0,0) is unknown."""
+        if position_provider is not None:
+            pos = position_provider()
+            if pos is None:
+                return None
+            xyz = tuple(float(v) for v in pos)
+            return xyz if xyz != (0.0, 0.0, 0.0) else None
+        perceived = self._own_perceived_position()
+        if perceived and perceived[1] == "object_stream":
+            return perceived[0]
+        echo = self._echo_position(
+            f"pcpos-{int(time.time() * 1000) % 100000000}")
+        if echo is not None and tuple(echo) != (0.0, 0.0, 0.0):
+            return tuple(echo)
+        if perceived:
+            return perceived[0]
+        return None
+
+    def drive_to(self, x, y, area_oid=None, word=None,
+                 byte1=0, byte2=1, timeout=30.0,
                  arrive_radius=1.0, position_provider=None,
-                 poll_s=2.0, stuck_after=6.0):
-        """DriveControl (6, 0x1D): queue action 51, which
-        AIActionDrive executes server-side (SetPosition
-        at walk/run rate, re-queues) - unlike WalkTo
-        (6, 1), whose queued MoveToPoint starves awaiting
-        client locomotion on a protocol seat (live-fired
-        stuck 2026-12-11; INTERACT.md WalkTo + DriveControl
-        pins). Handler gates: creature+0x8a4 == 0, the
-        OBJECTID must equal the creature's current area
-        oid, creature+0xec == 1 - a wrong area oid queues
-        NOTHING, silently, so area_oid resolves from the
-        latest area_object stream record when not given
-        and refuses to fire when none has been seen
-        (never guess an oid into a silent-drop gate).
-        word (12-bit) / byte1 / byte2 meanings are
-        unpinned; zeroed is the first live discriminator
-        and the default. Out-of-range values raise
-        instead of truncating. Same arrival watch and
-        result shape as move_to, plus area_oid /
-        area_source / word / byte1 / byte2 so the fire
-        is auditable seat-side. Not yet live-fired."""
+                 poll_s=2.0, stuck_after=6.0, resend_s=0.25):
+        """DriveControl (6, 0x1D) locomotion to (x, y) -
+        LIVE-PROVEN form (2026-12-12, c47c3fa; ported to
+        main #107 after the pre-live discriminator form
+        shipped here and could not locomote): FLOATs are a
+        unit DIRECTION vector, WORD(12) is heading degrees
+        x10, byte1=0 / byte2=1 engages locomotion (byte2=0
+        queues+executes action 51 with NO locomotion),
+        sends stream ~4 Hz with direction/heading
+        recomputed from the latest sample, AbortDriveControl
+        always at the end. Handler gates: creature+0x8a4
+        == 0, OBJECTID == current area oid exactly,
+        creature+0xec == 1; a wrong oid queues NOTHING
+        silently. Area oid: explicit arg, else the latest
+        (4,1) ClientArea oid masked, else refuse - never a
+        perception area_object record. word/byte1/byte2
+        are discriminator overrides only (defaults:
+        computed heading, 0, 1); out-of-range raises.
+        No start position raises before firing: no blind
+        direction, no stuck-at-origin verdict. Result is
+        the move_to shape plus area_oid / area_source /
+        word / byte1 / byte2 / sends."""
         self._check_in_world("drive")
         for name, val, hi in (("word", word, 0xFFF),
                               ("byte1", byte1, 0xFF),
                               ("byte2", byte2, 0xFF)):
+            if val is None and name == "word":
+                continue
             if not isinstance(val, int) \
                     or not 0 <= val <= hi:
                 raise SessionError(
@@ -4543,40 +4632,75 @@ class PlayerSession(DMSession):
                     f"0..{hi} (got {val!r}); refusing to "
                     "truncate into the wire field")
         if area_oid is None:
-            area_oid, n_areas = self._current_area_oid()
+            area_oid = self._drive_area_oid()
             if area_oid is None:
                 raise SessionError(
-                    "drive: no area_object record seen on "
-                    "this session, so the current area oid "
-                    "is unknown - pass area_oid explicitly. "
-                    "The DriveControl gate requires the "
-                    "exact current area oid; a wrong one "
-                    "queues nothing, silently.")
-            area_source = (
-                f"latest area_object record "
-                f"({n_areas} area(s) seen)")
+                    "drive: current area oid unknown - no "
+                    "(4,1) ClientArea seen and no explicit "
+                    "area_oid. The DriveControl gate needs "
+                    "the exact small server area oid; "
+                    "perception area_object records are not "
+                    "wire oids and a wrong oid queues "
+                    "nothing, silently.")
+            area_source = "(4,1) ClientArea area_oid masked"
         else:
             area_source = "explicit"
         dest = (float(x), float(y), 0.0)
+        start = self._drive_position_sample(position_provider)
+        if start is None:
+            raise SessionError(
+                "drive: own position unknown (no object-"
+                "stream own entry, shout echo absent or "
+                "(0,0,0), no (4,1) landing) - refusing to "
+                "fire a blind direction or report a "
+                "stuck-at-origin verdict")
+        import math
+
+        def heading_of(pos):
+            return int(round(math.degrees(math.atan2(
+                dest[1] - pos[1], dest[0] - pos[0])) * 10)) % 3600
+
+        state = {"pos": start, "stop": False, "sends": 0}
+
+        def sender():
+            while not state["stop"]:
+                pos = state["pos"] or start
+                dx, dy = dest[0] - pos[0], dest[1] - pos[1]
+                norm = math.hypot(dx, dy)
+                if norm > 1e-6:
+                    self._raw_queue.put(
+                        build_input_drive_control(
+                            dx / norm, dy / norm, area_oid,
+                            word=(word if word is not None
+                                  else heading_of(pos)),
+                            byte1=byte1, byte2=byte2))
+                    state["sends"] += 1
+                time.sleep(resend_s)
 
         def sample():
-            if position_provider is not None:
-                p = position_provider()
-                return tuple(p) if p is not None else None
-            return self._echo_position(
-                f"pcpos-{int(time.time() * 1000) % 100000000}")
+            pos = self._drive_position_sample(
+                position_provider)
+            if pos is not None:
+                state["pos"] = pos
+            return pos
 
-        start = sample()
-        self._raw_queue.put(build_input_drive_control(
-            dest[0], dest[1], area_oid, word=word,
-            byte1=byte1, byte2=byte2))
-        res = self._watch_movement(
-            dest, start, sample, timeout, arrive_radius,
-            poll_s, stuck_after)
+        thread = threading.Thread(target=sender, daemon=True)
+        thread.start()
+        try:
+            res = self._watch_movement(
+                dest, start, sample, timeout, arrive_radius,
+                poll_s, stuck_after)
+        finally:
+            state["stop"] = True
+            thread.join(timeout=2.0)
+            self._raw_queue.put(
+                build_input_abort_drive_control())
         res.update({"area_oid": area_oid,
                     "area_source": area_source,
-                    "word": word, "byte1": byte1,
-                    "byte2": byte2})
+                    "word": (word if word is not None
+                             else heading_of(start)),
+                    "byte1": byte1, "byte2": byte2,
+                    "sends": state["sends"]})
         return res
 
     def drive_abort(self):
@@ -4813,7 +4937,7 @@ class PlayerSession(DMSession):
                 chars = parse_character_list(
                     payload[off:off + total])
                 if chars:
-                    self.characters = chars
+                    self._merge_characters(chars)
                 if self._want_upload is not None \
                         and not self._upload_sent:
                     # Creation: the list message (empty or
@@ -4863,6 +4987,7 @@ class PlayerSession(DMSession):
         if pick is None:
             return
         self.selected_character = pick[1]
+        self._selected_name = pick[0]
         self._send_data(0x4A, build_character_select(0, pick[1]))
         self._select_sent = True
         # The direct server-vault load (02, 11) is the door

@@ -133,64 +133,159 @@ def main():
                      position_provider=lambda: None)
     assert res["outcome"] == "unverifiable", res
 
-    # drive_to: area oid resolves from the latest
-    # area_object record; zeroed word/bytes on the wire
+    # drive_to LIVE form (#107): direction unit vector +
+    # heading word + byte2=1 streamed, abort last; area
+    # oid from (4,1) current_area masked, NEVER from a
+    # perception area_object record (planted 0x2222 below
+    # must be ignored in favour of 0x80001987 -> 0x1987)
     s4 = PlayerSession()
     s4.state = "in-world"
     s4.object_stream = {
-        0x1111: {"object_id": 0x1111, "kind": "area",
-                 "seen_at": 100.0},
         0x2222: {"object_id": 0x2222, "kind": "area",
                  "seen_at": 200.0},
-        0x3333: {"object_id": 0x3333, "kind": "creature",
-                 "seen_at": 300.0},
     }
-    path = iter([(0.0, 0.0, 0.0), (2.0, 0.0, 0.0),
-                 (3.9, 0.0, 0.0)])
-    res = s4.drive_to(4.0, 0.0, timeout=10.0, poll_s=0.02,
-                      stuck_after=5.0,
+    s4.current_area = {"resref": "hall", "name": "Hall",
+                       "position": (50.0, 30.0, 0.0),
+                       "facing": 0.0,
+                       "area_oid": 0x80001987,
+                       "received_at": 0.0}
+    path = iter([(50.0, 30.0, 0.0), (52.0, 30.0, 0.0),
+                 (53.9, 30.0, 0.0)])
+    res = s4.drive_to(54.0, 30.0, timeout=10.0, poll_s=0.02,
+                      stuck_after=5.0, resend_s=0.01,
                       position_provider=lambda: next(
                           path, None))
     assert res["outcome"] == "arrived", res
-    assert res["area_oid"] == 0x2222, res
-    assert "latest area_object" in res["area_source"], res
-    sent = s4._raw_queue.get_nowait()
-    check_message(sent, 0x06, 0x1D)
-    body = sent[7:]
-    (area,) = struct.unpack_from("<I", body, 8)
-    assert area == 0x2222, hex(area)
-    assert body[12:] == b"\x00\x00\x00\x00", body.hex()
+    assert res["area_oid"] == 0x1987, res
+    assert "(4,1)" in res["area_source"], res
+    assert res["byte2"] == 1 and res["byte1"] == 0, res
+    assert res["word"] == 0, res  # due east: heading 0.0 deg
+    assert res["sends"] >= 1, res
+    queued = []
+    while not s4._raw_queue.empty():
+        queued.append(s4._raw_queue.get_nowait())
+    drives = [m for m in queued if m[2] == 0x1D]
+    assert len(drives) == res["sends"], (len(drives), res)
+    for sent in drives:
+        check_message(sent, 0x06, 0x1D)
+        body = sent[7:]
+        fx, fy = struct.unpack_from("<ff", body, 0)
+        (area,) = struct.unpack_from("<I", body, 8)
+        # direction, not destination: unit east vector
+        assert (round(fx, 3), round(fy, 3)) == (1.0, 0.0), body.hex()
+        assert area == 0x1987, hex(area)
+        assert body[13] == 0 and body[14] == 1, body.hex()
+    check_message(queued[-1], 0x06, 0x21)  # abort always last
 
-    # drive_to: no area record -> refuse, nothing queued
-    # (a guessed oid would queue nothing server-side,
-    # silently)
+    # heading word: due north = 90.0 deg x10 = 900 = 0x384
+    s4b = PlayerSession()
+    s4b.state = "in-world"
+    res = s4b.drive_to(50.0, 34.0, area_oid=0x1987,
+                       timeout=0.2, poll_s=0.02,
+                       stuck_after=0.1, resend_s=0.01,
+                       position_provider=lambda: (50.0, 30.0, 0.0))
+    assert res["word"] == 900, res
+    sent = s4b._raw_queue.get_nowait()
+    body = sent[7:]
+    fx, fy = struct.unpack_from("<ff", body, 0)
+    assert (round(fx, 3), round(fy, 3)) == (0.0, 1.0), body.hex()
+    assert body[12] == 0x38 and body[15] == 0x40, body.hex()
+
+    # drive_to: no explicit oid and no (4,1) -> refuse,
+    # nothing queued, even with an area_object record
+    # present (it is not a wire oid)
     s5 = PlayerSession()
     s5.state = "in-world"
+    s5.object_stream = {
+        0x2222: {"object_id": 0x2222, "kind": "area",
+                 "seen_at": 200.0}}
     try:
-        s5.drive_to(4.0, 0.0, timeout=0.2, poll_s=0.02,
-                    position_provider=lambda: (0, 0, 0))
+        s5.drive_to(54.0, 30.0, timeout=0.2, poll_s=0.02,
+                    position_provider=lambda: (50.0, 30.0, 0.0))
         raise AssertionError("drive_to fired blind")
     except SessionError as e:
-        assert "area_oid" in str(e), e
+        assert "area oid" in str(e), e
     assert s5._raw_queue.empty()
+
+    # drive_to: zero position sample rejected - no blind
+    # direction, no stuck-at-origin verdict, nothing queued
+    s5b = PlayerSession()
+    s5b.state = "in-world"
+    try:
+        s5b.drive_to(54.0, 30.0, area_oid=0x1987,
+                     timeout=0.2, poll_s=0.02,
+                     position_provider=lambda: (0.0, 0.0, 0.0))
+        raise AssertionError("drive_to fired from origin")
+    except SessionError as e:
+        assert "own position unknown" in str(e), e
+    assert s5b._raw_queue.empty()
 
     # drive_to: explicit area oid + out-of-range word
     # raises instead of truncating
     s6 = PlayerSession()
     s6.state = "in-world"
     try:
-        s6.drive_to(4.0, 0.0, area_oid=0x2222, word=0x1000,
-                    position_provider=lambda: (0, 0, 0))
+        s6.drive_to(54.0, 30.0, area_oid=0x2222, word=0x1000,
+                    position_provider=lambda: (50.0, 30.0, 0.0))
         raise AssertionError("word truncated silently")
     except SessionError as e:
         assert "word" in str(e), e
     assert s6._raw_queue.empty()
-    res = s6.drive_to(1.0, 0.0, area_oid=0x2222,
+    res = s6.drive_to(51.0, 30.0, area_oid=0x2222,
                       timeout=0.2, poll_s=0.02,
-                      stuck_after=0.1,
-                      position_provider=lambda: (0.0, 0.0, 0.0))
+                      stuck_after=0.1, resend_s=0.01,
+                      position_provider=lambda: (50.0, 30.0, 0.0))
     assert res["area_source"] == "explicit", res
+    assert res["sends"] >= 1, res
     check_message(s6._raw_queue.get_nowait(), 0x06, 0x1D)
+    while not s6._raw_queue.empty():
+        last = s6._raw_queue.get_nowait()
+    check_message(last, 0x06, 0x21)
+
+    # own surface latch (#107): list replaced after select
+    # must not erase own name/oid; merge keeps the entry
+    s7 = PlayerSession()
+    s7.characters = [("Hero", "hero"), ("Alt", "alt")]
+    s7.selected_character = "hero"
+    s7._selected_name = "Hero"
+    s7.roster = {0x7FFFFFFF: {"name": "Hero",
+                              "object_id": 0x7FFFFFFF,
+                              "seen_at": 0.0}}
+    s7._merge_characters([("Someone Else", "other")])
+    assert ("Hero", "hero") in s7.characters, s7.characters
+    assert s7._own_name() == "Hero"
+    assert s7._own_object_id() == 0x7FFFFFFF
+    snap = s7.perception_snapshot()
+    assert snap["own"]["name"] == "Hero", snap["own"]
+    assert snap["own"]["object_id"] == 0x7FFFFFFF, snap["own"]
+    assert snap["own"]["object_id_ambiguous"] is False
+
+    # own pin: lowest same-name oid wins, may move down
+    # inside 60 s, never stolen after the window; the
+    # ambiguity surfaces in perception
+    import time as _time
+    s8 = PlayerSession()
+    s8.characters = [("Hero", "hero")]
+    s8.selected_character = "hero"
+    s8._selected_name = "Hero"
+    s8.in_world_at = _time.time()
+    s8.roster = {
+        0x7FFFFFFF: {"name": "Hero",
+                     "object_id": 0x7FFFFFFF, "seen_at": 0.0},
+        0x7FFFFFFE: {"name": "Hero",
+                     "object_id": 0x7FFFFFFE, "seen_at": 0.0},
+    }
+    assert s8._own_object_id() == 0x7FFFFFFE
+    snap = s8.perception_snapshot()
+    assert snap["own"]["object_id_ambiguous"] is True, snap["own"]
+    assert snap["own"]["same_name_object_ids"] == \
+        [0x7FFFFFFE, 0x7FFFFFFF], snap["own"]
+    # later same-name joiner (lower oid) after 60 s: no steal
+    s8.in_world_at = _time.time() - 61
+    s8.roster[0x7FFFFFFD] = {"name": "Hero",
+                             "object_id": 0x7FFFFFFD,
+                             "seen_at": 0.0}
+    assert s8._own_object_id() == 0x7FFFFFFE
 
     # drive_abort queues (6, 0x21)
     s6.drive_abort()
