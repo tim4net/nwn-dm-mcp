@@ -39,11 +39,30 @@ GAP = not built / not deployed.
    DM seat while a protocol seat watched the Hall produced no (5,1)
    entry for Merrick; the DM's shouts are not heard by the DM session's
    own roster path either. DM roster is cleartext poll only.
-4. **DM bridge actions refused — BROKEN (module side).** dm_spawn /
-   dm_jump queue rows the current module build's bridge consumer refuses
-   ("unknown action", rows 170/171). The consumer's verb set is exactly
-   move / speak / follow / wait / attack. Growing the consumer is what
-   unlocks DM jump/spawn (and the Eltharion riverbank regroup).
+4. **Bridge move/jump do not relocate player PCs — BROKEN (module
+   side; nwn-dm-mcp #27).** Supersedes the Dec 6 "unknown action"
+   note: the consumer grew (pack 65c83fc2 carries jump, inspect,
+   spawn), so jump/spawn rows are accepted now — but move/jump rows
+   for a PC actor_tag report `done` while the PC never changes area
+   or position (witnessed twice, tags RGX_IRONHELM and RGX_PC1;
+   heartbeat/exit saves keep writing the pre-jump Hall spot), and
+   actor-tag resolution is intermittent (a jump-to-object row was
+   REFUSED "no stand-in in world (tag RGX_PC1)" while the PC was
+   connected and in-world). Desk work (INTERACT.md thirteenth pass):
+   the consumer marks `done` at AssignCommand time and never
+   verifies the landing; the deployed jump verb's source is in no
+   branch (rougaroux PR #30 adds inspect/spawn only — the jump verb
+   entered at pack time); per docs/tester-ops.md it uses
+   ActionJumpToLocation/ActionJumpToObject (back-of-queue), while
+   the proven in-play teleport (rgx_a1_teleport, runs #58–#65)
+   resolves the PC by GetFirstPC iteration and uses JumpToLocation
+   (top-of-queue, nwscript.nss). Tool-side half shipped:
+   dm_jump now queues a follow-up inspect row for the actor tag,
+   whose RESULT: payload is the landing verdict
+   (tests/test_dm_jump.py). Consumer fix specified, not yet
+   applied: resolve PC actors by PC iteration + GetTag match, use
+   JumpToLocation/JumpToObject, keep done=issued. Blocks run #94
+   T3/L2 and the #9 regroup jump.
 
 ## Built, not yet proven live
 
