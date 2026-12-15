@@ -67,3 +67,162 @@ def test_attack_and_loot_legs_use_proven_verbs():
     assert '"player_attack"' in src
     assert "repository_move" in src
     assert "0x7F000000" in src
+
+
+def _load_capstone():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "capstone_session", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+PERCEPTION_BASE = """Perception for the player session (srv, module: m), state in-world.
+Own character: Hero (resref hero, object 0x7fffffff). Own position is not streamed.
+Current area: Hall (hall), landing (54.49, 34.0, 0.0), announced 9 s ago.
+Characters in-world (2):
+- Hero (object 0x7fffffff, class 3, reported 9 s ago)
+- Other PC (object 0x7ffffffe, class 3, reported 9 s ago)
+Object stream (LIVE):
+- Hero object 0x7fffffff (creature) @ (54.49, 34.0) - updated 1 s ago
+- object 0x7bd60555 (area) (no position reported) - updated 1 s ago
+Repository items [C container] (1, 2 s ago):
+- item 8512 'Helm' grid (0, 1) base_item 10
+Repository items [M store] (1, 2 s ago):
+- item 9001 'Torch' grid (1, 0) base_item 11
+"""
+
+
+def test_parse_perception_and_discover_spawn():
+    cap = _load_capstone()
+    snap = cap.parse_perception(PERCEPTION_BASE)
+    assert snap["own_name"] == "Hero"
+    assert snap["own_oid"] == 0x7FFFFFFF
+    assert snap["landing"] == (54.49, 34.0)
+    assert snap["repo"] == {"C": [8512], "M": [9001]}
+    base = {c["oid"] for c in snap["creatures"]}
+    assert cap.discover_spawn(base, snap) is None
+    later = cap.parse_perception(
+        PERCEPTION_BASE
+        + "- Goblin object 0x00007bd6 (creature) @ (57.0, 35.0)"
+          " - updated 1 s ago\n"
+        + "- Other PC object 0x7ffffffe (creature) @ (55.0, 34.0)"
+          " - updated 1 s ago\n")
+    spawn = cap.discover_spawn(base, later)
+    assert spawn["oid"] == 0x7BD6 and spawn["label"] == "Goblin"
+
+
+def _fake_feed(handler):
+    import http.server
+    import json
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(n) or b"{}")
+            assert req["tool"].startswith("player_"), req
+            text = handler(req["tool"], req.get("args") or {})
+            body = json.dumps(
+                {"text": text, "is_error": False}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def test_auto_stage_single_run_all_legs_pass():
+    state = {"walked": False, "looted": False}
+
+    def handler(tool, args):
+        if tool == "player_status":
+            return "Player session state: in-world (phase: in-world)"
+        if tool == "player_drive":
+            assert (args["x"], args["y"]) == (57.49, 34.0), args
+            state["walked"] = True
+            return "Drive outcome: arrived at target"
+        if tool == "player_perception":
+            text = PERCEPTION_BASE
+            if state["walked"]:
+                text += ("- Goblin object 0x00007bd6 (creature)"
+                         " @ (57.0, 35.0) - updated 1 s ago\n")
+            if state["looted"]:
+                text += ("Repository items [R inventory]"
+                         " (1, 1 s ago):\n"
+                         "- item 8512 'Helm' grid (0, 0)"
+                         " base_item 10\n")
+            return text
+        if tool == "player_attack":
+            assert args["object_id"] == 0x7BD6, args
+            return "Attack queued\nQueue witness: mask 0x42"
+        if tool == "player_inventory":
+            if args["action"] == "repository_move":
+                assert args["item_id"] == 8512, args
+                assert args["repository_id"] == 0x7F000000
+                state["looted"] = True
+                return "Repository move sent\nReply (12, 9) ok"
+            return "GuiInventory sent"
+        if tool == "player_store":
+            assert args["item_id"] == 9001, args
+            return "Store buy sent\nConfirm reply (7, 3) gold=9"
+        if tool == "player_chat":
+            return "Hero has died."
+        if tool in ("player_respawn", "player_connect"):
+            return "respawned in-world"
+        raise AssertionError(tool)
+
+    srv = _fake_feed(handler)
+    try:
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--feed",
+             f"http://127.0.0.1:{srv.server_address[1]}",
+             "--auto-stage", "--allow-death",
+             "--spawn-wait", "2", "--stage-wait", "2",
+             "--death-wait", "2", "--poll-interval", "0.05"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        srv.shutdown()
+    assert out.returncode == 0, out.stdout + out.stderr
+    for leg in ("enter", "walk", "perceive-spawn", "attack",
+                "loot-open", "loot-take", "loot-inventory",
+                "store-buy", "die", "respawn"):
+        assert f"[PASS] {leg}" in out.stdout, out.stdout
+    assert "CAPSTONE PASS" in out.stdout
+
+
+def test_auto_stage_undiscovered_legs_incomplete():
+    def handler(tool, args):
+        if tool == "player_status":
+            return "Player session state: in-world"
+        if tool == "player_drive":
+            return "Drive outcome: arrived"
+        if tool == "player_perception":
+            # No spawn, no container, no store ever surfaces.
+            return PERCEPTION_BASE.split("Repository items")[0]
+        raise AssertionError(tool)
+
+    srv = _fake_feed(handler)
+    try:
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--feed",
+             f"http://127.0.0.1:{srv.server_address[1]}",
+             "--auto-stage", "--spawn-wait", "0.2",
+             "--stage-wait", "0.2", "--poll-interval", "0.05"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        srv.shutdown()
+    assert out.returncode == 2, out.stdout + out.stderr
+    assert "INCOMPLETE" in out.stdout
+    for leg in ("perceive-spawn", "attack", "loot",
+                "inventory-store", "die-respawn"):
+        assert leg in out.stdout.split("INCOMPLETE")[1]
+    assert "CAPSTONE PASS" not in out.stdout

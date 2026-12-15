@@ -16,15 +16,41 @@ silently skipped into a PASS. Step 3 spawn perception (#39) and
 step 5 loot take (#41, repository_move to OBJECT_INVALID) both
 closed live 2026-12-15; every leg now has an individual live
 witness and the frontier is one seat through all legs in a single
-run on a current deployed tree (#24). Residuals: #90; targeted
-heal-kit use (#42) is not a leg yet (use_item discards target).
+run on a current deployed tree (#24, closed 2026-12-15: deployed-
+only tools ported PR #98, main fe4428d at staging time).
+
+Single-run staging (--auto-stage, added 2026-12-15 Lane C): the
+operator no longer has to pre-harvest oids by hand between legs,
+which is what made every earlier run stop at INCOMPLETE. With
+--auto-stage the script stages each leg from the seat's OWN
+perception, in one process, in leg order:
+
+  walk      own streamed position (or area landing) + --walk-offset
+  perceive  baseline creature oids are snapshotted BEFORE the walk;
+            the first NEW creature oid streamed after arrival
+            (not own, not a roster PC) is the post-arrival spawn
+  attack    that discovered spawn oid (no bought oid)
+  loot      first item in the [C container] repository section of
+            perception; if C items already surfaced the container
+            is already open, else --loot-container-id opens it and
+            perception is re-read for the item. After the take,
+            inventory GUI close+open forces a full [R] re-send and
+            the item must appear there.
+  store     first item in the [M store] repository section. A store
+            must already be open server-side (dialog/script; there
+            is no client open verb), so if no M section surfaces
+            within --stage-wait the leg is INCOMPLETE, named.
+  die       still operator-staged (--allow-death): no player kill
+            verb exists, so a lethal encounter is staged in-world
+            and the script waits for death text, then respawns.
+
+Explicit --walk-to / --spawn-name / --*-id arguments always win
+over discovery, so a fully hand-staged run behaves as before.
 
 Usage (dry run first -- prints the plan, touches nothing):
   capstone_session.py --dry-run
-  capstone_session.py --feed http://127.0.0.1:8800 \
-      --walk-to X Y --spawn-name NAME --attack-target-id OID \
-      --loot-container-id OID --loot-item-id OID \
-      --store-item-id OID [--allow-death]
+  capstone_session.py --feed http://127.0.0.1:8797 --auto-stage \
+      [--loot-container-id OID] [--allow-death]
 
 --allow-death is required for the die/respawn leg: it sends no kill
 verb (there is none player-side); the operator stages a lethal
@@ -34,6 +60,7 @@ the run stops before that leg and reports INCOMPLETE, not PASS.
 """
 import argparse
 import json
+import re
 import sys
 import time
 import urllib.request
@@ -50,7 +77,7 @@ ALLOWED = {
 STEPS = [
     ("enter", "player_connect placed in-world",
      "entry / limbo (fixed 2026-12-12/13)"),
-    ("walk", "player_move arrival delta witnessed",
+    ("walk", "player_drive arrival witnessed (native DriveControl)",
      "native walking (DriveControl; bridge-backed move = FAIL)"),
     ("perceive-spawn", "post-arrival spawn visible in perception",
      "perceive spawned creatures (issue #39, closed live 2026-12-15)"),
@@ -63,6 +90,76 @@ STEPS = [
     ("die-respawn", "death text, player_respawn, alive re-entry",
      "death + respawn (issue #43, closed)"),
 ]
+
+_OWN_RE = re.compile(
+    r"Own character: (.+?) \(resref .*?, object "
+    r"(0x[0-9a-fA-F]+|\?)\)")
+_LANDING_RE = re.compile(
+    r"landing \((-?[\d.]+), (-?[\d.]+),")
+_CHAR_RE = re.compile(
+    r"^- .+ \(object (0x[0-9a-fA-F]+), class ", re.M)
+_OBJ_RE = re.compile(
+    r"^- (?:(.+?) )?object (0x[0-9a-fA-F]+) \((\w+)\)"
+    r"(?: @ \((-?[\d.]+), (-?[\d.]+)\))?", re.M)
+_REPO_HEAD_RE = re.compile(
+    r"^Repository items \[(\w) [^\]]+\] \(\d+,", re.M)
+_REPO_ITEM_RE = re.compile(r"^- item (0x[0-9a-fA-F]+|\d+)", re.M)
+
+
+def parse_perception(text):
+    """Seat-visible staging facts from player_perception text.
+
+    Returns dict: own_name, own_oid, landing (x, y) or None,
+    character_oids (roster PCs), creatures [{label, oid, pos}],
+    repo {tag: [item_oid, ...]} for the [C]/[R]/[M]/[I]
+    repository sections. Pure text parse -- unit-tested against
+    the exact line shapes server.py emits.
+    """
+    out = {"own_name": None, "own_oid": None, "landing": None,
+           "character_oids": set(), "creatures": [], "repo": {}}
+    m = _OWN_RE.search(text or "")
+    if m:
+        out["own_name"] = m.group(1)
+        if m.group(2) != "?":
+            out["own_oid"] = int(m.group(2), 16)
+    m = _LANDING_RE.search(text or "")
+    if m:
+        out["landing"] = (float(m.group(1)), float(m.group(2)))
+    out["character_oids"] = {
+        int(h, 16) for h in _CHAR_RE.findall(text or "")}
+    for label, oid, kind, x, y in _OBJ_RE.findall(text or ""):
+        if kind != "creature":
+            continue
+        out["creatures"].append({
+            "label": label or None, "oid": int(oid, 16),
+            "pos": (float(x), float(y)) if x else None})
+    # Repository sections: items belong to the most recent
+    # [tag label] header above them.
+    tag = None
+    for line in (text or "").splitlines():
+        hm = _REPO_HEAD_RE.match(line)
+        if hm:
+            tag = hm.group(1)
+            out["repo"].setdefault(tag, [])
+            continue
+        if line.startswith("Repository items ("):
+            tag = None  # untagged fallback section: unusable
+            continue
+        im = _REPO_ITEM_RE.match(line)
+        if im and tag:
+            out["repo"][tag].append(int(im.group(1), 0))
+    return out
+
+
+def discover_spawn(baseline_oids, snap):
+    """First post-arrival creature: streamed now, absent from the
+    pre-walk baseline, not own character, not a roster PC."""
+    for c in snap["creatures"]:
+        if (c["oid"] not in baseline_oids
+                and c["oid"] != snap["own_oid"]
+                and c["oid"] not in snap["character_oids"]):
+            return c
+    return None
 
 
 class Feed:
@@ -90,7 +187,14 @@ def check(name, ok, evidence, row):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--feed", default="http://127.0.0.1:8800")
+    ap.add_argument("--auto-stage", action="store_true",
+                    help="stage walk/spawn/attack/loot/store from "
+                         "the seat own perception in one run")
     ap.add_argument("--walk-to", nargs=2, type=float, metavar=("X", "Y"))
+    ap.add_argument("--walk-offset", nargs=2, type=float,
+                    default=(3.0, 0.0), metavar=("DX", "DY"),
+                    help="auto-stage walk target offset from own "
+                         "streamed position / landing")
     ap.add_argument("--spawn-name",
                     help="name/tag text the post-arrival spawn must "
                          "show in player_perception")
@@ -101,6 +205,11 @@ def main():
     ap.add_argument("--store-item-id", type=int)
     ap.add_argument("--allow-death", action="store_true")
     ap.add_argument("--spawn-wait", type=float, default=60.0)
+    ap.add_argument("--stage-wait", type=float, default=30.0,
+                    help="seconds to wait for loot/store repository "
+                         "sections to surface under --auto-stage")
+    ap.add_argument("--death-wait", type=float, default=None)
+    ap.add_argument("--poll-interval", type=float, default=5.0)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
@@ -108,10 +217,16 @@ def main():
         for name, what, row in STEPS:
             print(f"step {name}: {what}  [{row}]")
         print("allowlist (no DM/bridge verbs):", ", ".join(sorted(ALLOWED)))
+        print("single-run staging: --auto-stage discovers walk "
+              "target, post-arrival spawn, attack/loot/store oids "
+              "from player_perception; --allow-death stages die/"
+              "respawn. Unstaged/undiscovered legs = INCOMPLETE "
+              "(exit 2), never PASS.")
         return 0
 
     feed = Feed(a.feed)
     results = []
+    unstaged = []
 
     text, err = feed.call("player_status")
     if not err and "in-world" in text:
@@ -122,20 +237,45 @@ def main():
         text, err = feed.call("player_connect")
         results.append(check("enter", not err,
                              text.splitlines()[:1], STEPS[0][2]))
-    unstaged = []
+    if not results[-1]:
+        print("CAPSTONE FAIL at enter; no leg can stage.")
+        return 1
 
-    if not a.walk_to:
+    # Baseline perception BEFORE the walk: auto-stage spawn
+    # discovery is defined against this snapshot.
+    baseline = None
+    if a.auto_stage:
+        text, _ = feed.call("player_perception")
+        baseline = parse_perception(text)
+        print(f"auto-stage baseline: own={baseline['own_name']} "
+              f"oid={baseline['own_oid'] and hex(baseline['own_oid'])} "
+              f"landing={baseline['landing']} creatures="
+              f"{[hex(c['oid']) for c in baseline['creatures']]} "
+              f"repo={ {k: len(v) for k, v in baseline['repo'].items()} }")
+
+    walk_to = a.walk_to
+    if not walk_to and a.auto_stage:
+        own_pos = None
+        for c in baseline["creatures"]:
+            if c["oid"] == baseline["own_oid"] and c["pos"]:
+                own_pos = c["pos"]
+        base = own_pos or baseline["landing"]
+        if base:
+            walk_to = (base[0] + a.walk_offset[0],
+                       base[1] + a.walk_offset[1])
+            print(f"auto-stage walk target {walk_to} "
+                  f"(from {'own position' if own_pos else 'landing'} "
+                  f"{base} + offset {tuple(a.walk_offset)})")
+    if not walk_to:
         unstaged.append("walk")
     else:
         # Native walk is DriveControl (player_drive, PR #93);
         # player_move on a bridge-configured seat is rescue.
         text, err = feed.call(
-            "player_drive",
-            {"x": a.walk_to[0], "y": a.walk_to[1]})
+            "player_drive", {"x": walk_to[0], "y": walk_to[1]})
         if err and "unknown" in text.lower():
             text, err = feed.call(
-                "player_move",
-                {"x": a.walk_to[0], "y": a.walk_to[1]})
+                "player_move", {"x": walk_to[0], "y": walk_to[1]})
             bridged = "via the module bridge" in text
             results.append(check(
                 "walk", not err and not bridged
@@ -148,16 +288,21 @@ def main():
                 "walk",
                 not err and "Drive outcome: arrived" in text,
                 text.splitlines()[:1], STEPS[1][2]))
-    if not a.spawn_name:
-        unstaged.append("perceive-spawn")
-    else:
+
+    spawn = None
+    if a.spawn_name:
         seen, deadline = False, time.time() + a.spawn_wait
         while time.time() < deadline:
             text, _ = feed.call("player_perception")
             if a.spawn_name.lower() in text.lower():
                 seen = True
+                snap = parse_perception(text)
+                for c in snap["creatures"]:
+                    if c["label"] and (a.spawn_name.lower()
+                                       in c["label"].lower()):
+                        spawn = c
                 break
-            time.sleep(5)
+            time.sleep(a.poll_interval)
         results.append(check(
             "perceive-spawn", seen,
             f"{a.spawn_name!r} in perception" if seen else
@@ -167,31 +312,72 @@ def main():
             print("CAPSTONE FAIL at perceive-spawn; attack/loot "
                   "legs would need a bought oid = rescue.")
             return 1
-    if not a.attack_target_id:
+    elif a.auto_stage:
+        base_oids = {c["oid"] for c in baseline["creatures"]}
+        deadline = time.time() + a.spawn_wait
+        while time.time() < deadline and spawn is None:
+            text, _ = feed.call("player_perception")
+            spawn = discover_spawn(base_oids, parse_perception(text))
+            if spawn is None:
+                time.sleep(a.poll_interval)
+        if spawn is None:
+            unstaged.append("perceive-spawn (no new creature "
+                            "streamed within spawn-wait)")
+        else:
+            results.append(check(
+                "perceive-spawn", True,
+                f"new creature {spawn['label']!r} oid "
+                f"{hex(spawn['oid'])} pos {spawn['pos']} "
+                "(absent from pre-walk baseline)",
+                STEPS[2][2]))
+    else:
+        unstaged.append("perceive-spawn")
+
+    attack_id = a.attack_target_id or (spawn or {}).get("oid")
+    if not attack_id:
         unstaged.append("attack")
     else:
         text, err = feed.call(
-            "player_attack", {"object_id": a.attack_target_id})
+            "player_attack", {"object_id": attack_id})
         results.append(check(
             "attack", not err and "Queue witness" in text,
             text.splitlines()[-1:] if text else "no reply",
             STEPS[3][2]))
 
     text, err = feed.call("player_status")
-    results.append(check("status", not err, text.splitlines()[:1], "seat state"))
+    results.append(check("status", not err, text.splitlines()[:1],
+                         "seat state"))
 
-    if not (a.loot_container_id and a.loot_item_id):
-        unstaged.append("loot")
-    else:
+    # Loot: explicit ids win; auto-stage reads [C] repository.
+    loot_item = a.loot_item_id
+    if a.loot_container_id:
         text, err = feed.call("player_container",
                               {"object_id": a.loot_container_id,
                                "action": "open"})
         results.append(check("loot-open", not err,
                              text.splitlines()[:1], STEPS[4][2]))
+    if not loot_item and a.auto_stage:
+        deadline = time.time() + a.stage_wait
+        while time.time() < deadline and not loot_item:
+            text, _ = feed.call("player_perception")
+            c_items = parse_perception(text)["repo"].get("C") or []
+            if c_items:
+                loot_item = c_items[0]
+                if not a.loot_container_id:
+                    results.append(check(
+                        "loot-open", True,
+                        "container already open: [C] repository "
+                        f"surfaced {len(c_items)} item(s)",
+                        STEPS[4][2]))
+                break
+            time.sleep(a.poll_interval)
+    if not loot_item:
+        unstaged.append("loot")
+    else:
         text, err = feed.call(
             "player_inventory",
             {"action": "repository_move",
-             "item_id": a.loot_item_id,
+             "item_id": loot_item,
              "repository_id": 0x7F000000})
         results.append(check(
             "loot-take",
@@ -199,33 +385,67 @@ def main():
             and "cancel" not in text.lower(),
             text.splitlines()[-1:] if text else "no reply",
             STEPS[4][2]))
-    if not a.store_item_id:
-        unstaged.append("inventory-store")
+        # Inventory witness: GUI close clears the server diff
+        # snapshot, open forces a full [R] re-send.
+        feed.call("player_inventory", {"action": "gui_close"})
+        feed.call("player_inventory", {"action": "gui_open"})
+        deadline = time.time() + a.stage_wait
+        in_inv = False
+        while time.time() < deadline and not in_inv:
+            text, _ = feed.call("player_perception")
+            in_inv = loot_item in (
+                parse_perception(text)["repo"].get("R") or [])
+            if not in_inv:
+                time.sleep(a.poll_interval)
+        results.append(check(
+            "loot-inventory", in_inv,
+            f"item {loot_item} in [R] inventory repository"
+            if in_inv else
+            f"item {loot_item} never surfaced in [R] inventory",
+            STEPS[4][2]))
+
+    # Inventory/store: [R] read + buy from [M] (auto) or explicit.
+    store_item = a.store_item_id
+    if not store_item and a.auto_stage:
+        deadline = time.time() + a.stage_wait
+        while time.time() < deadline and not store_item:
+            text, _ = feed.call("player_perception")
+            m_items = parse_perception(text)["repo"].get("M") or []
+            if m_items:
+                store_item = m_items[0]
+                break
+            time.sleep(a.poll_interval)
+    if not store_item:
+        unstaged.append(
+            "inventory-store (no [M] store repository surfaced; "
+            "store must be open server-side)" if a.auto_stage
+            else "inventory-store")
     else:
         text, err = feed.call("player_store",
                               {"action": "buy",
-                               "item_id": a.store_item_id})
+                               "item_id": store_item})
         results.append(check(
             "store-buy", not err and "Confirm reply" in text,
             text.splitlines()[-1:] if text else "no reply",
             STEPS[5][2]))
+
     if not a.allow_death:
         unstaged.append("die-respawn")
         print("INCOMPLETE: unstaged legs: "
               + ", ".join(unstaged) + ". Not a PASS.")
         return 2
-    deadline = time.time() + a.spawn_wait
+    deadline = time.time() + (a.death_wait or a.spawn_wait)
     died = False
     while time.time() < deadline:
         text, _ = feed.call("player_chat")
         if "dead" in text.lower() or "died" in text.lower():
             died = True
             break
-        time.sleep(5)
+        time.sleep(a.poll_interval)
     results.append(check("die", died, "death text in chat", STEPS[6][2]))
     if died:
         text, err = feed.call("player_respawn")
-        time.sleep(10)
+        time.sleep(min(10.0, a.poll_interval * 2))
         text2, err2 = feed.call("player_connect")
         results.append(check("respawn", not err and not err2,
                              text2.splitlines()[:1], STEPS[6][2]))
@@ -235,7 +455,8 @@ def main():
               + ", ".join(unstaged) + ". Not a PASS.")
         return 2
     ok = all(results)
-    print("CAPSTONE", "PASS" if ok else "FAIL", f"({sum(results)}/{len(results)} checks)")
+    print("CAPSTONE", "PASS" if ok else "FAIL",
+          f"({sum(results)}/{len(results)} checks)")
     return 0 if ok else 1
 
 
