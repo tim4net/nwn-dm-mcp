@@ -85,10 +85,11 @@ WALK_START_EAST = bytes.fromhex(
 # Mask 0x42: no position group; the 0x40 group carries
 # the action data - the target's wire oid (0xFFFFFFE5,
 # the used creature) is embedded at group offset 1.
-# The parser does not decode the 0x40 group; the
-# record surfaces with position None (the "target"
-# field it derives from this group is a known misread
-# and is deliberately not pinned here).
+# The 0x40 action group decodes since #21 (pinned
+# shape only): lead byte, target wire oid, ff ff,
+# undecoded byte, 00 00 01. Movement position/target
+# stay None - the embedded oid is the action target,
+# never a movement target (BUGS.md 16).
 USE_ACTION_STATE = bytes.fromhex(
     "500501160000005505fdffffff42000000d7e5ffffff"
     "ffffff1a0000014a")
@@ -284,18 +285,76 @@ def main():
     assert recs[0]["target"] == (58.0, 37.43), recs
 
     recs = parse_object_update(USE_ACTION_STATE)
-    # The mask-0x42 action group is not a movement
-    # target (no position group in the mask), so the
-    # mask-gated walk leaves it whole as an
-    # unparsed_tail instead of misreading it.
-    assert len(recs) == 2, recs
-    assert recs[1]["kind"] == "unparsed_tail", recs
-    assert recs[1]["record_type"] == 0xD7, recs
-    assert recs[0]["target"] is None, recs
+    # #21: the mask-0x42 action group decodes to its
+    # embedded target oid; it is NOT a movement target
+    # (no position group in the mask) and no longer
+    # surfaces as a 0xd7 unparsed_tail.
+    assert len(recs) == 1, recs
     assert recs[0]["kind"] == "update_object", recs
     assert recs[0]["object_id"] == 0x7FFFFFFD, recs
     assert recs[0]["mask"] == 0x42, recs
     assert recs[0]["position"] is None, recs
+    assert recs[0]["target"] is None, recs
+    assert recs[0]["action_target_id"] == 0x7FFFFFE5, recs
+    assert recs[0]["action_target_wire_oid"] == \
+        0xFFFFFFE5, recs
+    assert recs[0]["action_group_hex"] == \
+        "d7e5ffffffffffff1a000001", recs
+
+    # A record bundled after the action group still
+    # walks: the group is consumed at its pinned
+    # 12 bytes, the following UpdateObject decodes.
+    def msg2(body):
+        total = 6 + len(body) + 1
+        return (bytes([0x50, 0x05, 0x01])
+                + total.to_bytes(4, "little")
+                + body + b"\x00")
+    recs = parse_object_update(msg2(
+        USE_ACTION_STATE[7:-1] + MOVE_FLAG[7:-1]))
+    assert [r["kind"] for r in recs] == \
+        ["update_object", "update_object"], recs
+    assert recs[0]["action_target_id"] == 0x7FFFFFE5, recs
+    assert recs[1]["object_id"] == MOVER, recs
+
+    # Deviations from the pinned shape keep the old
+    # behaviour whole: tail surfaces, nothing decoded,
+    # no movement target invented. (a) ff ff marker
+    # broken; (b) embedded oid without the high bit;
+    # (c) group truncated.
+    for bad in (USE_ACTION_STATE.replace(
+                    bytes.fromhex("ffffff1a"),
+                    bytes.fromhex("fffffe1a")),
+                USE_ACTION_STATE.replace(
+                    bytes.fromhex("d7e5ffffff"),
+                    bytes.fromhex("d7e5ffff7f"))):
+        recs = parse_object_update(bad)
+        assert recs[0]["action_target_id"] is None, recs
+        assert recs[0]["target"] is None, recs
+        assert recs[1]["kind"] == "unparsed_tail", recs
+        assert recs[1]["record_type"] == 0xD7, recs
+    recs = parse_object_update(msg2(
+        USE_ACTION_STATE[7:-1][:-4]))
+    assert recs[0]["action_target_id"] is None, recs
+    assert recs[1]["kind"] == "unparsed_tail", recs
+
+    # Session witness: the decoded action target is
+    # exact - an event whose raw DWORD census contains
+    # a different oid does not witness it, and the
+    # fixture event witnesses only its real target.
+    # NOTE: the recorded fixture header length (0x16)
+    # disagrees with its 30 bytes (mlen+1 = 23), so
+    # the session framing walk slices it short and
+    # the decode cannot fire on the fixture as-is -
+    # the census fallback witnesses it instead (see
+    # test_player_use_rest). A fresh live capture
+    # settles whether the length or the tail bytes
+    # were mistranscribed. The session leg therefore
+    # feeds the same body under a consistent length.
+    s4 = PlayerSession()
+    s4._handle_data_payload(msg2(USE_ACTION_STATE[7:-1]))
+    ev = s4.object_update_events[-1]
+    assert ev["action_target_id"] == 0x7FFFFFE5, ev
+    assert ev["mask"] == 0x42, ev
 
     # Session level: the same payloads through the
     # recorder land in the perception snapshot - the
@@ -340,7 +399,8 @@ def main():
     assert recs[1]["record_type"] == 0x41, recs
     # Known fixtures produce no tails.
     for fx in (SELF_SYNC_OBS, ENTRY_SYNC, MOVE_SELF,
-               MOVE_MID, MOVE_END, AREA_SYNC_ALONE):
+               MOVE_MID, MOVE_END, AREA_SYNC_ALONE,
+               USE_ACTION_STATE):
         assert all(r["kind"] != "unparsed_tail"
                    for r in parse_object_update(fx)), fx
     # Session census: tails counted by type with samples,

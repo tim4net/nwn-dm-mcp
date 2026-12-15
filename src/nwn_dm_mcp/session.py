@@ -129,6 +129,22 @@ CAST_SETTLE_SECONDS = 20.0
 ECHO_SIGNATURE = b"P\x36\x02\x0b\x00\x00\x00"
 
 
+def _event_names_target(event, target):
+    """Does a mask-0x40 witness event name `target`
+    (roster form)? When the parser decoded the
+    action-state group (#21), its embedded target oid
+    is exact and decides alone - the raw DWORD census
+    of the whole message can false-positive on any
+    aligned-or-not dword that happens to mask to the
+    target. The census stays as the fallback only for
+    action shapes the parser does not decode yet
+    (the attack witness form is still unproven)."""
+    decoded = event.get("action_target_id")
+    if decoded is not None:
+        return decoded == target
+    return target in event.get("oids", ())
+
+
 class SessionError(Exception):
     """A session operation failed; message is safe to show."""
 
@@ -1182,12 +1198,13 @@ class DMSession:
         # Recent (5, 1) UpdateObject records carrying a
         # mask-0x40 group, kept as witness events for the
         # interaction verbs: {received_at, object_id, mask,
-        # oids}, where oids is every DWORD in the message
-        # body masked to roster form. The use action-state
-        # record (mask 0x42) embeds its target's oid in the
-        # undecoded 0x40 group (INTERACT.md pass 3), so
-        # membership in oids is how a queued use names its
-        # target on the wire.
+        # action_target_id, oids}. action_target_id is
+        # the parser-decoded embedded target oid of the
+        # mask-0x42 action-state record (#21, INTERACT.md
+        # pass 3) and decides witness matches exactly;
+        # oids (every DWORD in the message body masked to
+        # roster form) is the fallback census for action
+        # shapes the parser does not decode yet.
         self.object_update_events = deque(maxlen=100)
         # Post-AreaLoaded housekeeping ticks (54, 2),
         # counted by _record_server_messages. The stream
@@ -2330,6 +2347,8 @@ class DMSession:
                             "received_at": now,
                             "object_id": rec["object_id"],
                             "mask": rec["mask"],
+                            "action_target_id":
+                                rec.get("action_target_id"),
                             "oids": oids})
 
     def object_stream_snapshot(self) -> list:
@@ -3259,7 +3278,7 @@ class PlayerSession(DMSession):
                 events = [e for e in self.object_update_events
                           if e["received_at"] >= t0]
             for e in events:
-                if target in e["oids"] \
+                if _event_names_target(e, target) \
                         and (own is None
                              or e["object_id"] == own):
                     return {
@@ -3601,7 +3620,7 @@ class PlayerSession(DMSession):
                 events = [e for e in self.object_update_events
                           if e["received_at"] >= t0]
             for e in events:
-                if target in e["oids"] \
+                if _event_names_target(e, target) \
                         and (own is None
                              or e["object_id"] == own):
                     return {
@@ -3660,7 +3679,7 @@ class PlayerSession(DMSession):
                 events = [e for e in self.object_update_events
                           if e["received_at"] >= t0]
             for e in events:
-                if target in e["oids"] \
+                if _event_names_target(e, target) \
                         and (own is None
                              or e["object_id"] == own):
                     return {

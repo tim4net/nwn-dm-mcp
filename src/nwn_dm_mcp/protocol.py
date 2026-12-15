@@ -1053,8 +1053,12 @@ def parse_play_module_character(payload: bytes):
 #         bridge move to (50.0, 37.44) carried target
 #         (50.90, 37.39), where the creature stopped);
 #         the cleared form is the zero DWORD + BYTE;
-#       mask & 0x40: a 6-byte group (ff ff .. .. .. ..),
-#         not decoded.
+#       mask & 0x40: a 6-byte group (ff ff .. .. .. ..)
+#         on movement records, not decoded; on a
+#         record with no position group (mask 0x42
+#         action state) a 12-byte group carrying the
+#         action target oid - decoded, pinned shape
+#         only (#21, see parse_object_update).
 #   - PlayerUpdate records (CHAR 0x49): OBJECTID, then a
 #     variable body (spell-panel and action data - one
 #     sample carries the queued move action's destination
@@ -1372,7 +1376,13 @@ def parse_object_update(payload: bytes):
         {"kind": "area_object", "object_id"}
         {"kind": "update_object", "object_id", "wire_oid",
          "mask", "position": (x, y) | None,
-         "target": (x, y) | None}
+         "target": (x, y) | None,
+         "action_target_id": int | None,
+         "action_target_wire_oid": int | None,
+         "action_group_hex": str | None}
+         (action_* decode the mask-0x42 action-state
+         group - see the walk below; None when the
+         record carries no such group)
         {"kind": "player_update", "object_id", "wire_oid",
          "rest_len", "rest_hex", "mask", "body_len",
          "bundled_hex"}  (rest = every byte after the
@@ -1531,7 +1541,10 @@ def parse_object_update(payload: bytes):
         rec = {"kind": "update_object",
                "object_id": wire & 0x7FFFFFFF,
                "wire_oid": wire, "mask": mask,
-               "position": None, "target": None}
+               "position": None, "target": None,
+               "action_target_id": None,
+               "action_target_wire_oid": None,
+               "action_group_hex": None}
         p = pos + 10
         ok = True
         if mask & 0x07 == 0x07:
@@ -1558,6 +1571,41 @@ def parse_object_update(payload: bytes):
         # for #39: an ungated walk eats a following
         # unknown record (a spawn Add) as a target group
         # and the witness never sees it.
+        # Action-state group (#21): a mask-0x40 record
+        # with NO position group (the mask-0x42 Use
+        # witness, INTERACT.md pass 3) carries an
+        # 11-byte group instead of the ff-group:
+        #   lead byte (undecoded; 0xd7 in the fixture),
+        #   the action target wire oid (high bit set),
+        #   ff ff ff, one undecoded byte (0x1a in the
+        #   fixture), then 00 00 01 - the same ff ..
+        #   00 00 01 tail the movement ff-groups end
+        #   with. Only that pinned shape decodes, and
+        #   only when it ends the body or a known record
+        #   follows; any deviation stops the walk and
+        #   surfaces whole as an unparsed_tail exactly
+        #   as before, so an unpinned action form (the
+        #   attack witness shape is still unproven)
+        #   keeps its fixture instead of being eaten.
+        #   Before this decode the group surfaced as a
+        #   0xd7 tail, polluting the #39 spawn-tail
+        #   census with a known record, and the derived
+        #   movement "target" had to be guarded against
+        #   misreading the embedded oid (BUGS.md 16).
+        if mask & 0x40 and mask & 0x07 != 0x07 \
+                and p + 12 <= end \
+                and body[p + 5:p + 8] == b"\xff\xff\xff" \
+                and body[p + 9:p + 12] == b"\x00\x00\x01" \
+                and (p + 12 == end
+                     or body[p + 12] in (0x55, 0x49)):
+            (awire,) = struct.unpack_from("<I", body, p + 1)
+            if awire & 0x80000000:
+                rec["action_target_id"] = \
+                    awire & 0x7FFFFFFF
+                rec["action_target_wire_oid"] = awire
+                rec["action_group_hex"] = \
+                    body[p:p + 12].hex()
+                p += 12
         seen_ff = seen_target = False
         while ok and p < end:
             if body[p] in (0x55, 0x49):
