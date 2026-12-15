@@ -84,6 +84,15 @@ G1 done-line = one unaided session: enter, walk own power, perceive
 post-arrival spawn, attack, loot, inventory/store, die, respawn, no
 DM/bridge rescue. Script: `tools/capstone_session.py` (dry-run
 default-safe; player-tool allowlist enforced). Unstaged legs report INCOMPLETE, never PASS. Every leg has an
-individual live witness; frontier is one seat through all legs in
-a single run on a current deployed tree (#24), plus targeted
-heal-kit (#42) if added.
+individual live witness. Single-run staging landed 2026-12-15
+(Lane C): `--auto-stage` discovers the walk target, post-arrival
+spawn (new creature oid vs pre-walk baseline), attack oid, loot
+item ([C] repository, [R] inventory witness after take) and store
+item ([M] repository) from the seat's own perception in one
+process; explicit ids still win; die/respawn remains
+`--allow-death` operator-staged. #24 closed 2026-12-15 (PR #98:
+remaining 10 deployed-only tools ported, deployed-only delta zero
+by name, 64 tools on main). Frontier is now firing one
+`--auto-stage --allow-death` run live on a free seat (store open
+server-side + lethal encounter staged), plus targeted heal-kit
+(#42) if added.
