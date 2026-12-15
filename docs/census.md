@@ -12,14 +12,20 @@ uncertain, needs a live re-check before quoting.
 6 missing / 2 not exercised.**
 
 **2026-12-15 afternoon flip (Glimmer, on Lane B live evidence):
-55 = 33 works / 15 partial / 5 missing / 2 not exercised.**
+55 = 34 works / 14 partial / 5 missing / 2 not exercised.**
 Heal-kit partial->works and heal-other missing->works: targeted
 use_item route proven live 2026-12-15 (PR #97/#99; self-heal
 kits consumed, heal-other on wolf RGX_LANEB_WOLF2 hp 14/15->15/15
-~13:18-13:20 CT, kit consumed on save; #42 CLOSED 13:43 CT).
+~13:18-13:20 CT, kit consumed on save; #42 CLOSED 13:24 CT).
 Use_item consumable partial->works on the same evidence (target
 preserved, discard claim corrected; own-feet potion already
-proven 2026-12-11).
+proven 2026-12-11). Spell-like abilities partial->works:
+NWNX grant rgx_sla_grant (102 Mage Armor + 481 Cats Grace,
+CL5) then player_cast_spell_like 102 flags=1 self on rig
+seat 8797, 2026-12-15 ~14:10 CT: SpecAbilityList 102
+SpellFlags 1->0 in saved .bic, ArmorClass 12->16; #89
+CLOSED 14:13 CT. Caveat: re-grant after each login (PC
+load ignores SpecAbilityList).
 
 Works flips since Lane 5, each on live evidence (not merge alone):
 perceive post-arrival spawns missing->works (#39 CLOSED live
@@ -42,7 +48,7 @@ tag (#90). Examine NPC partial->works live 2026-12-15 (#6 closed, panel
 reply 0.2s on seat 8797). Heal-kit was partial at that recount
 (use_item fire HP flat); flipped works same afternoon, see above.
 
-## WORKS (33)
+## WORKS (34)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
 (2026-12-04) · level-up (.bic truth, 2026-12-04) · talk · shout ·
 whisper† · party say · tell by-id · hear chat channels · perception
@@ -60,17 +66,17 @@ ground pickup (2026-12-13) · container/corpse take
 (2026-12-15, #41 closed) · death/respawn (2026-12-10, #43 closed) ·
 use_item consumable (target preserved, 2026-12-15, #42 closed) ·
 heal-kit self (2026-12-15) · heal-other via use_item target
-(2026-12-15, wolf hp 14/15->15/15)
-— that is 34 named; one of whisper†/party-say† may have been a
-single chat row Dec 13. †Count held at 33 pending row-identity check.
+(2026-12-15, wolf hp 14/15->15/15) · spell-like abilities
+(2026-12-15, grant+fire 102, AC 12->16, #89 closed)
+— that is 35 named; one of whisper†/party-say† may have been a
+single chat row Dec 13. †Count held at 34 pending row-identity check.
 
-## PARTIAL (15)
+## PARTIAL (14)
 Cast (settle-wait only) ·
 inventory read (repository stream proven 2026-12-15, no general
 surface) · container open (works-with-Status-gap) · sit/emotes (text-only) ·
 flee · save/export (logout only) · party list/leadership ·
 tag->oid (authored proven live; spawns not tag-inspectable, #90) ·
-spell-like abilities (merged PR #87, fire blocked, #89) ·
 lock/unlock (feedback-15, flip unproven) · combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle
 stream-witnessed) · search mode (detect toggle witnessed; UseSkill
