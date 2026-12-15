@@ -286,6 +286,24 @@ class NWNSession:
         # ack_fids_noted is the census count.
         self._z_ack_pending = []
         self.z_ack_fids_noted = 0
+        # Ack-vs-retransmit census (PR #67 witness
+        # 2026-12-12: ack fix live, limbo storm identical
+        # dedup_hits=163 swallowed=84). One limbo witness
+        # must show whether the cumulative ack covers the
+        # deduped fid range and whether the deduped
+        # bundles carried the echo. Re-inflating a deduped
+        # segment is unreliable on the persistent stream
+        # (fresh decompressobj: incorrect header check;
+        # advanced-state copy errors on the first segment),
+        # so the echo-signature count is recorded at emit
+        # time keyed by start fid, evicted with _zseen,
+        # and a dedup hit adds the recorded count.
+        # dedup_fid_min/max are 0 when no dedup hit yet
+        # (fid 0 is never a dedup hit).
+        self._z_sig_by_fid = {}
+        self.z_deduped_echo_signatures = 0
+        self.z_dedup_fid_min = 0
+        self.z_dedup_fid_max = 0
 
     @property
     def local_port(self) -> int:
@@ -473,6 +491,13 @@ class NWNSession:
                     # start interleaving a new segment used
                     # to destroy it (see _zskips).
                     self.z_dedup_hits += 1
+                    self.z_deduped_echo_signatures += \
+                        self._z_sig_by_fid.get(fid, 0)
+                    if not self.z_dedup_fid_min \
+                            or fid < self.z_dedup_fid_min:
+                        self.z_dedup_fid_min = fid
+                    if fid > self.z_dedup_fid_max:
+                        self.z_dedup_fid_max = fid
                     if total > 1 and not any(
                             d["fid"] == fid
                             for d in self._zskips):
@@ -557,10 +582,12 @@ class NWNSession:
         self._zseen.add(fid)
         self._zseen_order.append(fid)
         while len(self._zseen_order) > 1024:
-            self._zseen.discard(self._zseen_order.popleft())
+            old = self._zseen_order.popleft()
+            self._zseen.discard(old)
+            self._z_sig_by_fid.pop(old, None)
 
     def _emit_bundle(self, out: bytearray, hdr_src: bytes,
-                     bundle: bytes):
+                     bundle: bytes, fid: int = 0):
         """Append a plain data frame carrying an inflated
         bundle. The frame keeps the compressed frame's
         id/ack (and its 0x40 in-world bit as 0x4A), so the
@@ -568,6 +595,8 @@ class NWNSession:
         frame the GUI client would have seen."""
         self.z_expanded_buffers += 1
         sigs = bundle.count(ECHO_SIGNATURE)
+        if fid:
+            self._z_sig_by_fid[fid] = sigs
         self.z_expanded_raw_signatures += sigs
         if sigs:
             self.z_expanded_with_signature += 1
@@ -599,7 +628,8 @@ class NWNSession:
             self.z_errors += 1
         self.z_messages += 1
         self._note_expanded(self._zfid)
-        self._emit_bundle(out, self._zhdr, bundle)
+        self._emit_bundle(out, self._zhdr, bundle,
+                          fid=self._zfid)
 
     def _emit_standalone(self, out: bytearray, hdr: bytes,
                          fid: int, payload: bytes):
@@ -615,7 +645,7 @@ class NWNSession:
             self.z_errors += 1
         self.z_messages += 1
         self._note_expanded(fid)
-        self._emit_bundle(out, hdr, bundle)
+        self._emit_bundle(out, hdr, bundle, fid=fid)
 
     def close(self):
         try:
@@ -631,7 +661,10 @@ def _empty_z_census():
             "skip_leftover": 0, "expanded_buffers": 0,
             "expanded_raw_signatures": 0,
             "expanded_with_signature": 0,
-            "ack_fids_noted": 0}
+            "ack_fids_noted": 0,
+            "deduped_echo_signatures": 0,
+            "dedup_fid_min": 0, "dedup_fid_max": 0,
+            "last_ack": 0xFFFF, "ack_frames_sent": 0}
 
 
 class DMSession:
@@ -678,6 +711,11 @@ class DMSession:
         self.last_error = None
         self.frames_in = 0
         self.frames_out = 0
+        # Control (0x10) ack frames sent this connection:
+        # with last_ack in the z census, one limbo witness
+        # shows whether a covering ack actually went on
+        # the wire while the server retransmitted.
+        self.ack_frames_sent = 0
         self.chats_sent = 0
         # Raw echo census (2026-12-12, PR #63 residual):
         # frame-iteration counts some echoes (ticks=1) and
@@ -907,6 +945,7 @@ class DMSession:
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
         self.z_census = _empty_z_census()
+        self.ack_frames_sent = 0
         self._area_loaded_sent = False
         # (4, 3) AreaLoaded answers sent this connection:
         # the scheduled entry answer plus one re-answer
@@ -1113,6 +1152,7 @@ class DMSession:
         self._sess.send_plaintext(
             build_frame(0, self._last_ack, 0x10))
         self.frames_out += 1
+        self.ack_frames_sent += 1
         return time.time()
 
     def _dispatch_buffer(self, plain: bytes) -> bool:
@@ -1132,6 +1172,17 @@ class DMSession:
         self.raw_echo_signatures += plain.count(
             ECHO_SIGNATURE)
         if self._sess is not None:
+            # Ack every fid the expander consumed, not
+            # only the frames that survive expansion:
+            # continuation and deduped/swallowed fids
+            # otherwise never advance the cumulative ack
+            # and the server retransmits the segment
+            # (PR #66 dedup storm). Receive order keeps
+            # the wrap logic in _note_server_frame sane.
+            # Drained before the census snapshot so
+            # last_ack in the snapshot covers this buffer.
+            for fid in self._sess.drain_ack_fids():
+                self._note_server_frame(fid)
             self.z_census = {
                 "messages": self._sess.z_messages,
                 "errors": self._sess.z_errors,
@@ -1147,16 +1198,15 @@ class DMSession:
                 "expanded_with_signature":
                     self._sess.z_expanded_with_signature,
                 "ack_fids_noted":
-                    self._sess.z_ack_fids_noted}
-            # Ack every fid the expander consumed, not
-            # only the frames that survive expansion:
-            # continuation and deduped/swallowed fids
-            # otherwise never advance the cumulative ack
-            # and the server retransmits the segment
-            # (PR #66 dedup storm). Receive order keeps
-            # the wrap logic in _note_server_frame sane.
-            for fid in self._sess.drain_ack_fids():
-                self._note_server_frame(fid)
+                    self._sess.z_ack_fids_noted,
+                "deduped_echo_signatures":
+                    self._sess.z_deduped_echo_signatures,
+                "dedup_fid_min":
+                    self._sess.z_dedup_fid_min,
+                "dedup_fid_max":
+                    self._sess.z_dedup_fid_max,
+                "last_ack": self._last_ack,
+                "ack_frames_sent": self.ack_frames_sent}
         for fid, ftype, payload in \
                 _iter_buffer_frames(plain):
             self.frames_in += 1
@@ -2148,7 +2198,15 @@ class DMSession:
                     self.raw_echo_signatures,
                 "frame_type_census":
                     dict(self.frame_type_census),
-                "z_census": dict(self.z_census),
+                # last_ack / ack_frames_sent refreshed
+                # live: the snapshot only moves on a
+                # dispatched buffer, and a limbo witness
+                # read after the entry must show the ack
+                # state as of the read, not the last buffer.
+                "z_census": dict(
+                    self.z_census,
+                    last_ack=self._last_ack,
+                    ack_frames_sent=self.ack_frames_sent),
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
                 "chats_heard": len(self.chat_log),
