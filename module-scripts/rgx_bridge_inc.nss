@@ -55,9 +55,12 @@ int IsNumericString(string s)
 }
 
 // TRUE when s is a plain integer: optional leading '-', at least one
-// digit, nothing else. IsNumericString would let "1.5" through to
-// StringToInt (which reads 1); nth/stack params must refuse garbage
-// whole, never collapse to a plausible number.
+// digit, nothing else, at most 9 digits. IsNumericString would let
+// "1.5" through to StringToInt (which reads 1); nth/stack params
+// must refuse garbage whole, never collapse to a plausible number.
+// The digit cap keeps StringToInt inside int range: an uncapped
+// huge digit string overflows and can wrap back into a plausible
+// stack/nth value, defeating the bounds checked after conversion.
 int IsIntegerString(string s)
 {
     int nLen = GetStringLength(s);
@@ -65,6 +68,7 @@ int IsIntegerString(string s)
     int i = 0;
     if (GetSubString(s, 0, 1) == "-") i = 1;
     if (i >= nLen) return FALSE;
+    if (nLen - i > 9) return FALSE;
     for (; i < nLen; i++)
     {
         if (FindSubString("0123456789", GetSubString(s, i, 1)) < 0)

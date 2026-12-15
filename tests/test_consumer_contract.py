@@ -221,6 +221,13 @@ def check_dispatch_coverage():
     assert "int IsIntegerString(string s)" in inc
     assert "IsIntegerString(sParam)" in dm
     assert "IsIntegerString(sMessage)" in dm
+    # Digit cap: an uncapped huge digit string overflows StringToInt
+    # and can wrap into the stack/nth bounds checked after it.
+    assert "if (nLen - i > 9) return FALSE;" in inc
+    # Already-given verdict names the item's actual possessor, not
+    # the row recipient (the item may have moved since first run).
+    assert "GetItemPossessor(oExisting)" in dm
+    assert '" held_by=" + sHeldBy' in dm
     # Actor bypass set is exactly the five DM verbs.
     assert 'sAction == "give"' in dm
 

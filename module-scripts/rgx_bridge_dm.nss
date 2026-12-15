@@ -380,9 +380,17 @@ string DoDmGive(int nRowId, string sTargetTag, string sMessage, string sParam)
     {
         if (GetResRef(oExisting) == sParam)
         {
+            // Name the item's actual possessor, not the row's
+            // recipient: the item may have moved since the first
+            // execution, and "to=<recipient>" would misstate where
+            // it is now.
+            object oPossessor = GetItemPossessor(oExisting);
+            string sHeldBy = "none";
+            if (GetIsObjectValid(oPossessor))
+                sHeldBy = GetName(oPossessor);
             SetBridgeDetail("give " + sParam + " as " + sTag
                 + " oid=" + ObjectToString(oExisting)
-                + " to=" + GetName(oTarget)
+                + " held_by=" + sHeldBy
                 + " stack=" + IntToString(GetItemStackSize(oExisting))
                 + " (already given)");
             return "";
