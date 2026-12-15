@@ -131,6 +131,30 @@ def main():
     assert queued == [AREA_LOADED] * 3, queued
     assert s.area_loaded_answers == 4
     assert s.status()["area_loaded_answers"] == 4
+    # Entry timeline witness (2026-12-12): the pre-answer
+    # (4, 1) is recorded with answers_before=0 (not
+    # answered by design), then scheduled answer, first
+    # tick, and one post_entry_4_1 answer per later (4, 1)
+    # - the seat-side read that separates "committing
+    # (4, 1) never arrived" from "arrived pre-answer".
+    tl = s.status()["entry_timeline"]
+    assert [(e["kind"], e.get("source")) for e in tl] == [
+        ("client_area_4_1", None),
+        ("area_loaded_4_3", "scheduled"),
+        ("first_tick_54_2", None),
+        ("client_area_4_1", None),
+        ("area_loaded_4_3", "post_entry_4_1"),
+        # Batched payload: both (4, 1)s record before
+        # either re-answer fires (recorder runs first).
+        ("client_area_4_1", None),
+        ("client_area_4_1", None),
+        ("area_loaded_4_3", "post_entry_4_1"),
+        ("area_loaded_4_3", "post_entry_4_1")], tl
+    assert tl[0]["answers_before"] == 0
+    assert tl[0]["area_loaded_sent"] is False
+    assert tl[3]["answers_before"] == 1
+    assert s.status()["stream_ticks"] == 1
+    assert s.status()["first_stream_tick_age_s"] is not None
 
     # Entry retry (2026-12-09): a fresh feed-driven seat
     # whose restore jump lands AFTER the +14 s shot never
@@ -179,6 +203,15 @@ def main():
         queued.append(s4._raw_queue.get_nowait())
     assert queued == [AREA_LOADED] * len(queued)
     assert len(queued) == 1 + s4.AREA_LOADED_RETRY_MAX
+    # Limbo shape (2026-12-12 verbatim): answers exhaust
+    # the retry cap, no (4, 1) ever recorded, no first
+    # tick - timeline says so explicitly.
+    tl4 = s4.status()["entry_timeline"]
+    assert [e.get("source") for e in tl4] == (
+        ["scheduled"]
+        + ["retry"] * s4.AREA_LOADED_RETRY_MAX), tl4
+    assert s4.status()["client_area_messages"] == 0
+    assert s4.status()["first_stream_tick_age_s"] is None
 
     # A fresh session that never loaded sends no IFO.
     s2 = FakePlayer()

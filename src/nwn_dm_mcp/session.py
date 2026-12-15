@@ -511,6 +511,17 @@ class DMSession:
         # reporting a stale area (run #94 T3, 2026-12-08).
         self.current_area = None
         self.client_area_messages = 0
+        # Entry timeline witness (2026-12-12): ordered
+        # (4, 1) receipts / (4, 3) answers / first (54, 2)
+        # tick, so a limbo entry can be read seat-side as
+        # "committing (4, 1) never arrived" vs "(4, 1)
+        # arrived before the entry answer and was not
+        # answered" vs "answers sent, stream never
+        # started". Answers/retries/ticks alone (the
+        # 2026-12-12 three-seat limbo verbatim) cannot
+        # separate those.
+        self.entry_timeline = deque(maxlen=64)
+        self.first_stream_tick_at = None
         # Seat event emission (events.py): when configured,
         # the recorders below hand qualifying items to the
         # sink the moment they are parsed - the frame-time
@@ -620,6 +631,17 @@ class DMSession:
         # reporting a stale area (run #94 T3, 2026-12-08).
         self.current_area = None
         self.client_area_messages = 0
+        # Entry timeline witness (2026-12-12): ordered
+        # (4, 1) receipts / (4, 3) answers / first (54, 2)
+        # tick, so a limbo entry can be read seat-side as
+        # "committing (4, 1) never arrived" vs "(4, 1)
+        # arrived before the entry answer and was not
+        # answered" vs "answers sent, stream never
+        # started". Answers/retries/ticks alone (the
+        # 2026-12-12 three-seat limbo verbatim) cannot
+        # separate those.
+        self.entry_timeline = deque(maxlen=64)
+        self.first_stream_tick_at = None
         self.selected_character = None
         self._select_sent = False
         self._ifo_sent = False
@@ -1213,6 +1235,14 @@ class DMSession:
             elif (maj, mino) == (0x36, 0x02):
                 with self._state_lock:
                     self.stream_ticks += 1
+                    if self.first_stream_tick_at is None:
+                        self.first_stream_tick_at = time.time()
+                        self.entry_timeline.append({
+                            "at": self.first_stream_tick_at,
+                            "kind": "first_tick_54_2",
+                            "answers": self.area_loaded_answers,
+                            "client_area_messages":
+                                self.client_area_messages})
 
     def _record_client_area(self, payload: bytes):
         """Record (4, 1) ClientArea announces into
@@ -1226,10 +1256,24 @@ class DMSession:
                 continue
             parsed = parse_client_area(
                 payload[off + 7:off + total])
+            now = time.time()
             with self._state_lock:
                 self.client_area_messages += 1
+                self.entry_timeline.append({
+                    "at": now,
+                    "kind": "client_area_4_1",
+                    "resref": (parsed or {}).get("resref"),
+                    "parsed": parsed is not None,
+                    # Answers already sent when this (4, 1)
+                    # landed: 0 = pre-entry-answer receipt
+                    # (not answered by design); the post-entry
+                    # re-answer, if any, is the next timeline
+                    # entry.
+                    "answers_before": self.area_loaded_answers,
+                    "area_loaded_sent": self._area_loaded_sent,
+                    "ticks": self.stream_ticks})
                 if parsed is not None:
-                    parsed["received_at"] = time.time()
+                    parsed["received_at"] = now
                     self.current_area = parsed
 
     def _record_object_stream(self, payload: bytes):
@@ -2739,7 +2783,8 @@ class PlayerSession(DMSession):
                 # entry (4, 1) itself - answering it early
                 # leaves the creature un-placed, so the
                 # scheduled +14 s answer covers it instead.
-                self._answer_area_loaded()
+                self._answer_area_loaded(
+                    source="post_entry_4_1")
             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
                 chars = parse_character_list(
                     payload[off:off + total])
@@ -2938,13 +2983,23 @@ class PlayerSession(DMSession):
                 "events": self.levelup_events[mark:],
                 "elapsed_s": round(time.time() - t0, 1)}
 
-    def _answer_area_loaded(self):
+    def _answer_area_loaded(self, source="manual"):
         """Send one (4, 3) AreaLoaded answer on the raw
         queue and count it. The entry answer (from _tick at
         load + AREA_LOADED_DELAY_S) and every post-entry
-        (4, 1) re-answer go through here."""
+        (4, 1) re-answer go through here. `source` names
+        which leg fired (scheduled / retry / post_entry_4_1
+        / manual) for the entry timeline."""
         self._area_loaded_sent = True
         self.area_loaded_answers += 1
+        self.entry_timeline.append({
+            "at": time.time(),
+            "kind": "area_loaded_4_3",
+            "source": source,
+            "answers": self.area_loaded_answers,
+            "client_area_messages":
+                self.client_area_messages,
+            "ticks": self.stream_ticks})
         self._raw_queue.put(AREA_LOADED)
 
     def _tick(self, now):
@@ -2962,7 +3017,7 @@ class PlayerSession(DMSession):
                 and not self._area_loaded_sent \
                 and now >= self._area_loaded_due_at:
             self._area_loaded_due_at = None
-            self._answer_area_loaded()
+            self._answer_area_loaded(source="scheduled")
             if self.stream_ticks == 0:
                 # The restore jump may still land after this
                 # shot (2026-12-09); retry until the (54, 2)
@@ -2977,7 +3032,7 @@ class PlayerSession(DMSession):
                 self._area_loaded_retry_due_at = None
             else:
                 self.area_loaded_retries += 1
-                self._answer_area_loaded()
+                self._answer_area_loaded(source="retry")
                 self._area_loaded_retry_due_at = (
                     now + self.AREA_LOADED_RETRY_INTERVAL_S)
 
@@ -2989,6 +3044,14 @@ class PlayerSession(DMSession):
         st["upload_sent"] = self._upload_sent
         st["area_loaded_answers"] = self.area_loaded_answers
         st["area_loaded_retries"] = self.area_loaded_retries
+        st["stream_ticks"] = self.stream_ticks
+        _now = time.time()
+        st["first_stream_tick_age_s"] = (
+            round(_now - self.first_stream_tick_at, 1)
+            if self.first_stream_tick_at else None)
+        st["entry_timeline"] = [
+            {**e, "age_s": round(_now - e["at"], 1)}
+            for e in self.entry_timeline]
         st["login_replies"] = [
             {"minor": m, "body": b.hex()}
             for m, b, _t in self.login_replies]
