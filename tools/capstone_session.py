@@ -68,7 +68,7 @@ import urllib.request
 ALLOWED = {
     "player_connect", "player_disconnect", "player_status",
     "player_perception", "player_move", "player_drive",
-    "player_attack",
+    "player_drive_abort", "player_attack",
     "player_use", "player_container", "player_pickup",
     "player_inventory", "player_store", "player_chat",
     "player_respawn", "player_say",
@@ -149,6 +149,21 @@ def parse_perception(text):
         if im and tag:
             out["repo"][tag].append(int(im.group(1), 0))
     return out
+
+
+def walk_targets(base, offset):
+    """Auto-stage walk candidates: the requested offset, then
+    its 90/180/270-degree rotations about base. One blind
+    direction can aim into collision (14:10 CT 2026-12-15 rig
+    run: single +3m east drive stuck at (52.07, 32.89)); a
+    rotated retry is still own-power DriveControl, and each
+    failed attempt is aborted before the next so a queued
+    action-51 cannot sit in front of the attack leg."""
+    dx, dy = offset
+    return [(base[0] + dx, base[1] + dy),
+            (base[0] - dy, base[1] + dx),
+            (base[0] - dx, base[1] - dy),
+            (base[0] + dy, base[1] - dx)]
 
 
 def discover_spawn(baseline_oids, snap):
@@ -253,41 +268,56 @@ def main():
               f"{[hex(c['oid']) for c in baseline['creatures']]} "
               f"repo={ {k: len(v) for k, v in baseline['repo'].items()} }")
 
-    walk_to = a.walk_to
-    if not walk_to and a.auto_stage:
+    walk_candidates = [tuple(a.walk_to)] if a.walk_to else []
+    if not walk_candidates and a.auto_stage:
         own_pos = None
         for c in baseline["creatures"]:
             if c["oid"] == baseline["own_oid"] and c["pos"]:
                 own_pos = c["pos"]
         base = own_pos or baseline["landing"]
         if base:
-            walk_to = (base[0] + a.walk_offset[0],
-                       base[1] + a.walk_offset[1])
-            print(f"auto-stage walk target {walk_to} "
+            walk_candidates = walk_targets(base, a.walk_offset)
+            print(f"auto-stage walk targets {walk_candidates} "
                   f"(from {'own position' if own_pos else 'landing'} "
-                  f"{base} + offset {tuple(a.walk_offset)})")
-    if not walk_to:
+                  f"{base} + offset {tuple(a.walk_offset)}, "
+                  "then rotations on stuck)")
+    if not walk_candidates:
         unstaged.append("walk")
     else:
         # Native walk is DriveControl (player_drive, PR #93);
         # player_move on a bridge-configured seat is rescue.
-        text, err = feed.call(
-            "player_drive", {"x": walk_to[0], "y": walk_to[1]})
-        if err and "unknown" in text.lower():
+        # Explicit --walk-to gets one attempt; auto-stage
+        # retries rotated offsets. Every non-arrival is
+        # aborted: a stuck action-51 left queued can block
+        # the attack leg queued behind it (the 14:10 run
+        # failed walk stuck, then attack with no (5,1)
+        # witness in 6 s, and this script had no abort verb
+        # in its allowlist at all).
+        walked, evidence = False, "no attempt"
+        for target in walk_candidates:
             text, err = feed.call(
-                "player_move", {"x": walk_to[0], "y": walk_to[1]})
-            bridged = "via the module bridge" in text
-            results.append(check(
-                "walk", not err and not bridged
-                and "Move outcome" in text,
-                "BRIDGE-BACKED MOVE = rescue, not own power"
-                if bridged else text.splitlines()[:1],
-                STEPS[1][2]))
-        else:
-            results.append(check(
-                "walk",
-                not err and "Drive outcome: arrived" in text,
-                text.splitlines()[:1], STEPS[1][2]))
+                "player_drive", {"x": target[0], "y": target[1]})
+            if err and "unknown" in text.lower():
+                text, err = feed.call(
+                    "player_move",
+                    {"x": target[0], "y": target[1]})
+                bridged = "via the module bridge" in text
+                walked = (not err and not bridged
+                          and "Move outcome" in text)
+                evidence = ("BRIDGE-BACKED MOVE = rescue, "
+                            "not own power" if bridged
+                            else text.splitlines()[:1])
+                break
+            evidence = text.splitlines()[:1]
+            if not err and "Drive outcome: arrived" in text:
+                walked = True
+                break
+            feed.call("player_drive_abort")
+            print(f"walk attempt {target} did not arrive; "
+                  "DriveControl aborted before any retry / "
+                  "next leg")
+        results.append(check("walk", walked, evidence,
+                             STEPS[1][2]))
 
     spawn = None
     if a.spawn_name:
@@ -337,12 +367,26 @@ def main():
     if not attack_id:
         unstaged.append("attack")
     else:
-        text, err = feed.call(
-            "player_attack", {"object_id": attack_id})
-        results.append(check(
-            "attack", not err and "Queue witness" in text,
-            text.splitlines()[-1:] if text else "no reply",
-            STEPS[3][2]))
+        # Clear any residual Drive node, then allow two
+        # witnessed attempts at 10 s each: the 14:10 run
+        # got no (5,1) witness in the default 6 s after a
+        # stuck walk, which is exactly the queue state a
+        # single short attempt cannot distinguish from a
+        # dead verb. A second attack on the same spawn is
+        # still unaided and harmless to the leg.
+        feed.call("player_drive_abort")
+        attacked, evidence = False, "no reply"
+        for _attempt in range(2):
+            text, err = feed.call(
+                "player_attack",
+                {"object_id": attack_id, "timeout": 10.0})
+            evidence = (text.splitlines()[-1:] if text
+                        else "no reply")
+            if not err and "Queue witness" in text:
+                attacked = True
+                break
+        results.append(check("attack", attacked, evidence,
+                             STEPS[3][2]))
 
     text, err = feed.call("player_status")
     results.append(check("status", not err, text.splitlines()[:1],
