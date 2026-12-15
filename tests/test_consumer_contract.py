@@ -112,7 +112,13 @@ def handled_verbs():
 
 
 def handler_actions():
-    """Action strings + field keys the four MCP handlers enqueue."""
+    """Action strings + field keys the five MCP handlers enqueue.
+
+    The first enqueue call per handler is its primary action:
+    tool_jump also queues a follow-up inspect row (the landing
+    verdict, #29) via _bridge_enqueue_id, which must not overwrite
+    the jump shape. Both enqueue helpers count.
+    """
     with open(SERVER_PY, encoding="utf-8") as f:
         tree = ast.parse(f.read())
     out = {}
@@ -120,12 +126,16 @@ def handler_actions():
         if not isinstance(node, ast.FunctionDef):
             continue
         if node.name not in ("tool_jump", "tool_spawn",
-                             "tool_freeze", "tool_inspect"):
+                             "tool_freeze", "tool_inspect",
+                             "tool_give"):
             continue
         for sub in ast.walk(node):
+            if node.name in out:
+                break
             if (isinstance(sub, ast.Call)
                     and isinstance(sub.func, ast.Name)
-                    and sub.func.id == "_bridge_enqueue"):
+                    and sub.func.id in ("_bridge_enqueue",
+                                        "_bridge_enqueue_id")):
                 action = sub.args[0].value
                 fields = {}
                 for key, val in zip(sub.args[1].keys,
@@ -138,11 +148,13 @@ def handler_actions():
 def check_enqueue_shape():
     handlers = handler_actions()
     assert set(handlers) == {"tool_jump", "tool_spawn",
-                             "tool_freeze", "tool_inspect"}, handlers
+                             "tool_freeze", "tool_inspect",
+                             "tool_give"}, handlers
     actions = {name: a for name, (a, _) in handlers.items()}
     assert actions == {"tool_jump": "jump", "tool_spawn": "spawn",
                        "tool_freeze": "freeze",
-                       "tool_inspect": "inspect"}, actions
+                       "tool_inspect": "inspect",
+                       "tool_give": "give"}, actions
 
     # Column mapping pinned on the handler AST: spawn's resref and
     # freeze's duration ride in `param`.
@@ -155,13 +167,12 @@ def check_enqueue_shape():
     assert "target_tag" in handlers["tool_inspect"][1]
 
     # Every emitted action is in the consumer's handled set, parsed
-    # from the NWScript sources. The consumer also handles "give",
-    # whose enqueue tool (dm_give) rides nwn-dm-mcp PR #79, not this
-    # branch - handled-but-not-yet-emitted is the reconciliation
-    # shape, asserted explicitly so it cannot drift silently.
+    # from the NWScript sources, and every handled DM verb has an
+    # enqueue tool (dm_give landed in #79, the reconciled consumer
+    # in #80) - no handled-but-not-emitted remainder.
     dm_verbs, inhabitant = handled_verbs()
     assert dm_verbs == set(DM_VERBS), dm_verbs
-    assert dm_verbs - set(actions.values()) == {"give"}, dm_verbs
+    assert dm_verbs - set(actions.values()) == set(), dm_verbs
     assert inhabitant == set(INHABITANT_VERBS), inhabitant
     for action in actions.values():
         assert action in dm_verbs, f"{action} not handled by consumer"
