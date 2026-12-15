@@ -27,6 +27,7 @@ Row contract (mirrors the in-module queue exactly):
     sent_at     TEXT  completion time (consumer-written)
 """
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -51,6 +52,47 @@ CREATE TABLE IF NOT EXISTS bridge_action_queue (
 
 class BridgeError(Exception):
     """Bridge write failed; message is safe to show."""
+
+
+_INSPECT_RESULT_RE = re.compile(
+    r"RESULT:oid:(?P<oid>[0-9a-fA-F]+)"
+    r"(?:\s+type:(?P<type>-?\d+))?"
+    r"(?:\s+loc:(?P<area>[^:\s]*):"
+    r"(?P<x>-?\d+(?:\.\d+)?):(?P<y>-?\d+(?:\.\d+)?):"
+    r"(?P<z>-?\d+(?:\.\d+)?))?"
+    r"(?:\s+nth:(?P<nth>\d+))?")
+
+
+def parse_inspect_result(result):
+    """Parse a bridge inspect/spawn RESULT payload.
+
+    Consumer form (rgx_bridge_poll): "RESULT:oid:<hex>
+    type:<int> loc:<area_tag>:<x>:<y>:<z> nth:<n>" -
+    ObjectToString renders the oid as bare hex, type/nth
+    may be absent on older consumers, and loc coordinates
+    may be negative. Returns {"oid": int, "type": int or
+    None, "area_tag": str or None, "position": (x, y, z)
+    or None, "nth": int or None}, or None when the
+    payload carries no RESULT oid (a refusal reason, an
+    empty result, garbage)."""
+    if not result:
+        return None
+    m = _INSPECT_RESULT_RE.search(result)
+    if m is None:
+        return None
+    pos = None
+    if m.group("x") is not None:
+        pos = (float(m.group("x")), float(m.group("y")),
+               float(m.group("z")))
+    return {
+        "oid": int(m.group("oid"), 16),
+        "type": (int(m.group("type"))
+                 if m.group("type") is not None else None),
+        "area_tag": m.group("area") or None,
+        "position": pos,
+        "nth": (int(m.group("nth"))
+                if m.group("nth") is not None else None),
+    }
 
 
 class BridgeQueue:

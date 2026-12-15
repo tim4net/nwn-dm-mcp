@@ -30,6 +30,8 @@ Tools:
                             player_examine, player_dialog,
                             player_dialog_reply,
                             player_rest, player_cast,
+                            player_cast_spell_like,
+                            player_resolve_tag,
                             player_memorize
 
 Configuration is by tool argument or environment variable, never
@@ -54,7 +56,8 @@ import threading
 import time
 
 from . import __version__, hydrogen
-from .bridge import BridgeError, BridgeQueue
+from .bridge import (BridgeError, BridgeQueue,
+                     parse_inspect_result)
 from .events import (DM_ALWAYS_CHANNELS, PLAYER_ALWAYS_CHANNELS,
                      EventSink, SeatEventConfig, config_from_env)
 from .poll import poll_server
@@ -2414,6 +2417,104 @@ def tool_player_cast(args):
     return _text("\n".join(lines))
 
 
+def tool_player_cast_spell_like(args):
+    try:
+        spell_id = int(args.get("spell_id"))
+    except (TypeError, ValueError):
+        raise ToolError("player_cast_spell_like needs "
+                        "integer 'spell_id' - the spell's "
+                        "rules id")
+    try:
+        caster_level = int(args.get("caster_level") or 0)
+        flags = int(args.get("flags") or 0)
+    except (TypeError, ValueError):
+        raise ToolError("player_cast_spell_like numeric "
+                        "arguments must be integers: "
+                        "caster_level, flags")
+    target = args.get("target")
+    if target is not None:
+        try:
+            target = int(target)
+        except (TypeError, ValueError):
+            raise ToolError("player_cast_spell_like "
+                            "'target' must be an integer "
+                            "object id")
+    position = args.get("position")
+    if position is not None:
+        try:
+            position = tuple(float(v) for v in position)
+            if len(position) != 3:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ToolError("player_cast_spell_like "
+                            "'position' must be [x, y, z] "
+                            "numbers")
+    if flags & 0x01 and target is None:
+        raise ToolError("player_cast_spell_like flags "
+                        "HAS_TARGET (0x1) needs 'target' - "
+                        "the target's object id")
+    if flags & 0x02 and position is None:
+        raise ToolError("player_cast_spell_like flags "
+                        "HAS_POSITION (0x2) needs "
+                        "'position' - [x, y, z]")
+    before = {t["text"] for t in
+              CTX.player.perception_snapshot()
+              ["server_texts"]}
+    try:
+        settle = CTX.player.cast_spell_like_ability(
+            spell_id, caster_level, flags, target,
+            position)
+    except SessionError as e:
+        raise ToolError(str(e))
+    except ValueError as e:
+        raise ToolError(str(e))
+    waited = (settle or {}).get("waited_s") or 0.0
+    age = (settle or {}).get("age_s")
+    timeout = float(args.get("timeout") or 4.0)
+    t0 = time.time()
+    seen = None
+    while time.time() - t0 < timeout:
+        for t in CTX.player.perception_snapshot() \
+                ["server_texts"]:
+            if t["text"] not in before:
+                seen = t["text"]
+                break
+        if seen:
+            break
+        time.sleep(0.25)
+    lines = [
+        f"Spell-like cast sent on the player session "
+        f"(wire message 6/23, spell {spell_id}, caster "
+        f"level {caster_level}, flags 0x{flags:02x}). "
+        f"True spell-like abilities only: the spell must "
+        f"be in the creature's SpecAbilityList or the "
+        f"server refuses pre-queue at "
+        f"GetIsInSpellLikeAbilityList, silently. Item "
+        f"casts and potions ride player_inventory "
+        f"use_item (6/9); memorized spells ride "
+        f"player_cast (6/12)."]
+    if waited > 0:
+        age_txt = (f"{age:.1f} s after in-world entry"
+                   if age is not None else "after entry")
+        lines.append(
+            f"Post-login settle: waited {waited:.1f} s "
+            f"before sending, so the cast went out "
+            f"{age_txt} (cast-family threshold).")
+    if seen:
+        lines.append(f"New server text within the watch "
+                     f"window: \"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            f"the send is queued regardless. Refusals on "
+            f"this path are silent; there is no deny "
+            f"frame, so no text is not proof of failure. "
+            f"Witness the effect server-side and the "
+            f"SpecAbilityList ready flag in the saved "
+            f".bic after logout.")
+    return _text("\n".join(lines))
+
+
 def tool_player_memorize(args):
     try:
         spell_id = int(args.get("spell_id"))
@@ -2788,6 +2889,182 @@ def tool_inspect(args):
         "target_tag": args["target_tag"],
         "param": param,
     })
+
+
+def _static_tag_matches(tag, limit=8):
+    """Authored instances of a tag in the static area
+    directory (205 areas): [{area_resref, area_tag, kind,
+    name, resref, position}]. STATIC state only - it
+    carries no live object ids and proves nothing about
+    what is in the world right now; it tells the caller
+    where the module authored the tag (and how many
+    instances share it, so nth means something)."""
+    doc = _area_directory()
+    if doc is None:
+        return []
+    out = []
+    for resref, area in sorted(
+            doc.get("areas", {}).items()):
+        if area.get("tag") == tag:
+            out.append({"area_resref": resref,
+                        "area_tag": area.get("tag"),
+                        "kind": "area",
+                        "name": area.get("name"),
+                        "resref": resref,
+                        "position": None})
+        for kind, objs in area.get("objects",
+                                   {}).items():
+            for o in objs:
+                if o.get("tag") == tag:
+                    out.append({
+                        "area_resref": resref,
+                        "area_tag": area.get("tag"),
+                        "kind": kind[:-1]
+                        if kind.endswith("s") else kind,
+                        "name": o.get("name"),
+                        "resref": o.get("resref"),
+                        "position": o.get("position")})
+                    if len(out) >= limit:
+                        return out
+    return out
+
+
+def tool_player_resolve_tag(args):
+    """Tag -> live object id, the census verb the target
+    verbs (attack / use / cast / dialog) were missing:
+    they all take an oid, and a bot thinks in tags.
+
+    Live path: queue a bridge `inspect` row (the module
+    consumer resolves PCs by tag iteration first, then
+    GetObjectByTag(tag, nth)) and poll the row until it
+    lands, then parse RESULT:oid:... - the oid is the
+    server's own, current at the consumer heartbeat.
+    Fallback, always reported alongside: the static
+    area directory's authored instances of the tag
+    (where the module put it, how many share the tag) -
+    authored state, never a live oid. When no bridge DB
+    is configured the static section is all there is
+    and the tool says so instead of inventing an oid."""
+    tag = args.get("tag") or args.get("target_tag")
+    if not tag or not isinstance(tag, str):
+        raise ToolError("player_resolve_tag needs 'tag' "
+                        "(the object Tag to resolve)")
+    nth = args.get("nth")
+    if nth is not None and (not isinstance(nth, int)
+                            or isinstance(nth, bool)
+                            or nth < 0):
+        raise ToolError("player_resolve_tag 'nth' must "
+                        "be a non-negative integer")
+    try:
+        wait_s = float(args.get("wait_s")
+                       if args.get("wait_s") is not None
+                       else 20.0)
+    except (TypeError, ValueError):
+        raise ToolError("player_resolve_tag 'wait_s' "
+                        "must be a number of seconds")
+    wait_s = max(0.0, min(wait_s, 60.0))
+    db = (args.get("bridge_db")
+          or (CTX.player_world or {}).get("db")
+          or CTX.bridge_db or _env("NWN_BRIDGE_DB")
+          or _env("NWN_PLAYER_WORLD_DB"))
+    lines = []
+    resolved = None
+    if db:
+        db = os.path.expanduser(db)
+        try:
+            q = BridgeQueue(db)
+            try:
+                row_id = q.enqueue(
+                    "inspect", actor_tag="",
+                    target_tag=tag,
+                    param=(str(nth)
+                           if nth is not None else None))
+                deadline = time.time() + wait_s
+                row = q.row(row_id)
+                while (row and row["status"] in
+                       ("pending", "processing")
+                       and time.time() < deadline):
+                    time.sleep(0.5)
+                    row = q.row(row_id)
+            finally:
+                q.close()
+        except BridgeError as e:
+            row_id, row = None, None
+            lines.append(f"Bridge inspect unavailable: {e}")
+        if row is not None:
+            if row["status"] == "done":
+                resolved = parse_inspect_result(
+                    row["result"])
+                if resolved is not None:
+                    lines.append(
+                        f"Tag '{tag}'"
+                        + (f" nth {nth}"
+                           if nth is not None else "")
+                        + f" resolves LIVE to object "
+                        f"0x{resolved['oid']:08x} "
+                        f"({resolved['oid']})"
+                        + (f", type {resolved['type']}"
+                           if resolved["type"] is not None
+                           else "")
+                        + (f", at {resolved['area_tag']}:"
+                           f"{resolved['position'][0]:.2f}:"
+                           f"{resolved['position'][1]:.2f}:"
+                           f"{resolved['position'][2]:.2f}"
+                           if resolved["position"]
+                           else "")
+                        + f" (bridge inspect row "
+                        f"#{row_id}, server-side "
+                        f"GetObjectByTag at the consumer "
+                        f"heartbeat). Use this oid for "
+                        f"player_attack / player_use / "
+                        f"cast targets.")
+                else:
+                    lines.append(
+                        f"Bridge inspect row #{row_id} "
+                        f"finished but its result carries "
+                        f"no oid: {row['result']!r}")
+            elif row["status"] == "refused":
+                lines.append(
+                    f"Tag '{tag}' does not resolve live: "
+                    f"bridge inspect row #{row_id} "
+                    f"refused: {row['result']}")
+            else:
+                lines.append(
+                    f"Bridge inspect row #{row_id} still "
+                    f"'{row['status']}' after {wait_s:g} s "
+                    f"- the consumer heartbeat has not "
+                    f"landed it; read the row later or "
+                    f"retry with a longer wait_s.")
+    else:
+        lines.append(
+            "No bridge DB configured (pass bridge_db, "
+            "connect the player seat with world_db, or "
+            "set NWN_BRIDGE_DB): no live oid can be "
+            "resolved from here.")
+    matches = _static_tag_matches(tag)
+    if matches:
+        lines.append(
+            f"Static area directory (authored state, "
+            f"NOT live; first {len(matches)} instance(s) "
+            f"of tag '{tag}'):")
+        for m in matches:
+            pos = (f" @ ({m['position'][0]}, "
+                   f"{m['position'][1]}, "
+                   f"{m['position'][2]})"
+                   if m["position"] else "")
+            lines.append(
+                f"- {m['kind']} {m['name'] or m['resref']} "
+                f"(resref {m['resref']}) in area "
+                f"{m['area_tag']} ({m['area_resref']})"
+                f"{pos}")
+    elif resolved is None:
+        lines.append(
+            f"Static area directory has no authored "
+            f"instance of tag '{tag}' either - check the "
+            f"spelling, or the object is spawned at "
+            f"runtime.")
+    return _text("\n".join(lines),
+                 is_error=resolved is None and not matches)
 
 
 _STR = {"type": "string"}
@@ -3777,6 +4054,56 @@ TOOLS = [
         "handler": tool_player_cast,
     },
     {
+        "name": "player_cast_spell_like",
+        "description": "Cast a TRUE spell-like ability "
+                       "from the player session's "
+                       "in-world character (wire message "
+                       "6/23, CastSpellLikeAbility). "
+                       "'spell_id' is the spell's rules "
+                       "id; 'caster_level' defaults 0; "
+                       "'flags' selects the target form "
+                       "(0x1 = target object id in "
+                       "'target' - a self-cast needs "
+                       "this with the seat's own oid; "
+                       "0x2 = ground position in "
+                       "'position'; neither = at-location "
+                       "form at (0, 0, 0)). The spell "
+                       "MUST be in the creature's "
+                       "SpecAbilityList: the server "
+                       "queues category 0xfe and "
+                       "AddCastSpellActions refuses "
+                       "pre-queue, silently, at "
+                       "GetIsInSpellLikeAbilityList "
+                       "otherwise. Item Cast Spell "
+                       "properties are not spell-like "
+                       "abilities - item casts and "
+                       "potions ride player_inventory "
+                       "use_item (6/9); memorized spells "
+                       "ride player_cast (6/12). Same "
+                       "20 s post-login settle as "
+                       "player_cast. Refusals are silent "
+                       "- no deny frame; witness the "
+                       "effect server-side and the "
+                       "SpecAbilityList ready flag in "
+                       "the saved .bic after logout. "
+                       "Requires the player session "
+                       "in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "spell_id": {"type": "integer"},
+                "caster_level": {"type": "integer"},
+                "flags": {"type": "integer"},
+                "target": {"type": "integer"},
+                "position": {"type": "array",
+                             "items": {"type": "number"}},
+                "timeout": {"type": "number"},
+            },
+            "required": ["spell_id"],
+        },
+        "handler": tool_player_cast_spell_like,
+    },
+    {
         "name": "player_memorize",
         "description": "Memorize a spell into a spellbook "
                        "slot from the player session's "
@@ -3819,6 +4146,45 @@ TOOLS = [
             "required": ["spell_id", "spell_slot"],
         },
         "handler": tool_player_memorize,
+    },
+    {
+        "name": "player_resolve_tag",
+        "description": "Resolve an object Tag to its "
+                       "LIVE object id - the oid the "
+                       "target verbs (player_attack, "
+                       "player_use, cast targets, "
+                       "dialog) take. Queues a bridge "
+                       "inspect row (module consumer: "
+                       "PCs by tag iteration first, then "
+                       "GetObjectByTag(tag, nth)) and "
+                       "polls it up to 'wait_s' seconds "
+                       "(default 20, consumer heartbeat "
+                       "~6 s), then reports the oid, "
+                       "object type, and live location. "
+                       "'nth' picks the nth match for "
+                       "tags shared by many authored "
+                       "instances. Always also reports "
+                       "the static area directory's "
+                       "authored instances of the tag "
+                       "(205 areas; authored state, NOT "
+                       "live, carries no oid) so a "
+                       "refusal still says where the "
+                       "module put the tag. Bridge DB "
+                       "from 'bridge_db', the player "
+                       "seat's world_db, or NWN_BRIDGE_DB; "
+                       "with none configured only the "
+                       "static section answers.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tag": _STR,
+                "nth": {"type": "integer"},
+                "wait_s": {"type": "number"},
+                "bridge_db": _STR,
+            },
+            "required": ["tag"],
+        },
+        "handler": tool_player_resolve_tag,
     },
     {
         "name": "player_invite",

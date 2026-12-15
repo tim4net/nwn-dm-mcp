@@ -2402,9 +2402,28 @@ def build_input_cast_spell_like_ability(
         target: int = None, position: tuple = None) -> bytes:
     """CastSpellLikeAbility (6, 0x23): DWORD spell_id,
     BYTE caster_level, BYTE flags (same bits as cast),
-    [OBJECTID], [Vector]. The item "Cast Spell"
-    property / spell-like path - wand-and-potion
-    parity later, not the memorized-cast path.
+    [OBJECTID], [Vector]. Handler pinned in the server
+    binary (HandlePlayerToServerInputMessage block
+    @0x6664b8, 2026-12-15): ReadDWORD, 2x ReadBYTE,
+    flag 0x1 reads an OBJECTID (ReadOBJECTIDServer
+    @0x6675b2), flag 0x2 reads FLOATx3 inline, then the
+    overflow/underflow gate, GetSpell validation,
+    ActionManager(1), and AddUseTalentOnObjectActions
+    (talent 0, spell, target, category 0xfe, item
+    INVALID, caster_level) - or AddUseTalentAtLocation
+    Actions when the target is OBJECT_INVALID
+    (0x7f000000, the no-target default), with the
+    position defaulting to (0, 0, 0). Category 0xfe
+    lands in AddCastSpellActions @0x463438:
+    GetIsInSpellLikeAbilityList(spell_id) must pass or
+    the cast is refused pre-queue, silently. So this
+    is the TRUE spell-like path only: the spell must
+    sit in the creature's SpecAbilityList (GFF list
+    read in ReadStatsFromGff; entries Spell /
+    SpellFlags / SpellCasterLevel). Item "Cast Spell"
+    properties are NOT in that list and are refused
+    here - item casts and potions ride use_item
+    (6, 0x09). Memorized spells ride (6, 0x12).
     target/position without their flag raise, as in
     build_input_cast_spell."""
     if target is not None and not flags & CAST_FLAG_HAS_TARGET:

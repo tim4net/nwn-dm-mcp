@@ -85,9 +85,19 @@ Binary block @0x6664b8 matches field-for-field: ReadDWORD,
 2 × ReadBYTE, identical flag branching, GetSpell validation,
 ActionManager(1), then
 `CNWSCreature::AddUseTalentOnObjectActions` @0x666610 with
-talent category 0xfe. This is the item "Cast Spell" property /
-spell-like path — wand-and-potion parity later; not the
-memorized-cast path.
+talent category 0xfe (at-location form @0x667a15 when the
+target is OBJECT_INVALID, the no-target default).
+
+CORRECTION (2026-12-15, Lane 3): this is NOT the item path.
+Category 0xfe lands in `AddCastSpellActions` @0x463438,
+where `GetIsInSpellLikeAbilityList(spell_id)` must pass or
+the cast is refused pre-queue, silently. Item "Cast Spell"
+properties are not in that list and die at the gate; item
+casts and potions ride use_item (6, 0x09). The list comes
+only from GFF: `ReadStatsFromGff` reads `SpecAbilityList`
+entries (Spell / SpellFlags / SpellCasterLevel) into
+`AddSpellLikeAbilityToList` (sole caller). A true SLA
+live-fire needs a SpecAbilityList entry on the creature.
 
 ## Memorize / unmemorize — (6, 0x10) / (6, 0x11)
 
