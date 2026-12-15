@@ -42,7 +42,7 @@ which the published registry names identically):
 |---|---|---|
 | 0x01 | WalkToWayPoint | delegates to `HandlePlayerToServerInputWalkToWaypoint` @0x65a940 |
 | 0x02 | Attack | OBJECTID |
-| 0x03 | ChangeDoorState | OBJECTID + WORD → `AddCloseDoorAction` (see Open) |
+| 0x03 | ChangeDoorState | OBJECTID + WORD → WORD 21 `AddOpenDoorAction`, else `AddCloseDoorAction` (live 2026-12-11) |
 | 0x05 | **Examine** | OBJECTID only (see below) |
 | 0x06 | UseFeat | WORD + WORD + OBJECTID (+Vec3 if target invalid) |
 | 0x07 | UseSkill | BYTE + BYTE + OBJECTID + Vec3 |
@@ -183,20 +183,17 @@ settles it by witness, not by argument.
 
 ## Open
 
-There is no separate open verb. A door is a Use target
-(internal type 10, above): `AddUseObjectAction` on a
-door is the GUI's open path. The dedicated door verb is
-**ChangeDoorState (6, 0x03)**: handler case @0x666900
-reads OBJECTID + a WORD animation selector, checks
-overflow/underflow, and queues
-`CNWSObject::AddCloseDoorAction(target, animation)`
-@0x666965 after an `ActionManager` call. Which WORD
-values mean open vs close (vs the door's other
-animations) is unknown — the registry carries the field
-but not the enum. Use-on-door is therefore the primary
-route; ChangeDoorState is a refinement for when a seat
-must drive a door *without* the use semantics (no
-OnUsed, no click event).
+**ChangeDoorState (6, 0x03)** is the door verb, settled
+2026-12-11: the (6,3) handler reads OBJECTID + WORD,
+then `cmp $0x15` — WORD 21 (0x15) branches to
+`AddOpenDoorAction(oid, 1)` @0x562880, every other value
+falls to `AddCloseDoorAction(oid, 1)` @0x562900
+(group-input handler identical, flag 0). Live proof:
+WORD 21 fired at merchants door 0x1989, bridge inspect
+open:0 → open:1; WORD 0 closes (rig-proven);
+1/2/3/204/205/206 close-or-nothing. Plain Use
+(AddUseObjectAction) neither opens nor closes a door,
+fresh or aged seat. #12 closed both directions.
 
 Neighbours worth knowing: UnlockObject (6, 0x0C) and
 LockObject (6, 0x0E) take a bare OBJECTID each, and
@@ -236,7 +233,7 @@ but the lane is not blocked on it.
    hypothesis only, probe-settled.
 2. The ExamineGui reply layouts per type (fields after
    the leading OBJECTID + BOOL).
-3. ChangeDoorState's animation WORD enum.
+3. ~~ChangeDoorState's animation WORD enum~~ — settled 2026-12-11: WORD 21 opens, any other value closes.
 4. Whether a protocol seat's Use inherits the WalkTo
    placement caveat in any form: the handler does not
    check placement, and `AddUseObjectAction` is

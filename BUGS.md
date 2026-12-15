@@ -61,10 +61,10 @@ GAP = not built / not deployed.
    distinguishing witness is the CScriptEvent 0x2a on a scripted target.
    The bridge `inspect` verb (packed in the staged window module) buys
    the Heroes' Stone oid for that test.
-7. **ChangeDoorState (6,0x03) — UNPROVEN.** Handler mapped (OBJECTID +
-   WORD animation → AddCloseDoorAction); the WORD enum is unknown and
-   never swept. Gated on a door oid (bridge inspect buys it) + Use
-   landing.
+7. **ChangeDoorState (6,0x03) — CLOSED 2026-12-11.** WORD 21 (0x15)
+   queues AddOpenDoorAction, every other value AddCloseDoorAction
+   (handler cmp $0x15); live-proven on merchants door 0x1989
+   (inspect open:0 → open:1). Use neither opens nor closes.
 8. **Created-character re-entry — UNPROVEN.** A character built offline
    and uploaded by the protocol client (tediagine, taptest3) has never
    been re-entered via (02,0x11) direct load. Earlier attempts were
