@@ -27,7 +27,8 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "src"))
 
-from nwn_dm_mcp.protocol import parse_object_update  # noqa: E402
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    parse_object_update, playerupdate_body_len)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 MOVER = 0x7FFFFFDB
@@ -101,7 +102,72 @@ def main():
     recs = parse_object_update(SELF_SYNC_OBS)
     assert recs == [{"kind": "player_update",
                      "object_id": OBSERVER,
-                     "wire_oid": 0xFFFFFFCF}], recs
+                     "wire_oid": 0xFFFFFFCF,
+                     "rest_len": 8,
+                     "rest_hex": "0001014424000000",
+                     "mask": 0x0100, "body_len": 8,
+                     "bundled_hex": ""}], recs
+
+    # Body-length pin (2026-12-14, writer trace PR
+    # #78): corpus rest shapes 8/12/20B are mask
+    # 0x0100, 18B is mask 0x2000 counts 1,1.
+    assert playerupdate_body_len(bytes.fromhex(
+        "0001014424000000")) == 8
+    # 0x41 w1=0x000f: oid, no floats, no dword.
+    assert playerupdate_body_len(bytes.fromhex(
+        "000101410f000000feffffff")) == 12
+    # 0x41 w1=0: no oid, 3 floats.
+    assert playerupdate_body_len(
+        bytes.fromhex("0001014100000000")
+        + bytes(12)) == 20
+    # 0x41 w1=4: oid + 3 floats + dword.
+    assert playerupdate_body_len(
+        bytes.fromhex("0001014104000000")
+        + bytes(20)) == 28
+    # 0x53 item: WORD WORD oid.
+    assert playerupdate_body_len(
+        bytes.fromhex("00010153") + bytes(8)) == 12
+    # 0x2000: DWORD n1 + n1 oids, DWORD n2 + n2 oids.
+    assert playerupdate_body_len(bytes.fromhex(
+        "0020010000006d7a0080010000006c7a0080")) == 18
+    assert playerupdate_body_len(bytes.fromhex(
+        "0020020000006d7a00806c7a008000000000")) == 18
+    # Multi-bit 0x2100 concatenates in dispatch order
+    # (0x0100 body first, then 0x2000).
+    assert playerupdate_body_len(bytes.fromhex(
+        "0021014424000000"
+        "0000000000000000")) == 16
+    # 0x1000 is never tested by the writer: header only.
+    assert playerupdate_body_len(
+        bytes.fromhex("0010")) == 2
+    # Undecoded group / truncation: no guessed split.
+    assert playerupdate_body_len(
+        bytes.fromhex("0100") + bytes(20)) is None
+    assert playerupdate_body_len(
+        bytes.fromhex("00010144")) is None
+    assert playerupdate_body_len(
+        bytes.fromhex("002005000000")) is None
+    assert playerupdate_body_len(b"") is None
+
+    # #39 blind spot (2026-12-14): a record bundled
+    # AFTER a PlayerUpdate in the same (5, 1) used to
+    # vanish - the walk broke at 0x49 and scanned the
+    # remainder only for repository G-records. The
+    # remainder is now retained whole as rest_hex, so
+    # the bundled bytes (here a synthetic 0x41 stand-in
+    # Add trailing the plain body) survive as witness.
+    bundled = (SELF_SYNC_OBS[:-1]
+               + bytes.fromhex("41efbeadde0102")
+               + SELF_SYNC_OBS[-1:])
+    recs = parse_object_update(bundled)
+    assert len(recs) == 1, recs
+    assert recs[0]["kind"] == "player_update", recs
+    assert recs[0]["rest_hex"].endswith(
+        "41efbeadde0102"), recs
+    assert recs[0]["rest_len"] == 8 + 7, recs
+    # The split now separates body from bundled bytes.
+    assert recs[0]["body_len"] == 8, recs
+    assert recs[0]["bundled_hex"] == "41efbeadde0102", recs
 
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",

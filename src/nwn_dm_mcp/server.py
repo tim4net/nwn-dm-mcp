@@ -22,7 +22,7 @@ Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
                             dm_who, dm_roster, dm_say, dm_chat
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
-                            dm_inspect
+                            dm_inspect, dm_give
   player (session core):    player_connect, player_disconnect,
                             player_status, player_say,
                             player_chat, player_invite,
@@ -2257,6 +2257,29 @@ def tool_spawn(args):
     })
 
 
+def tool_give(args):
+    if not args.get("resref"):
+        raise ToolError("dm_give needs 'resref' (the item template "
+                        "to create on the recipient)")
+    if not args.get("target_tag"):
+        raise ToolError("dm_give needs 'target_tag' (recipient "
+                        "creature tag, or PC name - PCs do not "
+                        "resolve by tag server-side)")
+    stack = args.get("stack", 1)
+    # Upper bound matches the reconciled consumer (refuses >100):
+    # refuse here too so an oversize give never queues.
+    if not isinstance(stack, int) or isinstance(stack, bool) \
+            or stack < 1 or stack > 100:
+        raise ToolError("dm_give 'stack' must be an integer "
+                        "between 1 and 100")
+    return _bridge_enqueue("give", {
+        "actor_tag": args.get("actor_tag", ""),
+        "target_tag": args["target_tag"],
+        "message": str(stack),
+        "param": args["resref"],
+    })
+
+
 def tool_freeze(args):
     if not args.get("target_tag"):
         raise ToolError("dm_freeze needs 'target_tag'")
@@ -2485,6 +2508,30 @@ TOOLS = [
             "required": ["target_tag"],
         },
         "handler": tool_inspect,
+    },
+    {
+        "name": "dm_give",
+        "description": "Queue a server-side bridge action: create "
+                       "an item (resref, stack 1-100, default 1) on a "
+                       "recipient creature - target_tag is the "
+                       "creature's tag, or a PC's name (PCs do "
+                       "not resolve by tag; the consumer matches "
+                       "PCs by name). The consumer records the "
+                       "created item tag + recipient in the row's "
+                       "result, or refuses with the reason. "
+                       "Writes one 'pending' row to "
+                       "bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "resref": _STR, "target_tag": _STR,
+                "stack": {"type": "integer", "minimum": 1,
+                          "maximum": 100},
+                "actor_tag": _STR,
+            },
+            "required": ["resref", "target_tag"],
+        },
+        "handler": tool_give,
     },
     {
         "name": "dm_perception",

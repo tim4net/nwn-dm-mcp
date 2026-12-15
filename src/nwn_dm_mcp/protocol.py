@@ -1049,6 +1049,73 @@ def parse_repository_items(raw: bytes):
     return items or None
 
 
+def playerupdate_body_len(rest: bytes):
+    """Byte length of a PlayerUpdate body, rest being
+    every byte after the subject oid. Layout pinned
+    2026-12-14 from the writer trace (draft PR #78,
+    WriteGameObjUpdate_PlayerUpdate @0x5ab360): WORD
+    group mask LE, then one body per set bit in
+    dispatch order. Only the groups seen live are
+    decoded; any other set bit (bar 0x1000, never
+    tested by the writer, header-only) or a truncated
+    body returns None - the caller keeps rest whole
+    rather than guessing a split.
+
+    0x0100 (handler 0x5abc1e): count BYTE, then per
+    item a type CHAR: 0x44 -> +WORD +WORD; 0x41 ->
+    +WORD w1 +WORD w2, +OBJECTID if w1 & 0xfffd,
+    +3 FLOAT if w1 in {0,2,4,16,19}, +DWORD if w1
+    in {4,19}; 0x53 -> +WORD +WORD +OBJECTID; any
+    other type -> log only, item is the type byte.
+    0x2000 (handler 0x5abea4): DWORD n1 + n1
+    OBJECTIDs, DWORD n2 + n2 OBJECTIDs (3 WriteBOOL
+    per second-list entry go to the bit buffer, not
+    the byte stream). Corpus 18B rest = counts 1,1.
+    Dispatch order puts 0x0100 before 0x2000."""
+    if len(rest) < 2:
+        return None
+    (mask,) = struct.unpack_from("<H", rest, 0)
+    if mask & ~0x3100:
+        return None
+    pos = 2
+    if mask & 0x0100:
+        if pos >= len(rest):
+            return None
+        count = rest[pos]
+        pos += 1
+        for _ in range(count):
+            if pos >= len(rest):
+                return None
+            itype = rest[pos]
+            pos += 1
+            if itype == 0x44:
+                pos += 4
+            elif itype == 0x41:
+                if pos + 4 > len(rest):
+                    return None
+                (w1,) = struct.unpack_from("<H", rest, pos)
+                pos += 4
+                if w1 & 0xFFFD:
+                    pos += 4
+                if w1 in (0, 2, 4, 16, 19):
+                    pos += 12
+                if w1 in (4, 19):
+                    pos += 4
+            elif itype == 0x53:
+                pos += 8
+            if pos > len(rest):
+                return None
+    if mask & 0x2000:
+        for _ in range(2):
+            if pos + 4 > len(rest):
+                return None
+            (n,) = struct.unpack_from("<I", rest, pos)
+            pos += 4 + 4 * n
+            if pos > len(rest):
+                return None
+    return pos
+
+
 def parse_object_update(payload: bytes):
     """Parse one server -> client game-object update
     message (P 05 01), given with its 7-byte message
@@ -1059,7 +1126,20 @@ def parse_object_update(payload: bytes):
         {"kind": "update_object", "object_id", "wire_oid",
          "mask", "position": (x, y) | None,
          "target": (x, y) | None}
-        {"kind": "player_update", "object_id", "wire_oid"}
+        {"kind": "player_update", "object_id", "wire_oid",
+         "rest_len", "rest_hex", "mask", "body_len",
+         "bundled_hex"}  (rest = every byte after the
+         subject oid, before the trailing bit byte: the
+         PlayerUpdate body PLUS anything bundled after
+         it in the same message, retained whole so a
+         record riding after a PlayerUpdate cannot
+         vanish - #39 blind spot, 2026-12-14. When
+         playerupdate_body_len can pin the body for the
+         mask seen, body_len is its length and
+         bundled_hex the bytes after it - empty for a
+         plain PlayerUpdate, the bundled record bytes
+         otherwise; both None when the mask carries a
+         group not yet decoded)
         {"kind": "repository_items", "record_type",
          "tail_len", "tail_hex", "strings", "items"}
          (0x47 'G<tag><op>' contents records, decoded
@@ -1148,17 +1228,36 @@ def parse_object_update(payload: bytes):
             # length is unpinned, so the remainder is
             # scanned for repository G-records (signature
             # + oid/grid sanity in parse_repository_items)
-            # rather than walked; anything else in the
-            # remainder stays undecoded, as before.
+            # rather than walked. Anything else in the
+            # remainder is retained whole on the
+            # player_update record (rest_hex): until
+            # 2026-12-14 it vanished, so a spawn Add
+            # bundled after a PlayerUpdate would have
+            # left no witness at all (#39 blind spot,
+            # proven synthetic). Body-vs-bundled split
+            # pinned 2026-12-14 for the live-seen masks
+            # (playerupdate_body_len); an undecoded mask
+            # keeps body_len/bundled_hex None and rest
+            # whole as the fixture.
             if pos + 5 > end:
                 records.append(tail(pos))
                 break
             (wire,) = struct.unpack_from("<I", body, pos + 1)
+            rest = body[pos + 5:end]
+            body_len = playerupdate_body_len(rest)
             records.append({
                 "kind": "player_update",
                 "object_id": wire & 0x7FFFFFFF,
-                "wire_oid": wire})
-            rest = body[pos + 5:end]
+                "wire_oid": wire,
+                "rest_len": len(rest),
+                "rest_hex": rest.hex(),
+                "mask": (struct.unpack_from(
+                    "<H", rest, 0)[0]
+                    if len(rest) >= 2 else None),
+                "body_len": body_len,
+                "bundled_hex": (rest[body_len:].hex()
+                                if body_len is not None
+                                else None)})
             items = parse_repository_items(rest)
             if items is not None:
                 records.append({
