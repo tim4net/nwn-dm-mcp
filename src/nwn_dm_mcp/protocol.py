@@ -1830,6 +1830,14 @@ MODE_DEFENSIVE_CAST = 10
 MODE_DIRTY_FIGHTING = 11
 
 SKILL_DISABLE_TRAP = 2
+# Heal (skills.2da row 4): the targeted heal-kit route.
+# A healer kit is not a cast-spell property use -- the
+# (6, 9) UseItem handler discards target_id, so kit use
+# on self/ally rides UseSkill SKILL_HEAL on the target
+# creature; the engine picks a healer kit from the
+# inventory, consumes one, and fires HealingKit spell
+# 506 on the target (census #42, 2026-12-15).
+SKILL_HEAL = 4
 SKILL_HIDE = 5
 SKILL_MOVE_SILENTLY = 8
 SKILL_OPEN_LOCK = 9

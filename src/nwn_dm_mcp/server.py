@@ -1800,7 +1800,8 @@ _MODE_NAMES = {
     "defensive_cast": 10, "dirty_fighting": 11,
 }
 _SKILL_NAMES = {
-    "disable_trap": 2, "hide": 5, "move_silently": 8,
+    "disable_trap": 2, "heal": 4, "hide": 5,
+    "move_silently": 8,
     "open_lock": 9, "pickpocket": 13, "search": 14,
     "set_trap": 15, "taunt": 18,
 }
@@ -4001,7 +4002,13 @@ TOOLS = [
                        "taunt 18, pickpocket 13, "
                        "open_lock 9, disable_trap 2, "
                        "set_trap 15, hide 5, "
-                       "move_silently 8. 'object_id' "
+                       "move_silently 8, heal 4 (the "
+                       "targeted heal-kit route: skill "
+                       "heal on self/ally consumes a "
+                       "healer kit from inventory; "
+                       "use_item 6/09 discards its "
+                       "target and cannot heal). "
+                       "'object_id' "
                        "target (OBJECT_INVALID "
                        "2130706432 for ground skills), "
                        "x/y/z ground point, optional "
