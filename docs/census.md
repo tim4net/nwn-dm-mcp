@@ -37,16 +37,16 @@ re-witnessed 2026-12-15, already works, no flip. dm_give proven
 live 2026-12-15 is a DM verb, not a census row.
 
 Missing->partial (built + live-probed 2026-12-15, success witness
-owed; INTERACT.md lane-4 pass PR #86, PR #87): spell-like abilities
-(merged, live fire blocked on SpecAbilityList, #89), lock/unlock
+owed; INTERACT.md lane-4 pass PR #86, PR #87): lock/unlock
 (feedback-15 live, flip unproven), combat modes / stealth / search
 detect mode (toggle stream-witnessed, state unparsed, feat modes
 unproven), knockdown/disarm (refusal-path only), taunt (refusal
 feedback only). Tag->oid stays partial: authored tags proven live
 2026-12-15 (PR #88, #89 narrowed to SLA) but spawns carry no resref
 tag (#90). Examine NPC partial->works live 2026-12-15 (#6 closed, panel
-reply 0.2s on seat 8797). Heal-kit was partial at that recount
-(use_item fire HP flat); flipped works same afternoon, see above.
+reply 0.2s on seat 8797). (Spell-like abilities and heal-kit
+were partial at that recount; both flipped works same
+afternoon, see above.)
 
 ## WORKS (34)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
@@ -84,9 +84,9 @@ search silent) · knockdown/disarm (refusal-path only) · taunt
 (refusal feedback only)
 
 ## MISSING (5)
-Counterspell (builder desk-pinned PR #86, no live send) · player
-trade (barter builders + player_trade tool built 2026-12-15 lane A, no live send) · traps set/disable (builders
-exist, no live send) · pick pocket (send verb built, outcome
+Counterspell (builder desk-pinned PR #86, no live send, #114) · player
+trade (barter builders + player_trade tool built 2026-12-15 lane A, no live send, #112) · traps set/disable (builders
+exist, no live send, #115) · pick pocket (send verb built, outcome
 witness missing, fire-ready recipe in #105) · identify (lore +
 store send verbs built, identified-state witness missing,
 fire-ready recipe in #105)
@@ -107,8 +107,8 @@ item ([C] repository, [R] inventory witness after take) and store
 item ([M] repository) from the seat's own perception in one
 process; explicit ids still win; die/respawn remains
 `--allow-death` operator-staged. #24: remaining 10 deployed-only tools ported PR #98 (deployed-only
-delta zero by name, 64 tools on main), then REOPENED 2026-12-15 —
-tester drivers still run the deployed tree; reverse-deploy owed.
+delta zero by name, 64 tools on main); #24 CLOSED 2026-12-15
+afternoon, reverse-deploy done, all seats on main at 64 tools.
 First `--auto-stage` rig run fired 2026-12-15 ~14:10 CT: enter
 PASS, perceive-spawn PASS (wolf), walk FAIL (single blind +3m
 DriveControl stuck at (52.07, 32.89), no abort verb in the
