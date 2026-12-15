@@ -2040,6 +2040,40 @@ LANDED (draft PR stacked on #35): `build_input_attack` (protocol.py) -- `build_m
 
 LIVE CHECK OWED (free seat, Saskia's window): send player_attack at a streamed hostile in range; record (1) queue witness presence/mask, (2) (18, x) combat-chat traffic, (3) target HP / server-log combat lines, (4) whether the creature walks to an out-of-range target (locomotion question, same family as far-Use). A target the seat never streamed needs its oid from a DM-side inspect first -- tag->oid resolve (banked) is the durable form of that. Until that check lands, player_attack ships as a probe, not as proven.
 
+## Twenty-ninth pass (2026-12-15, Lane 3): true spell-like ability form pinned + tag->oid verb built
+
+SLA WIRE FORM (server binary RE, objdump on the spike binary copy; no
+live touch in this leg): InputCastSpellLikeAbility (6, 0x23) handler
+block @0x6664b8 in HandlePlayerToServerInputMessage: ReadDWORD
+spell_id, ReadBYTE caster_level, ReadBYTE flags; flag 0x1 reads an
+OBJECTID (ReadOBJECTIDServer continuation @0x6675b2), flag 0x2 reads
+FLOATx3 position inline; overflow/underflow gate; GetSpell
+validation; ActionManager(1); then AddUseTalentOnObjectActions
+(talent 0, spell, target, category 0xfe, item INVALID, caster_level)
+@0x666610, or AddUseTalentAtLocationActions @0x667a15 when the target
+is OBJECT_INVALID (0x7f000000, the no-target default; position
+defaults (0,0,0), so a self-cast SLA needs flags=0x1 + own oid or
+flags=0x2 at own feet). Category 0xfe lands in AddCastSpellActions
+@0x463438: GetIsInSpellLikeAbilityList(spell_id) must pass or the
+cast is refused pre-queue, silently - item Cast Spell properties are
+not in that list, which is why item casts via (6,0x23) died; item
+casts and potions ride use_item (6,0x09), memorized spells (6,0x12).
+The list is populated only from GFF: ReadStatsFromGff reads
+SpecAbilityList entries (Spell WORD / SpellFlags BYTE-as-BOOL /
+SpellCasterLevel BYTE) into AddSpellLikeAbilityToList - the sole
+caller. So a true SLA live-fire needs a creature whose .bic carries
+a SpecAbilityList entry.
+
+LANDED: PlayerSession.cast_spell_like_ability + player_cast_spell_like
+tool (builder already existed; its docstring wrongly called it the
+item path - corrected), bridge.parse_inspect_result, and
+player_resolve_tag: bridge inspect row queued + polled, RESULT:oid
+parsed to the live oid/type/loc, static area directory (205 areas)
+authored instances reported alongside as the fallback (authored
+state, no oid). Tests tests/test_player_cast_spell_like.py; suite
+48/48 after test_http tool-set update. Live-fire + live resolve ride
+the rig seat (8797) leg of this lane.
+
 ## Lane-4 pass (2026-12-15, missing-verbs tail): lock/unlock, toggle mode, use skill, use feat BUILT; trade/identify queued with plan
 
 CENSUS (main 3143d35): builders existed for attack/use/door-state/examine/dialog/rest/cast/memorize/use-item/store-identify; missing were the Input minors UseFeat 0x06, UseSkill 0x07, ToggleMode 0x0A, UnlockObject 0x0C, LockObject 0x0E. RE re-pinned from the running spike binary (md5 0fa8c362..., dispatcher @0x6655b0, jump table @0xb4d76c decoded in full; case addresses and gates in the protocol.py missing-verbs note):

@@ -27,6 +27,7 @@ Row contract (mirrors the in-module queue exactly):
     sent_at     TEXT  completion time (consumer-written)
 """
 import os
+import re
 import sqlite3
 from datetime import datetime, timezone
 
@@ -51,6 +52,78 @@ CREATE TABLE IF NOT EXISTS bridge_action_queue (
 
 class BridgeError(Exception):
     """Bridge write failed; message is safe to show."""
+
+
+_INSPECT_RESULT_RE = re.compile(
+    r"(?:RESULT:)?oid:(?P<oid>[0-9a-fA-F]+)"
+    r"(?:\s+type:(?P<type>-?\d+))?"
+    r"(?:\s+loc:(?P<area>[^:\s]*):"
+    r"(?P<x>-?\d+(?:\.\d+)?):(?P<y>-?\d+(?:\.\d+)?):"
+    r"(?P<z>-?\d+(?:\.\d+)?))?"
+    r"(?:\s+nth:(?P<nth>\d+))?")
+
+_INSPECT_DONE_RE = re.compile(
+    r"done: inspect type=(?P<type>\S+)"
+    r".*?\barea=(?P<area>\S*)"
+    r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
+    r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
+    r"(?:.*?\bnth=(?P<nth>\d+))?")
+
+
+def parse_inspect_result(result):
+    """Parse a bridge inspect/spawn RESULT payload.
+
+    Consumer form (rgx_bridge_poll): "RESULT:oid:<hex>
+    type:<int> loc:<area_tag>:<x>:<y>:<z> nth:<n>" - the
+    deployed consumer omits the RESULT: prefix (live
+    row 2026-12-15: "oid:7ffffffe type:1
+    loc:TheReachingWoodsSouth:28.72:117.74:0.00 nth:0"),
+    so the prefix is optional here. ObjectToString
+    renders the oid as bare hex, type/nth may be absent
+    on older consumers, and loc coordinates may be
+    negative. A newer consumer (live 2026-12-15) answers
+    "done: inspect type=creature tag=<tag> name=...
+    area=<area> pos=(x,y,z) hp=<cur>/<max> pc=<0/1>
+    nth=<n>" with NO oid at all; that form parses with
+    oid None and the type as its string name - live
+    existence and location, but no oid to hand a target
+    verb (consumer-side regression for tag->oid).
+    Returns {"oid": int or None, "type": int/str or
+    None, "area_tag": str or None, "position": (x, y, z)
+    or None, "nth": int or None}, or None when the
+    payload is neither form (a refusal reason, an
+    empty result, garbage)."""
+    if not result:
+        return None
+    m = _INSPECT_RESULT_RE.search(result)
+    if m is None:
+        m2 = _INSPECT_DONE_RE.search(result)
+        if m2 is None:
+            return None
+        return {
+            "oid": None,
+            "type": m2.group("type"),
+            "area_tag": m2.group("area") or None,
+            "position": (float(m2.group("x")),
+                         float(m2.group("y")),
+                         float(m2.group("z"))),
+            "nth": (int(m2.group("nth"))
+                    if m2.group("nth") is not None
+                    else None),
+        }
+    pos = None
+    if m.group("x") is not None:
+        pos = (float(m.group("x")), float(m.group("y")),
+               float(m.group("z")))
+    return {
+        "oid": int(m.group("oid"), 16),
+        "type": (int(m.group("type"))
+                 if m.group("type") is not None else None),
+        "area_tag": m.group("area") or None,
+        "position": pos,
+        "nth": (int(m.group("nth"))
+                if m.group("nth") is not None else None),
+    }
 
 
 class BridgeQueue:

@@ -37,6 +37,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_frame_multi,
                        build_input_attack,
                        build_input_cast_spell,
+                       build_input_cast_spell_like_ability,
                        build_input_change_door_state,
                        build_dialog_reply,
                        build_input_dialog,
@@ -3948,12 +3949,23 @@ class PlayerSession(DMSession):
         both, so an operator can see the fix working.
         Cast-only: rest / use / memorize do not wait."""
         self._check_in_world("cast a spell")
+        waited, age = self._cast_settle()
+        self._raw_queue.put(build_input_cast_spell(
+            spell_id, multi_class, domain_level, meta_type,
+            flags, target, position, spell_target_type))
+        return {"waited_s": round(waited, 1),
+                "age_s": round(age, 1) if age is not None
+                else None}
+
+    def _cast_settle(self):
+        """Hold a cast-family send until CAST_SETTLE_SECONDS
+        after in-world entry (see cast_spell). Returns
+        (waited_s, age_s or None)."""
         anchor = self.in_world_at or self.connected_at
         waited = 0.0
         age = None
         if anchor is not None:
-            now = time.time()
-            age = now - anchor
+            age = time.time() - anchor
             remaining = CAST_SETTLE_SECONDS - age
             if remaining > 0:
                 waited = remaining
@@ -3961,9 +3973,42 @@ class PlayerSession(DMSession):
                 while time.time() < deadline:
                     time.sleep(0.25)
                 age = time.time() - anchor
-        self._raw_queue.put(build_input_cast_spell(
-            spell_id, multi_class, domain_level, meta_type,
-            flags, target, position, spell_target_type))
+        return waited, age
+
+    def cast_spell_like_ability(self, spell_id: int,
+                                caster_level: int = 0,
+                                flags: int = 0,
+                                target: int = None,
+                                position: tuple = None) -> dict:
+        """Cast a true spell-like ability (wire (6, 0x23);
+        CAST_REST_RESEARCH.md). DWORD spell_id, BYTE
+        caster_level, BYTE flags (0x1 HAS_TARGET +
+        OBJECTID, 0x2 HAS_POSITION + Vector; neither =
+        at-location form with position (0, 0, 0), so a
+        self-cast SLA needs flags=0x1 and the seat's own
+        object id, or flags=0x2 at its own feet).
+
+        The spell MUST be in the creature's
+        SpecAbilityList: the server handler queues via
+        AddUseTalentOnObjectActions category 0xfe, and
+        AddCastSpellActions refuses pre-queue, silently,
+        when GetIsInSpellLikeAbilityList(spell_id) fails.
+        Item "Cast Spell" properties are not spell-like
+        abilities and die at that gate - item casts and
+        potions ride use_item (6, 0x09); memorized spells
+        ride cast_spell (6, 0x12).
+
+        Same post-login settle as cast_spell. Returns
+        {"waited_s", "age_s"}. Refusals are silent or
+        feedback messages - no deny frame; witness the
+        effect server-side and the SpecAbilityList
+        ready flag in the saved .bic after logout."""
+        self._check_in_world("cast a spell-like ability")
+        waited, age = self._cast_settle()
+        self._raw_queue.put(
+            build_input_cast_spell_like_ability(
+                spell_id, caster_level, flags, target,
+                position))
         return {"waited_s": round(waited, 1),
                 "age_s": round(age, 1) if age is not None
                 else None}
