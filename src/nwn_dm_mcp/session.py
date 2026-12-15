@@ -62,7 +62,12 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_unmemorize_spell,
                        build_death_respawn,
                        build_input_rest,
+                       build_input_lock_object,
+                       build_input_toggle_mode,
+                       build_input_unlock_object,
+                       build_input_use_feat,
                        build_input_use_object,
+                       build_input_use_skill,
                        build_input_walk_to, build_levelup_begin,
                        build_levelup_submission, build_login_ifo,
                        build_login_load_character,
@@ -3518,6 +3523,141 @@ class PlayerSession(DMSession):
         self._check_in_world("change a door state")
         self._raw_queue.put(
             build_input_change_door_state(object_id, animation))
+
+    # ------------------------------------------ missing-verbs tail
+    # Lane 4 (2026-12-15): lock/unlock, toggle mode
+    # (stealth/detect/combat modes/counterspell), use
+    # skill (search/taunt/pickpocket/traps/open lock),
+    # use feat (knockdown/disarm). Wire forms pinned from
+    # the spike binary dispatcher (protocol.py note);
+    # live witness per verb is recorded in INTERACT.md.
+
+    def _queue_witnessed(self, send, object_id,
+                         timeout=6.0) -> dict:
+        """Send via `send()` and watch for the queue
+        witness attack_witnessed reads: a (5, 1)
+        UpdateObject for the acting creature naming the
+        target. Shared by the tail verbs; no witness is
+        not proof of failure (server-side acceptance,
+        stream blind spots, instant modes that queue no
+        action at all)."""
+        own = self._own_object_id()
+        target = object_id & 0x7FFFFFFF
+        t0 = time.time()
+        send()
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            with self._state_lock:
+                events = [e for e in self.object_update_events
+                          if e["received_at"] >= t0]
+            for e in events:
+                if target in e["oids"] \
+                        and (own is None
+                             or e["object_id"] == own):
+                    return {
+                        "witnessed": True,
+                        "witness": {
+                            "actor_oid": e["object_id"],
+                            "mask": e["mask"],
+                            "age_s": round(
+                                time.time()
+                                - e["received_at"], 1)},
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            if time.time() >= deadline:
+                return {"witnessed": False, "witness": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 1)}
+            time.sleep(0.1)
+
+    def unlock_object(self, object_id: int):
+        """Unlock a door/placeable (wire (6, 0x0C)). The
+        server queues AddUnlockObjectAction: walk to the
+        object, key/Open-Lock per its lock settings. An
+        already-unlocked or non-lockable target queues
+        nothing, silently."""
+        self._check_in_world("unlock an object")
+        self._raw_queue.put(
+            build_input_unlock_object(object_id))
+
+    def unlock_object_witnessed(self, object_id: int,
+                                timeout: float = 6.0) -> dict:
+        self._check_in_world("unlock an object")
+        return self._queue_witnessed(
+            lambda: self.unlock_object(object_id),
+            object_id, timeout)
+
+    def lock_object(self, object_id: int):
+        """Lock a door/placeable (wire (6, 0x0E)), the
+        unlock twin: AddLockObjectAction, gated on the
+        target being lockable and unlocked."""
+        self._check_in_world("lock an object")
+        self._raw_queue.put(
+            build_input_lock_object(object_id))
+
+    def lock_object_witnessed(self, object_id: int,
+                              timeout: float = 6.0) -> dict:
+        self._check_in_world("lock an object")
+        return self._queue_witnessed(
+            lambda: self.lock_object(object_id),
+            object_id, timeout)
+
+    def toggle_mode(self, mode: int, object_id: int = None):
+        """Toggle an action mode (wire (6, 0x0A)): 0
+        detect, 1 stealth, 2 parry, 3/4 power attack,
+        5 counterspell (object_id = the caster to
+        counter, required), 6 flurry, 7 rapid shot,
+        8/9 expertise, 10 defensive cast, 11 dirty
+        fighting. Instant server-side state flip, no
+        queued action; witness is the mode effect (the
+        stream/feedback), not a queue record."""
+        self._check_in_world("toggle a mode")
+        self._raw_queue.put(
+            build_input_toggle_mode(mode, object_id))
+
+    def use_skill(self, skill_id: int, object_id: int,
+                  subskill: int = 0,
+                  position=(0.0, 0.0, 0.0)):
+        """Use a skill (wire (6, 0x07)): search 14,
+        taunt 18, pickpocket 13, open lock 9, disable
+        trap 2, set trap 15 (protocol.SKILL_*). Target
+        oid + ground position (always on the wire)."""
+        self._check_in_world("use a skill")
+        self._raw_queue.put(build_input_use_skill(
+            skill_id, object_id, subskill, position))
+
+    def use_skill_witnessed(self, skill_id: int,
+                            object_id: int,
+                            subskill: int = 0,
+                            position=(0.0, 0.0, 0.0),
+                            timeout: float = 6.0) -> dict:
+        self._check_in_world("use a skill")
+        return self._queue_witnessed(
+            lambda: self.use_skill(skill_id, object_id,
+                                   subskill, position),
+            object_id, timeout)
+
+    def use_feat(self, feat_id: int, object_id: int,
+                 subfeat: int = 0, position=None):
+        """Use a feat (wire (6, 0x06)): knockdown 23,
+        improved knockdown 17, disarm 9, improved
+        disarm 16 (protocol.FEAT_*) on a creature
+        target. Position only for OBJECT_INVALID
+        ground-targeted feats."""
+        self._check_in_world("use a feat")
+        self._raw_queue.put(build_input_use_feat(
+            feat_id, object_id, subfeat, position))
+
+    def use_feat_witnessed(self, feat_id: int,
+                           object_id: int,
+                           subfeat: int = 0,
+                           position=None,
+                           timeout: float = 6.0) -> dict:
+        self._check_in_world("use a feat")
+        return self._queue_witnessed(
+            lambda: self.use_feat(feat_id, object_id,
+                                  subfeat, position),
+            object_id, timeout)
 
     # ------------------------------------------------------------ loot
 

@@ -1740,6 +1740,175 @@ def tool_player_attack(args):
     return _text("\n".join(lines))
 
 
+_MODE_NAMES = {
+    "detect": 0, "stealth": 1, "parry": 2,
+    "power_attack": 3, "improved_power_attack": 4,
+    "counterspell": 5, "flurry": 6, "rapid_shot": 7,
+    "expertise": 8, "improved_expertise": 9,
+    "defensive_cast": 10, "dirty_fighting": 11,
+}
+_SKILL_NAMES = {
+    "disable_trap": 2, "hide": 5, "move_silently": 8,
+    "open_lock": 9, "pickpocket": 13, "search": 14,
+    "set_trap": 15, "taunt": 18,
+}
+_FEAT_NAMES = {
+    "disarm": 9, "improved_disarm": 16,
+    "improved_knockdown": 17, "knockdown": 23,
+}
+
+
+def _tail_oid(args, tool):
+    try:
+        return int(args.get("object_id"))
+    except (TypeError, ValueError):
+        raise ToolError(f"{tool} needs integer "
+                        "'object_id' - the target game "
+                        "object id (player_perception "
+                        "stream/roster, or DM inspect)")
+
+
+def _tail_report(label, wire, oid, res, timeout, note):
+    lines = [f"{label} sent on the player session "
+             f"(wire message {wire}, target object "
+             f"0x{oid & 0xFFFFFFFF:08x}). {note}"]
+    if res["witnessed"]:
+        w = res["witness"]
+        lines.append(
+            f"Queue witness: a (5, 1) UpdateObject mask "
+            f"0x{w['mask']:02x} for this creature naming "
+            f"the target within {res['elapsed_s']} s - "
+            "the server accepted and queued the action.")
+    else:
+        lines.append(
+            f"No queue witness within {timeout:g} s. Not "
+            "proof of failure: acceptance is server-side, "
+            "a gated target (already locked/unlocked, "
+            "feat/skill absent) queues nothing silently, "
+            "and stream blind spots hide records. Witness "
+            "the effect: door locked state via bridge "
+            "inspect, combat-chat (18, x), feedback, the "
+            "object stream.")
+    return _text("\n".join(lines))
+
+
+def tool_player_unlock(args):
+    oid = _tail_oid(args, "player_unlock")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.unlock_object_witnessed(
+            oid, timeout=timeout)
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    return _tail_report(
+        "Unlock", "6/0C", oid, res, timeout,
+        "Server queues AddUnlockObjectAction (key / "
+        "Open Lock per the object lock settings).")
+
+
+def tool_player_lock(args):
+    oid = _tail_oid(args, "player_lock")
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.lock_object_witnessed(
+            oid, timeout=timeout)
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    return _tail_report(
+        "Lock", "6/0E", oid, res, timeout,
+        "Server queues AddLockObjectAction when the "
+        "target is lockable and unlocked.")
+
+
+def tool_player_toggle_mode(args):
+    mode = args.get("mode")
+    if isinstance(mode, str):
+        if mode not in _MODE_NAMES:
+            raise ToolError(
+                "'mode' must be one of "
+                + " / ".join(sorted(_MODE_NAMES))
+                + f" or its integer (got {mode!r})")
+        mode = _MODE_NAMES[mode]
+    try:
+        mode = int(mode)
+    except (TypeError, ValueError):
+        raise ToolError("player_toggle_mode needs "
+                        "'mode' (name or integer 0-12)")
+    oid = args.get("object_id")
+    if oid is not None:
+        oid = _tail_oid(args, "player_toggle_mode")
+    try:
+        CTX.player.toggle_mode(mode, oid)
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    name = {v: k for k, v in _MODE_NAMES.items()}.get(
+        mode, f"mode {mode}")
+    extra = (f" on caster 0x{oid & 0xFFFFFFFF:08x}"
+             if oid is not None else "")
+    return _text(
+        f"Toggle {name}{extra} sent (wire message "
+        "6/0A). Instant server-side mode flip, no queue "
+        "witness exists; confirm via the mode effect "
+        "(stealth/detect state in the stream, feedback, "
+        "combat behaviour). Toggling again turns it off. "
+        "A mode the creature lacks (feat/skill gate) "
+        "refuses silently server-side.")
+
+
+def _named_id(args, key, names, tool):
+    value = args.get(key)
+    if isinstance(value, str):
+        if value not in names:
+            raise ToolError(
+                f"'{key}' must be one of "
+                + " / ".join(sorted(names))
+                + f" or its integer id (got {value!r})")
+        return names[value]
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise ToolError(f"{tool} needs '{key}' (name "
+                        "or integer id)")
+
+
+def tool_player_use_skill(args):
+    skill = _named_id(args, "skill", _SKILL_NAMES,
+                      "player_use_skill")
+    oid = _tail_oid(args, "player_use_skill")
+    subskill = int(args.get("subskill") or 0)
+    pos = (float(args.get("x") or 0.0),
+           float(args.get("y") or 0.0),
+           float(args.get("z") or 0.0))
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.use_skill_witnessed(
+            skill, oid, subskill, pos, timeout=timeout)
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    return _tail_report(
+        f"Use skill {skill}", "6/07", oid, res, timeout,
+        "Server runs UseSkill (search/taunt/pickpocket/"
+        "open lock/disable trap/set trap by id).")
+
+
+def tool_player_use_feat(args):
+    feat = _named_id(args, "feat", _FEAT_NAMES,
+                     "player_use_feat")
+    oid = _tail_oid(args, "player_use_feat")
+    subfeat = int(args.get("subfeat") or 0)
+    timeout = float(args.get("timeout") or 6.0)
+    try:
+        res = CTX.player.use_feat_witnessed(
+            feat, oid, subfeat, timeout=timeout)
+    except (SessionError, ValueError) as e:
+        raise ToolError(str(e))
+    return _tail_report(
+        f"Use feat {feat}", "6/06", oid, res, timeout,
+        "Server runs UseFeat (knockdown/disarm by id); "
+        "the combat witness is (18, x) traffic + target "
+        "state.")
+
+
 def tool_player_use(args):
     try:
         oid = int(args.get("object_id"))
@@ -3411,6 +3580,127 @@ TOOLS = [
             "required": ["object_id"],
         },
         "handler": tool_player_attack,
+    },
+    {
+        "name": "player_unlock",
+        "description": "Unlock a door/placeable (wire "
+                       "6/0C UnlockObject): server queues "
+                       "AddUnlockObjectAction - walk to "
+                       "it, key/Open Lock per its lock "
+                       "settings. 'object_id' from the "
+                       "stream/roster/DM inspect. Watches "
+                       "for the (5, 1) queue witness; no "
+                       "witness is not proof of failure "
+                       "(already-unlocked/non-lockable "
+                       "queues nothing silently). Confirm "
+                       "locked state via bridge inspect.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_unlock,
+    },
+    {
+        "name": "player_lock",
+        "description": "Lock a door/placeable (wire 6/0E "
+                       "LockObject), the unlock twin: "
+                       "AddLockObjectAction, gated on "
+                       "lockable + currently unlocked. "
+                       "Same witness rules as "
+                       "player_unlock.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["object_id"],
+        },
+        "handler": tool_player_lock,
+    },
+    {
+        "name": "player_toggle_mode",
+        "description": "Toggle an action mode (wire 6/0A "
+                       "ToggleMode): 'mode' name or int - "
+                       "detect 0, stealth 1, parry 2, "
+                       "power_attack 3, "
+                       "improved_power_attack 4, "
+                       "counterspell 5 (needs object_id = "
+                       "caster to counter), flurry 6, "
+                       "rapid_shot 7, expertise 8, "
+                       "improved_expertise 9, "
+                       "defensive_cast 10, "
+                       "dirty_fighting 11. Instant "
+                       "server-side flip; toggle again to "
+                       "turn off. No queue witness; a "
+                       "feat/skill-gated mode the "
+                       "creature lacks refuses silently.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "mode": {},
+                "object_id": {"type": "integer"},
+            },
+            "required": ["mode"],
+        },
+        "handler": tool_player_toggle_mode,
+    },
+    {
+        "name": "player_use_skill",
+        "description": "Use a skill (wire 6/07 UseSkill): "
+                       "'skill' name or id - search 14, "
+                       "taunt 18, pickpocket 13, "
+                       "open_lock 9, disable_trap 2, "
+                       "set_trap 15, hide 5, "
+                       "move_silently 8. 'object_id' "
+                       "target (OBJECT_INVALID "
+                       "2130706432 for ground skills), "
+                       "x/y/z ground point, optional "
+                       "subskill. Watches for the (5, 1) "
+                       "queue witness; no witness is not "
+                       "proof of failure.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "skill": {},
+                "object_id": {"type": "integer"},
+                "subskill": {"type": "integer"},
+                "x": {"type": "number"},
+                "y": {"type": "number"},
+                "z": {"type": "number"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["skill", "object_id"],
+        },
+        "handler": tool_player_use_skill,
+    },
+    {
+        "name": "player_use_feat",
+        "description": "Use a feat (wire 6/06 UseFeat): "
+                       "'feat' name or id - knockdown "
+                       "23, improved_knockdown 17, "
+                       "disarm 9, improved_disarm 16 - "
+                       "on 'object_id' creature target, "
+                       "optional subfeat. Watches for "
+                       "the (5, 1) queue witness; combat "
+                       "witness is (18, x) traffic + "
+                       "target state. A feat the "
+                       "creature lacks refuses silently.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "feat": {},
+                "object_id": {"type": "integer"},
+                "subfeat": {"type": "integer"},
+                "timeout": {"type": "number"},
+            },
+            "required": ["feat", "object_id"],
+        },
+        "handler": tool_player_use_feat,
     },
     {
         "name": "player_use",
