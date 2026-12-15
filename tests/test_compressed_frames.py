@@ -384,12 +384,87 @@ def test_batched_segment_reassembly():
     print("test_compressed_frames batched reassembly: PASS")
 
 
+def test_expanded_census_and_dedup_swallow():
+    """PR #64 residual census (2026-12-12): orphans
+    eliminated, limbo entry still ticks=0 raw=0, no
+    0x08/0x48. Split inflated-but-unwalked vs
+    never-inflated vs dedup-swallow: echo signatures are
+    counted inside each inflated bundle at emit time
+    (expanded_*), deduped starts and the continuations
+    _zskip swallows are counted (dedup_hits / swallowed),
+    and _zskip left over when the next start overwrites
+    it is counted (skip_leftover) - the over-count
+    evidence if a deduped total over-reads."""
+    import random
+    rng = random.Random(20261212)
+    echo = b"P\x36\x02\x0b\x00\x00\x00" + b"\x00" * 5
+    body = (echo + b"Echo bundle. " * 40
+            + bytes(rng.randrange(256) for _ in range(3000))
+            + echo)
+    bundle = (b"P" + bytes([5, 1])
+              + struct.pack("<I", 6 + len(body)) + body)
+    comp = zlib.compressobj(9, zlib.DEFLATED, 15)
+    frames = server_frames(comp, 10, bundle)
+    assert len(frames) > 1
+    second = server_frames(comp, 60, bundle)
+    sess = NWNSession("127.0.0.1", 51220)
+    try:
+        for fr in frames:
+            sess._expand_compressed(fr)
+        assert sess.z_expanded_buffers == 1
+        assert sess.z_expanded_raw_signatures == 2, \
+            sess.z_expanded_raw_signatures
+        assert sess.z_expanded_with_signature == 1
+        assert sess.z_dedup_hits == 0
+        assert sess.z_swallowed == 0
+        # Retransmission whose start over-reads total by 3:
+        # deduped, real continuations swallowed, leftover
+        # _zskip discarded by the next segment start.
+        resends = [fr[:7] + bytes([fr[7] | 0x40]) + fr[8:]
+                   for fr in frames]
+        start = bytearray(resends[0])
+        start[8:10] = struct.pack(">H", len(frames) + 3)
+        resends[0] = bytes(start)
+        resends = [fr[:1]
+                   + frame_checksum(fr).to_bytes(2, "big")
+                   + fr[3:] for fr in resends]
+        for fr in resends:
+            sess._expand_compressed(fr)
+        assert sess.z_dedup_hits == 1, sess.z_dedup_hits
+        assert sess.z_swallowed == len(frames) - 1, \
+            sess.z_swallowed
+        assert sess.z_orphans == 0, sess.z_orphans
+        assert sess.z_expanded_buffers == 1
+        for fr in second:
+            sess._expand_compressed(fr)
+        assert sess.z_skip_leftover == 3, sess.z_skip_leftover
+        assert sess.z_messages == 2, sess.z_messages
+        assert sess.z_expanded_buffers == 2
+        assert sess.z_expanded_raw_signatures == 4
+        # The census surfaces in player_status z_census.
+        from nwn_dm_mcp.session import DMSession
+        dm = DMSession()
+        dm._sess = sess
+        dm._dispatch_buffer(make_frame(99, 0x10, 1, b""))
+        z = dm.status()["z_census"]
+        assert z["dedup_hits"] == 1, z
+        assert z["swallowed"] == len(frames) - 1, z
+        assert z["skip_leftover"] == 3, z
+        assert z["expanded_buffers"] == 2, z
+        assert z["expanded_raw_signatures"] == 4, z
+        assert z["expanded_with_signature"] == 2, z
+    finally:
+        sess.close()
+    print("test_compressed_frames expanded census: PASS")
+
+
 def main():
     test_golden()
     test_synthetic()
     test_ack_tracker()
     test_orphan_continuation_counted()
     test_batched_segment_reassembly()
+    test_expanded_census_and_dedup_swallow()
     print("test_compressed_frames: PASS")
     return 0
 
