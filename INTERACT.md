@@ -754,10 +754,13 @@ records naming B's oid. Against that target:
   B) — the server accepted the message, resolved
   the target, and queued `AddUseObjectAction`
   with it (fixture: `USE_ACTION_STATE` in
-  `tests/test_object_stream.py`; the parser does
-  not decode the 0x40 action group yet — its
-  derived "target" for this record shape is a
-  known misread, recorded as a parser TODO). No
+  `tests/test_object_stream.py`; the parser decodes
+  the 0x40 action group since #21 — pinned 12-byte
+  shape only, embedded oid surfaced as
+  action_target_id, movement target stays None.
+  Caveat: the fixture header length (0x16) disagrees
+  with its 30 bytes, so a fresh capture still owes
+  the length-vs-tail transcription answer). No
   walk or visible effect followed because the two
   creatures were co-located at the entry cluster
   and a conversation-less creature target

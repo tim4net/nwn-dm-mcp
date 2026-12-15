@@ -125,9 +125,13 @@ GAP = not built / not deployed.
 15. **DM welcome name bug.** The in-game DM welcome greets Tim's tablet
     character as account "zaftab" instead of character name "zaf rendar"
     (name-resolution timing). Fix before his next join.
-16. **Use parser misread (cosmetic).** For the mask-0x42 action-state
-    record, the object-stream parser's derived "target" field is a known
-    misread of the embedded oid group. TODO recorded in INTERACT.md.
+16. **Use parser misread (cosmetic) — FIXED desk-side 2026-12-15 (#21).**
+    The mask-0x42 action group now decodes (pinned 12-byte shape):
+    embedded oid surfaces as action_target_id, movement target stays
+    None, no 0xd7 unparsed_tail. Residual: the pass-3 fixture header
+    length (0x16) disagrees with its 30 bytes — one fresh live capture
+    settles the transcription; census fallback covers the witness
+    until then.
 
 ## Deployment / hardening gaps
 
