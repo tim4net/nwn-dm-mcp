@@ -86,8 +86,10 @@ search silent) · knockdown/disarm (refusal-path only) · taunt
 ## MISSING (5)
 Counterspell (builder desk-pinned PR #86, no live send) · player
 trade (barter pinned, not built) · traps set/disable (builders
-exist, no live send) · pick pocket (builder exists, no live send)
-· identify (store verb exists, unwitnessed †)
+exist, no live send) · pick pocket (send verb built, outcome
+witness missing, fire-ready recipe in #105) · identify (lore +
+store send verbs built, identified-state witness missing,
+fire-ready recipe in #105)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,
@@ -107,6 +109,14 @@ process; explicit ids still win; die/respawn remains
 `--allow-death` operator-staged. #24: remaining 10 deployed-only tools ported PR #98 (deployed-only
 delta zero by name, 64 tools on main), then REOPENED 2026-12-15 —
 tester drivers still run the deployed tree; reverse-deploy owed.
-Frontier is now firing one `--auto-stage --allow-death` run live
-on a free seat (store open server-side + lethal encounter staged).
-Targeted heal-kit (#42) is proven and closed, no longer frontier.
+First `--auto-stage` rig run fired 2026-12-15 ~14:10 CT: enter
+PASS, perceive-spawn PASS (wolf), walk FAIL (single blind +3m
+DriveControl stuck at (52.07, 32.89), no abort verb in the
+script allowlist), attack FAIL (no (5,1) queue witness in 6 s
+behind the stuck drive), loot/store/death INCOMPLETE unstaged.
+No census flip on that run (walk/attack already works on prior
+live evidence). Frontier: re-fire with rotated walk retries +
+DriveControl abort between legs, store open server-side, a
+lootable container in reach, and a lethal encounter staged for
+`--allow-death`. Targeted heal-kit (#42) is proven and closed,
+no longer frontier.

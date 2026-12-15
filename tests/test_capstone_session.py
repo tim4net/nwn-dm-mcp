@@ -161,8 +161,11 @@ def test_auto_stage_single_run_all_legs_pass():
                          "- item 8512 'Helm' grid (0, 0)"
                          " base_item 10\n")
             return text
+        if tool == "player_drive_abort":
+            return "AbortDriveControl sent"
         if tool == "player_attack":
             assert args["object_id"] == 0x7BD6, args
+            assert args["timeout"] == 10.0, args
             return "Attack queued\nQueue witness: mask 0x42"
         if tool == "player_inventory":
             if args["action"] == "repository_move":
@@ -226,3 +229,62 @@ def test_auto_stage_undiscovered_legs_incomplete():
                 "inventory-store", "die-respawn"):
         assert leg in out.stdout.split("INCOMPLETE")[1]
     assert "CAPSTONE PASS" not in out.stdout
+
+
+def test_walk_targets_rotate_offset():
+    cap = _load_capstone()
+    assert cap.walk_targets((52.0, 33.0), (3.0, 0.0)) == [
+        (55.0, 33.0), (52.0, 36.0), (49.0, 33.0), (52.0, 30.0)]
+
+
+def test_stuck_walk_aborts_retries_then_attack_retries():
+    # 14:10 rig shape: first drive stuck, first attack no
+    # (5,1) witness. Script must abort the Drive node,
+    # retry a rotated walk target, abort before attack,
+    # and retry the attack once.
+    calls = []
+    state = {"drives": 0, "attacks": 0}
+
+    def handler(tool, args):
+        calls.append(tool)
+        if tool == "player_status":
+            return "Player session state: in-world"
+        if tool == "player_drive":
+            state["drives"] += 1
+            if state["drives"] == 1:
+                assert (args["x"], args["y"]) == (57.49, 34.0)
+                return "Drive outcome: stuck (end (52.07, 32.89))"
+            assert (args["x"], args["y"]) == (54.49, 37.0), args
+            return "Drive outcome: arrived"
+        if tool == "player_drive_abort":
+            return "AbortDriveControl sent"
+        if tool == "player_perception":
+            text = PERCEPTION_BASE.split("Repository items")[0]
+            if state["drives"]:
+                text += ("- Wolf object 0x00007bd6 (creature)"
+                         " @ (57.0, 35.0) - updated 1 s ago\n")
+            return text
+        if tool == "player_attack":
+            state["attacks"] += 1
+            if state["attacks"] == 1:
+                return "No queue witness within 10 s"
+            return "Attack queued\nQueue witness: mask 0x42"
+        raise AssertionError(tool)
+
+    srv = _fake_feed(handler)
+    try:
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--feed",
+             f"http://127.0.0.1:{srv.server_address[1]}",
+             "--auto-stage", "--spawn-wait", "2",
+             "--stage-wait", "0.2", "--poll-interval", "0.05"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        srv.shutdown()
+    assert "[PASS] walk" in out.stdout, out.stdout
+    assert "[PASS] perceive-spawn" in out.stdout, out.stdout
+    assert "[PASS] attack" in out.stdout, out.stdout
+    assert state == {"drives": 2, "attacks": 2}
+    # Abort after stuck drive AND before attack.
+    assert calls.count("player_drive_abort") == 2, calls
+    assert out.returncode == 2  # loot/store/death unstaged
