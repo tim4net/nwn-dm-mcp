@@ -740,6 +740,16 @@ class DMSession:
         # witness read after disconnect still shows them.
         self.out_frame_type_census = {}
         self.out_message_census = {}
+        # (4, 3) send headers (2026-12-12, PR #69
+        # residual): placed vs limbo outbound census
+        # identical except (4, 3) retry repeats, so the
+        # next discriminator is the (4, 3) frame header
+        # -- fid + ack at send time, in send order. An
+        # ack trailing the entry set or a fid colliding
+        # with the flood sequence is droppable by the
+        # server without a word; identical headers on
+        # placed and limbo close the client side.
+        self.area_loaded_send_headers = []
         # Transport compression census snapshot (z_messages /
         # z_errors / z_orphans from NWNSession), refreshed on
         # every dispatched buffer so it survives disconnect:
@@ -957,6 +967,7 @@ class DMSession:
         self.frame_type_census = {}
         self.out_frame_type_census = {}
         self.out_message_census = {}
+        self.area_loaded_send_headers = []
         self.z_census = _empty_z_census()
         self.ack_frames_sent = 0
         self._area_loaded_sent = False
@@ -1146,6 +1157,11 @@ class DMSession:
             return self._send_data_fragmented(ftype, payload)
         frame = build_frame(self._next_id, self._last_ack, ftype,
                             payload)
+        if payload[:3] == b"p\x04\x03" \
+                and len(self.area_loaded_send_headers) < 32:
+            self.area_loaded_send_headers.append(
+                {"fid": self._next_id,
+                 "ack": self._last_ack})
         self._sess.send_plaintext(frame)
         self._next_id = (self._next_id + 1) & 0xFFFF
         self.frames_out += 1
@@ -2238,6 +2254,8 @@ class DMSession:
                     dict(self.out_frame_type_census),
                 "out_message_census":
                     dict(self.out_message_census),
+                "area_loaded_send_headers":
+                    list(self.area_loaded_send_headers),
                 # last_ack / ack_frames_sent refreshed
                 # live: the snapshot only moves on a
                 # dispatched buffer, and a limbo witness
