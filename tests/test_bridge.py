@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..",
                                 "src"))
 
 from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
+from nwn_dm_mcp.server import TOOLS, ToolError, tool_inspect  # noqa: E402
 
 EXPECTED_COLS = ["id", "created_at", "actor_tag", "action",
                  "target_tag", "location", "message", "param",
@@ -57,6 +58,39 @@ def main():
         assert back["action"] == "inspect" \
             and back["status"] == "pending", back
         q.close()
+        # dm_inspect nth: garbage refuses tool-side before enqueue
+        # (consumer refuses too; a queued garbage row would only
+        # fail a heartbeat later). Valid nth rides in param.
+        for bad in ({"target_tag": "door_01", "nth": "2"},
+                    {"target_tag": "door_01", "nth": -1},
+                    {"target_tag": "door_01", "nth": True},
+                    {"target_tag": "door_01", "nth": 1.5}):
+            try:
+                tool_inspect(bad)
+            except ToolError:
+                pass
+            else:
+                raise AssertionError(f"tool_inspect accepted {bad!r}")
+        os.environ["NWN_BRIDGE_DB"] = path
+        try:
+            tool_inspect({"target_tag": "door_01", "nth": 2})
+        finally:
+            del os.environ["NWN_BRIDGE_DB"]
+        conn2 = sqlite3.connect(path)
+        nth_row = conn2.execute(
+            "SELECT action, param FROM bridge_action_queue"
+            " ORDER BY id DESC LIMIT 1").fetchone()
+        assert nth_row == ("inspect", "2"), nth_row
+        # dm_freeze description states the param contract verbatim
+        # (unfreeze-by-0 must be discoverable from the tool surface).
+        freeze = [x for x in TOOLS if x["name"] == "dm_freeze"][0]
+        for frag in ("empty = indefinite", "'0' = ",
+                     "unfreeze", "positive number = seconds",
+                     "anything else refuses"):
+            assert frag in freeze["description"], freeze["description"]
+        inspect_tool = [x for x in TOOLS
+                        if x["name"] == "dm_inspect"][0]
+        assert "nth" in inspect_tool["inputSchema"]["properties"]
         print("bridge row-shape test: PASS "
               f"(4 rows, ids {sorted(ids.values())})")
         return 0

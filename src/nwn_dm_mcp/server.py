@@ -2270,9 +2270,21 @@ def tool_freeze(args):
 def tool_inspect(args):
     if not args.get("target_tag"):
         raise ToolError("dm_inspect needs 'target_tag'")
+    # nth rides in the row param (empty = first match). Garbage
+    # refuses here, before enqueue: the consumer refuses it too,
+    # but a queued garbage row would only fail a heartbeat later.
+    nth = args.get("nth")
+    param = None
+    if nth is not None:
+        if not isinstance(nth, int) or isinstance(nth, bool) \
+                or nth < 0:
+            raise ToolError("dm_inspect 'nth' must be a "
+                            "non-negative integer")
+        param = str(nth)
     return _bridge_enqueue("inspect", {
         "actor_tag": args.get("actor_tag", ""),
         "target_tag": args["target_tag"],
+        "param": param,
     })
 
 
@@ -2440,9 +2452,11 @@ TOOLS = [
     {
         "name": "dm_freeze",
         "description": "Queue a server-side bridge action: freeze "
-                       "the creature with target_tag (param may "
-                       "carry a duration). Writes one 'pending' "
-                       "row to bridge_action_queue.",
+                       "the creature with target_tag. Param "
+                       "contract: empty = indefinite, '0' = "
+                       "unfreeze, positive number = seconds, "
+                       "anything else refuses. Writes one "
+                       "'pending' row to bridge_action_queue.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -2458,12 +2472,15 @@ TOOLS = [
         "description": "Queue a server-side bridge action: inspect "
                        "the object with target_tag; the consumer "
                        "records what it finds in the row's result. "
-                       "Writes one 'pending' row to "
-                       "bridge_action_queue.",
+                       "Optional nth (non-negative integer, "
+                       "default first match) selects among objects "
+                       "sharing the tag. Writes one 'pending' row "
+                       "to bridge_action_queue.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "target_tag": _STR, "actor_tag": _STR,
+                "nth": {"type": "integer", "minimum": 0},
             },
             "required": ["target_tag"],
         },
