@@ -171,6 +171,10 @@ def test_auto_stage_single_run_all_legs_pass():
             if args["action"] == "repository_move":
                 assert args["item_id"] == 8512, args
                 assert args["repository_id"] == 0x7F000000
+                # Explicit destination grid, never the
+                # tool-default (0, 0) by omission (#107).
+                assert "x" in args and "y" in args, args
+                assert args["timeout"] == 10.0, args
                 state["looted"] = True
                 return "Repository move sent\nReply (12, 9) ok"
             return "GuiInventory sent"
@@ -229,6 +233,97 @@ def test_auto_stage_undiscovered_legs_incomplete():
                 "inventory-store", "die-respawn"):
         assert leg in out.stdout.split("INCOMPLETE")[1]
     assert "CAPSTONE PASS" not in out.stdout
+
+
+def test_parse_repo_grids_and_free_inventory_grids():
+    # #107 manual run shape: container item + inventory with
+    # (0, 0) already occupied. The take must not default to
+    # the occupied anchor.
+    cap = _load_capstone()
+    snap = cap.parse_perception(
+        PERCEPTION_BASE
+        + "Repository items [R inventory] (2, 1 s ago):\n"
+        + "- item 7001 'Boots' grid (0, 0) base_item 20\n"
+        + "- item 7002 'Rope' grid (1, 0) base_item 21\n")
+    assert snap["repo"]["R"] == [7001, 7002]
+    assert snap["repo_grids"]["R"] == {
+        7001: (0, 0), 7002: (1, 0)}
+    assert snap["repo_grids"]["C"] == {8512: (0, 1)}
+    cells = cap.free_inventory_grids({(0, 0), (1, 0)})
+    assert (0, 0) not in cells and (1, 0) not in cells
+    # Roomy 2x3 anchor preferred over a cramped free cell.
+    assert cells[0] == (2, 0), cells
+    assert cap.free_inventory_grids(set())[0] == (0, 0)
+    full = {(x, y) for x in range(10) for y in range(6)}
+    assert cap.free_inventory_grids(full) == []
+
+
+def test_loot_take_retries_after_cancel_at_free_grid():
+    # First repository_move cancels (12, 10); the leg must
+    # retry at another free cell and record both attempts,
+    # never sending the occupied (0, 0) default.
+    moves = []
+    state = {"walked": False, "looted": False}
+
+    def handler(tool, args):
+        if tool == "player_status":
+            return "Player session state: in-world (phase: in-world)"
+        if tool == "player_drive":
+            state["walked"] = True
+            return "Drive outcome: arrived at target"
+        if tool == "player_perception":
+            text = PERCEPTION_BASE
+            text += ("Repository items [R inventory]"
+                     " (1, 1 s ago):\n"
+                     "- item 7001 'Boots' grid (0, 0)"
+                     " base_item 20\n")
+            if state["walked"]:
+                text += ("- Goblin object 0x00007bd6 (creature)"
+                         " @ (57.0, 35.0) - updated 1 s ago\n")
+            if state["looted"]:
+                text += ("- item 8512 'Helm' grid (2, 0)"
+                         " base_item 10\n")
+            return text
+        if tool == "player_drive_abort":
+            return "AbortDriveControl sent"
+        if tool == "player_attack":
+            return "Attack queued\nQueue witness: mask 0x42"
+        if tool == "player_inventory":
+            if args["action"] == "repository_move":
+                moves.append((args["item_id"],
+                              args["x"], args["y"]))
+                assert (args["x"], args["y"]) != (0, 0), args
+                if len(moves) == 1:
+                    return ("Inventory repository_move sent\n"
+                            "Reply (12, 10) naming the item: "
+                            "cancel minor, witnessed refusal")
+                state["looted"] = True
+                return "Repository move sent\nReply (12, 9) ok"
+            return "GuiInventory sent"
+        if tool == "player_store":
+            return "Store buy sent\nConfirm reply (7, 3) gold=9"
+        if tool == "player_chat":
+            return "Hero has died."
+        if tool in ("player_respawn", "player_connect"):
+            return "respawned in-world"
+        raise AssertionError(tool)
+
+    srv = _fake_feed(handler)
+    try:
+        out = subprocess.run(
+            [sys.executable, str(SCRIPT), "--feed",
+             f"http://127.0.0.1:{srv.server_address[1]}",
+             "--auto-stage", "--allow-death",
+             "--spawn-wait", "2", "--stage-wait", "2",
+             "--death-wait", "2", "--poll-interval", "0.05"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        srv.shutdown()
+    assert out.returncode == 0, out.stdout + out.stderr
+    assert "[PASS] loot-take" in out.stdout, out.stdout
+    assert "cancel-12-10" in out.stdout, out.stdout
+    assert "reply-12-9" in out.stdout, out.stdout
+    assert len(moves) == 2 and moves[0][1:] != moves[1][1:]
 
 
 def test_walk_targets_rotate_offset():

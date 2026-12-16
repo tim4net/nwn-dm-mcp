@@ -2427,7 +2427,17 @@ def tool_player_pickup(args):
              "server queues AddPickUpItemActions - the "
              "creature walks to the item and takes it. "
              "Desk-pinned, not yet live-verified "
-             "(census #41)."]
+             "(census #41). GROUND items only: an item "
+             "inside a container fails silently here "
+             "(possessor is the container); container "
+             "take is player_inventory repository_move "
+             "to OBJECT_INVALID at a free grid cell."]
+    if args.get("x") is None or args.get("y") is None:
+        lines.append(
+            "WARNING: x/y omitted, destination grid "
+            "defaulted to (0, 0); pass an explicit free "
+            "cell from the [R] grids in player_perception "
+            "if (0, 0) is occupied (issue #107).")
     if res["witnessed"]:
         lines.append(
             f"Pickup reply (12, 5) naming the item "
@@ -2693,6 +2703,16 @@ def tool_player_inventory(args):
     lines = [f"Inventory {action} sent (item "
              f"0x{item:08x}; census #42, desk-pinned, "
              "not yet live-verified)."]
+    if action == "repository_move" and (
+            args.get("x") is None or args.get("y") is None):
+        lines.append(
+            "WARNING: x/y omitted, so the destination grid "
+            "defaulted to (0, 0). If that cell is occupied "
+            "the move can cancel or go silent with the item "
+            "unmoved (issue #107 manual run: 8-item "
+            "container, 8-item inventory, take silent). "
+            "Read the [R] grids in player_perception and "
+            "pass an explicit free x/y.")
     if res["witnessed"]:
         lines.append(
             f"Reply (12, {res.get('minor')}) naming the "

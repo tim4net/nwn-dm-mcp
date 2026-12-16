@@ -30,12 +30,23 @@ perception, in one process, in leg order:
             the first NEW creature oid streamed after arrival
             (not own, not a roster PC) is the post-arrival spawn
   attack    that discovered spawn oid (no bought oid)
-  loot      first item in the [C container] repository section of
+  loot      items in the [C container] repository section of
             perception; if C items already surfaced the container
             is already open, else --loot-container-id opens it and
-            perception is re-read for the item. After the take,
-            inventory GUI close+open forces a full [R] re-send and
-            the item must appear there.
+            perception is re-read for the items. The take is
+            repository_move (12, 9) to OBJECT_INVALID at an
+            explicit FREE inventory grid cell read from the [R]
+            section (never the tool-default grid (0, 0): the
+            2026-12-16 manual run, issue #107 comment 7777554812,
+            took nothing from an 8-item container into an 8-item
+            inventory, and the INTERACT.md close-out for this
+            verb specifies a free grid). A cancel (12, 10) or a
+            silent window retries the next free cell, then the
+            next [C] item, each attempt recorded; player_pickup
+            (12, 5) is ground-only and is never the container
+            form. After the take, inventory GUI close+open
+            forces a full [R] re-send and a taken item must
+            appear there.
   store     first item in the [M store] repository section. A store
             must already be open server-side (dialog/script; there
             is no client open verb), so if no M section surfaces
@@ -103,7 +114,9 @@ _OBJ_RE = re.compile(
     r"(?: @ \((-?[\d.]+), (-?[\d.]+)\))?", re.M)
 _REPO_HEAD_RE = re.compile(
     r"^Repository items \[(\w) [^\]]+\] \(\d+,", re.M)
-_REPO_ITEM_RE = re.compile(r"^- item (0x[0-9a-fA-F]+|\d+)", re.M)
+_REPO_ITEM_RE = re.compile(
+    r"^- item (0x[0-9a-fA-F]+|\d+)"
+    r"(?:.*? grid \((\d+), (\d+)\))?", re.M)
 
 
 def parse_perception(text):
@@ -111,12 +124,14 @@ def parse_perception(text):
 
     Returns dict: own_name, own_oid, landing (x, y) or None,
     character_oids (roster PCs), creatures [{label, oid, pos}],
-    repo {tag: [item_oid, ...]} for the [C]/[R]/[M]/[I]
+    repo {tag: [item_oid, ...]} and repo_grids
+    {tag: {item_oid: (x, y)}} for the [C]/[R]/[M]/[I]
     repository sections. Pure text parse -- unit-tested against
     the exact line shapes server.py emits.
     """
     out = {"own_name": None, "own_oid": None, "landing": None,
-           "character_oids": set(), "creatures": [], "repo": {}}
+           "character_oids": set(), "creatures": [], "repo": {},
+           "repo_grids": {}}
     m = _OWN_RE.search(text or "")
     if m:
         out["own_name"] = m.group(1)
@@ -147,8 +162,38 @@ def parse_perception(text):
             continue
         im = _REPO_ITEM_RE.match(line)
         if im and tag:
-            out["repo"][tag].append(int(im.group(1), 0))
+            oid = int(im.group(1), 0)
+            out["repo"][tag].append(oid)
+            if im.group(2) is not None:
+                out["repo_grids"].setdefault(tag, {})[oid] = (
+                    int(im.group(2)), int(im.group(3)))
     return out
+
+
+def free_inventory_grids(occupied, limit=3):
+    """Free destination cells for a repository_move take,
+    best first. occupied is the set of (x, y) anchor cells
+    the [R] inventory section shows. The item footprint is
+    not in perception, so prefer an anchor whose 2x3 block
+    (the largest common footprint) is clear, then any free
+    anchor. Grid extent defaults to the NWN inventory page
+    (10 wide, 6 tall) and grows past it if [R] shows cells
+    beyond. Returns [] only when every anchor is occupied.
+    Sending the take at an occupied anchor -- the old
+    tool-default (0, 0) -- is the #107 manual-run failure
+    shape; the caller must pass one of these explicitly."""
+    occupied = set(occupied or ())
+    width = max([10] + [x + 1 for x, _y in occupied])
+    height = max([6] + [y + 1 for _x, y in occupied])
+    anchors = [(x, y) for y in range(height)
+               for x in range(width)
+               if (x, y) not in occupied]
+    roomy = [(x, y) for x, y in anchors
+             if all((x + dx, y + dy) not in occupied
+                    and x + dx < width and y + dy < height
+                    for dx in range(2) for dy in range(3))]
+    ordered = roomy + [a for a in anchors if a not in roomy]
+    return ordered[:limit]
 
 
 def walk_targets(base, offset):
@@ -423,20 +468,25 @@ def main():
                          "seat state"))
 
     # Loot: explicit ids win; auto-stage reads [C] repository.
-    loot_item = a.loot_item_id
+    # Candidates keep [C] order; the take retries across free
+    # grid cells, then items, recording every attempt (#107).
+    loot_candidates = [a.loot_item_id] if a.loot_item_id else []
     if a.loot_container_id:
         text, err = feed.call("player_container",
                               {"object_id": a.loot_container_id,
                                "action": "open"})
         results.append(check("loot-open", not err,
                              text.splitlines()[:1], STEPS[4][2]))
-    if not loot_item and a.auto_stage:
+    snap = None
+    if a.auto_stage:
         deadline = time.time() + a.stage_wait
-        while time.time() < deadline and not loot_item:
+        while time.time() < deadline:
             text, _ = feed.call("player_perception")
-            c_items = parse_perception(text)["repo"].get("C") or []
+            snap = parse_perception(text)
+            c_items = snap["repo"].get("C") or []
             if c_items:
-                loot_item = c_items[0]
+                if not loot_candidates:
+                    loot_candidates = list(c_items)
                 if not a.loot_container_id:
                     results.append(check(
                         "loot-open", True,
@@ -444,38 +494,90 @@ def main():
                         f"surfaced {len(c_items)} item(s)",
                         STEPS[4][2]))
                 break
+            if loot_candidates:
+                break
             time.sleep(a.poll_interval)
-    if not loot_item:
+    if not loot_candidates:
         unstaged.append("loot")
     else:
-        text, err = feed.call(
-            "player_inventory",
-            {"action": "repository_move",
-             "item_id": loot_item,
-             "repository_id": 0x7F000000})
+        # Destination grid from the [R] section: never the
+        # tool-default (0, 0), which an 8-item inventory
+        # already occupies (#107 manual run 7777554812).
+        if snap is None or "R" not in snap["repo"]:
+            feed.call("player_inventory",
+                      {"action": "gui_open"})
+            deadline = time.time() + min(a.stage_wait, 10.0)
+            while time.time() < deadline:
+                text, _ = feed.call("player_perception")
+                snap = parse_perception(text)
+                if "R" in snap["repo"]:
+                    break
+                time.sleep(a.poll_interval)
+        occupied = set(
+            (snap or {}).get("repo_grids", {})
+            .get("R", {}).values())
+        grid_known = bool(snap and "R" in snap["repo"])
+        cells = free_inventory_grids(occupied, limit=3)
+        if not grid_known:
+            # [R] never surfaced: occupancy unknown, so
+            # spread attempts over corners instead of
+            # stacking them all on the (0, 0) default.
+            cells = [(0, 0), (9, 0), (0, 5)]
+        attempts = []
+        taken = None
+        for item in loot_candidates[:3]:
+            for cell in cells:
+                if len(attempts) >= 6 or taken is not None:
+                    break
+                text, err = feed.call(
+                    "player_inventory",
+                    {"action": "repository_move",
+                     "item_id": item,
+                     "repository_id": 0x7F000000,
+                     "x": cell[0], "y": cell[1],
+                     "timeout": 10.0})
+                if not err and "Reply (12, 9)" in text:
+                    outcome = "reply-12-9"
+                    taken = item
+                elif "cancel" in text.lower():
+                    outcome = "cancel-12-10"
+                elif err:
+                    outcome = "error"
+                else:
+                    outcome = "silent"
+                attempts.append(
+                    f"item {item} grid {cell}: {outcome}")
+            if taken is not None or len(attempts) >= 6:
+                break
         results.append(check(
-            "loot-take",
-            not err and "Reply (12," in text
-            and "cancel" not in text.lower(),
-            text.splitlines()[-1:] if text else "no reply",
+            "loot-take", taken is not None,
+            "; ".join(attempts)
+            + f" (grid_known={grid_known}, "
+            f"occupied={sorted(occupied)})",
             STEPS[4][2]))
         # Inventory witness: GUI close clears the server diff
-        # snapshot, open forces a full [R] re-send.
+        # snapshot, open forces a full [R] re-send. Any
+        # attempted item surfacing counts: a silent attempt
+        # may have executed late, behind the retry.
+        attempted = {int(s.split()[1]) for s in attempts}
         feed.call("player_inventory", {"action": "gui_close"})
         feed.call("player_inventory", {"action": "gui_open"})
         deadline = time.time() + a.stage_wait
-        in_inv = False
-        while time.time() < deadline and not in_inv:
+        in_inv = None
+        while time.time() < deadline and in_inv is None:
             text, _ = feed.call("player_perception")
-            in_inv = loot_item in (
-                parse_perception(text)["repo"].get("R") or [])
-            if not in_inv:
+            r_items = parse_perception(text)["repo"].get("R") or []
+            hit = attempted.intersection(r_items)
+            if hit:
+                in_inv = sorted(hit)[0]
+            else:
                 time.sleep(a.poll_interval)
         results.append(check(
-            "loot-inventory", in_inv,
-            f"item {loot_item} in [R] inventory repository"
-            if in_inv else
-            f"item {loot_item} never surfaced in [R] inventory",
+            "loot-inventory", in_inv is not None,
+            f"item {in_inv} in [R] inventory repository"
+            if in_inv is not None else
+            f"no attempted item {sorted(attempted)} surfaced "
+            "in [R] inventory",
             STEPS[4][2]))
 
     # Inventory/store: [R] read + buy from [M] (auto) or explicit.
