@@ -69,7 +69,13 @@ last, every `.bic`-witnessed leg logout-last on its seat
    `player_use` mask capture and #90 spawn-tag capture, both now
    readable via PR #134 raw retention; #17 tell-by-name capture
    while a second seat is present. Capture-first: no flip claimed
-   from these alone.
+   from these alone. #8 DM-avatar capture rides this placement
+   too (recipe #8 comment 7764464698, scheduling note 7769429446):
+   baseline snapshot on the settled player seat taken after the
+   step-5b entry-mask confirmation, DM seat cycles into the area
+   (repeat once with a DM shout), re-snapshot; record any Delete
+   record for the DM oid on cycle-out. Verdicts per that recipe;
+   zero-records blind spot unchanged.
 5b. **#90 residuals 1+2 live confirmation** (piggyback on the
    step-5 seat placement; desk-merged in PR #140, merged is not
    witnessed): (i) entry-mask split — on a fresh login / area
@@ -79,7 +85,9 @@ last, every `.bic`-witnessed leg logout-last on its seat
    with a spawned creature in the seat perception set, despawn or
    kill it server-side and confirm the bundled Delete record pops
    its oid from perception (no lingering entry, no new entry
-   created). Both legs are confirmation of desk-pinned decode,
+   created; PR #142 chained-Delete walk rides here too — two
+   despawns in one tick pop both oids, Delete-then-Add re-adds).
+   Both legs are confirmation of desk-pinned decode,
    not census flips; a failure here parks #90 residuals 1+2 open
    with the raw frame attached, and does not block steps 6-12.
    Residual 3 (spawn-tag inspectability) is unchanged and still
@@ -136,8 +144,12 @@ last, every `.bic`-witnessed leg logout-last on its seat
     seat plus perceiver seat, lose/reacquire is the witness.
     Acceptance alone flips nothing; one row flips per effect
     witness at the step-12 recount.
-12. **Quirk witnesses + recount:** #11 left_click 0xA8 and #27
-    duplicate-tag guard live witnesses on the deployed tree, then
+12. **Quirk witnesses + recount:** #11 left_click 0xA8, #27
+    duplicate-tag guard, and #13 direct-load re-entry of an
+    offline-built/uploaded character (vault-list poison #15
+    workaround: move the .bic out, restore after; recipe in #13,
+    scheduling note 7769430241) live witnesses on the deployed
+    tree, then
     one census recount flipping only rows with live evidence from
     steps 2-11b. The whisper/party-say dagger row-identity stays
     held at the counted total until separately resolved.
