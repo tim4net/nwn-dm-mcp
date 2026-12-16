@@ -14,9 +14,12 @@ own location record:
     the movement target the stream carried during the
     walk is the same point (the pathfinding
     destination), not the raw commanded (50.0, 37.44);
-  - the entry sync names the area objects 0x7a6d0544 /
-    0x7a6c0544 and a PlayerUpdate for the observer
-    (Tharivol Ironhelm, 0x7fffffcf).
+  - the entry sync carries Delete records for oids
+    0x7a6d / 0x7a6c (44 05 <wire oid>; the old
+    area-object pair reading 0x7a6d0544 was that head
+    misread, #90 re-pin 2026-12-16) and a PlayerUpdate
+    for the observer (Tharivol Ironhelm, 0x7fffffcf)
+    listing those same wire oids.
 
 Run: python3 tests/test_object_stream.py
 """
@@ -33,8 +36,8 @@ from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 MOVER = 0x7FFFFFDB
 OBSERVER = 0x7FFFFFCF
-AREA_A = 0x7A6D0544
-AREA_B = 0x7A6C0544
+AREA_A = 0x7A6D
+AREA_B = 0x7A6C
 
 # PlayerUpdate for the observer, sent on its own entry.
 SELF_SYNC_OBS = bytes.fromhex(
@@ -389,10 +392,14 @@ def main():
     assert objs[0x7C2C]["name"] == "Maria", objs
 
     recs = parse_object_update(ENTRY_SYNC)
-    assert recs[0] == {"kind": "area_object",
-                       "object_id": AREA_A}, recs
-    assert recs[1] == {"kind": "area_object",
-                       "object_id": AREA_B}, recs
+    assert recs[0] == {"kind": "bundled_delete",
+                       "object_id": AREA_A,
+                       "wire_oid": 0x80007A6D,
+                       "subtype": 5}, recs
+    assert recs[1] == {"kind": "bundled_delete",
+                       "object_id": AREA_B,
+                       "wire_oid": 0x80007A6C,
+                       "subtype": 5}, recs
     assert recs[2]["kind"] == "player_update"
     assert recs[2]["object_id"] == OBSERVER, recs
 
@@ -419,14 +426,58 @@ def main():
     assert recs[0]["target"] is None, recs
 
     recs = parse_object_update(AREA_SYNC_ALONE)
-    assert recs == [{"kind": "area_object",
-                     "object_id": AREA_A},
-                    {"kind": "area_object",
-                     "object_id": AREA_B}], recs
+    assert [r["kind"] for r in recs] == [
+        "bundled_delete", "bundled_delete"], recs
+    assert [r["object_id"] for r in recs] == [
+        AREA_A, AREA_B], recs
 
+    # Placeable sync 44 09 a7190080: same 6-byte head
+    # shape, subtype 9 - not a pinned Delete form, so
+    # it stops as a tail whole and pops nothing (the
+    # old area_object 0x19a70944 was the head misread).
     recs = parse_object_update(PLACEABLE_SYNC)
-    assert recs == [{"kind": "area_object",
-                     "object_id": 0x19A70944}], recs
+    assert recs[0]["kind"] == "unparsed_tail", recs
+    assert recs[0]["record_type"] == 0x44, recs
+    assert recs[0]["tail_hex"] == "4409a7190080", recs
+
+    # Standalone Delete positions captured 2026-12-15
+    # (#90 comment 7758112906): before a PlayerUpdate
+    # (rig seat leaving, 4405fbffffff 49...) and
+    # before an UpdateObject (4405fcffffff 55...).
+    # Both used to fall into unparsed_tail and pop
+    # nothing; now the Delete decodes, the following
+    # record still walks, and the session pops.
+    def msg_of(body):
+        total = 6 + len(body) + 1
+        return (bytes([0x50, 0x05, 0x01])
+                + total.to_bytes(4, "little")
+                + body + b"\x00")
+
+    leave = msg_of(bytes.fromhex("44052c7c0080")
+                   + SELF_SYNC_OBS[7:-1])
+    recs = parse_object_update(leave)
+    assert [r["kind"] for r in recs] == [
+        "bundled_delete", "player_update"], recs
+    assert recs[0]["object_id"] == 0x7C2C, recs
+    sl = PlayerSession()
+    sl._handle_data_payload(spawn_msg)
+    assert 0x7C2C in {o["object_id"] for o in
+                      sl.perception_snapshot()["objects"]}
+    sl._handle_data_payload(leave)
+    assert 0x7C2C not in {o["object_id"] for o in
+                          sl.perception_snapshot()["objects"]}
+    upd = msg_of(bytes.fromhex("44052c7c0080")
+                 + MOVE_FLAG[7:-1])
+    recs = parse_object_update(upd)
+    assert [r["kind"] for r in recs] == [
+        "bundled_delete", "update_object"], recs
+    # A standalone wrong-subtype head pops nothing and
+    # surfaces whole as a tail.
+    bad = msg_of(bytes.fromhex("44092c7c0080")
+                 + MOVE_FLAG[7:-1])
+    recs = parse_object_update(bad)
+    assert recs[0]["kind"] == "unparsed_tail", recs
+    assert recs[0]["record_type"] == 0x44, recs
 
     recs = parse_object_update(WALK_START_EAST)
     assert recs[0]["position"] == (50.96, 36.99), recs
@@ -513,8 +564,10 @@ def main():
     s._handle_data_payload(MOVE_MID)
     snap = s.perception_snapshot()
     objs = {o["object_id"]: o for o in snap["objects"]}
-    assert objs[AREA_A]["kind"] == "area", objs
-    assert objs[AREA_B]["kind"] == "area", objs
+    # Entry-sync Deletes create nothing: no bogus
+    # area entries for oids the server just deleted.
+    assert AREA_A not in objs, objs
+    assert AREA_B not in objs, objs
     assert objs[MOVER]["position"] == [57.89, 37.05], objs
     assert objs[MOVER]["target"] == [50.90, 37.39], objs
     assert snap["stream"]["object_messages_5_1"] == 3, snap

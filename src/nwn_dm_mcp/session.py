@@ -106,6 +106,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        parse_dialog_reply_echo_frame,
                        parse_examine_reply,
                        parse_feedback_message, parse_frame,
+                       parse_quickchat_bark,
                        parse_inventory_equip_reply,
                        parse_barter_reply,
                        parse_oid_flag_reply,
@@ -2109,10 +2110,50 @@ class DMSession:
         Recording runs from session start, independent of
         in-world detection: a session whose entry confirmation
         raced or lagged still holds every message it heard,
-        and chat_snapshot serves the ring in any state."""
+        and chat_snapshot serves the ring in any state.
+
+        QuickChat barks ride (22, 0), not major 9 (#129
+        Leg B re-pin, 2026-12-16): they land in the same
+        ring as channel "quickchat" with speaker_id +
+        voice_id and no text, so an observer seat can
+        witness a voice line through player_chat. A
+        (22, 0) body the bark parser does not pin is
+        still recorded raw, never dropped."""
         for off, d, maj, mino, total in _walk_messages(payload):
-            if d != 0x50 or maj != 0x09 \
-                    or mino not in CHAT_CHANNELS:
+            if d != 0x50:
+                continue
+            if (maj, mino) == (0x16, 0x00):
+                raw = payload[off:off + total]
+                bark = parse_quickchat_bark(raw[7:])
+                if bark is None:
+                    entry = {"channel": "quickchat",
+                             "minor": mino,
+                             "speaker_id": None,
+                             "speaker_name": None,
+                             "text": None,
+                             "voice_id": None,
+                             "unparsed": True}
+                else:
+                    entry = {"channel": "quickchat",
+                             "minor": mino,
+                             "speaker_id":
+                                 bark["speaker_id"],
+                             "speaker_name": None,
+                             "text": None,
+                             "voice_id": bark["voice_id"],
+                             "tail_byte":
+                                 bark["tail_byte"]}
+                entry["received_at"] = time.time()
+                entry["raw"] = raw.hex()
+                with self._state_lock:
+                    self._chat_seq += 1
+                    entry["seq"] = self._chat_seq
+                    self.chat_log.append(entry)
+                self._emit(qualify_chat(
+                    self.event_config, entry),
+                    ts=entry["received_at"])
+                continue
+            if maj != 0x09 or mino not in CHAT_CHANNELS:
                 continue
             raw = payload[off:off + total]
             entry = parse_chat_message(raw)

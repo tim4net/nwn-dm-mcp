@@ -583,6 +583,39 @@ def build_player_quickchat(voice_id: int) -> bytes:
         + b"\x00")
 
 
+def parse_quickchat_bark(body: bytes):
+    """Parse a server -> client (22, 0) body: the
+    QuickChat bark broadcast, NOT a (9, 7) chat frame
+    and NOT a chat-ring text entry (#129 Leg B re-pin,
+    2026-12-16). Captured ambient bodies near Celie
+    (INTERACT.md pass 13, 2026-12-08) are 7 bytes:
+    [wire oid u32 LE][WORD voice id][tail byte], e.g.
+    e64d0080 2a00 61 (oid 0x4de6, voice 42) and
+    e84d0080 2400 63 (oid 0x4de8, voice 36); the
+    35/36/42 values seen sit inside the sourced
+    VOICE_CHAT_* 0..48 table. The tail byte (0x61 /
+    0x63 in the captures, fragment/bit-region shaped)
+    is retained, not decoded. Returns None for any
+    other shape - the caller still records the raw
+    frame, so a bark form this does not pin stays
+    visible instead of vanishing. Whether a player
+    (22, 0) send draws this broadcast naming the
+    sender is the Leg B live witness; until then the
+    send form stays BUILDER-VERIFY."""
+    if len(body) != 7:
+        return None
+    (wire,) = struct.unpack_from("<I", body, 0)
+    (voice_id,) = struct.unpack_from("<H", body, 4)
+    if not wire & 0x80000000 or wire == 0x80000000:
+        return None
+    if voice_id > QUICKCHAT_MAX_ID:
+        return None
+    return {"speaker_id": wire & 0x7FFFFFFF,
+            "wire_oid": wire,
+            "voice_id": voice_id,
+            "tail_byte": body[6]}
+
+
 # ---------------------------------------------------------------- party
 
 # Party actions ride major 14. The client builds them all in
@@ -1502,10 +1535,12 @@ def _bundled_delete_records(bundled: bytes):
     6 * len(records), and bundled_hex stays whole on
     the player_update record as the fixture. Returns
     [] when the bundled run does not start with a
-    sane Delete head. The leading 0x44 form at a
-    message start (entry sync) is untouched: it
-    still surfaces through the area-object pair
-    walk."""
+    sane Delete head. The same head also rides
+    standalone in the main record walk (message
+    start, before a PlayerUpdate/UpdateObject);
+    parse_object_update routes those here too -
+    they are Deletes, not area-object pairs (#90
+    re-pin, 2026-12-16)."""
     records = []
     pos = 0
     while pos + 6 <= len(bundled) \
@@ -1630,8 +1665,17 @@ def parse_object_update(payload: bytes):
                 "tail_hex": raw.hex(),
                 "strings": strings}
 
-    # Leading (oid, 0x8000) area-object pairs.
-    while pos + 6 <= end:
+    # Leading (oid, 0x8000) area-object pairs. A leading
+    # 0x44 is NOT a pair: it is a Delete record head
+    # (44 <subtype> <wire oid>) whose bytes also satisfy
+    # the pair shape whenever the wire oid is small
+    # (0x80007a6d reads as pair oid 0x7a6d0544 + word
+    # 0x8000) - the entry-sync fixture pair was exactly
+    # that misread, and the PlayerUpdate after it lists
+    # the Delete-form oids (6d7a0080), never the pair
+    # form. Deletes go to the main walk below (#90
+    # re-pin, 2026-12-16).
+    while pos + 6 <= end and body[pos] != 0x44:
         (oid,) = struct.unpack_from("<I", body, pos)
         (word,) = struct.unpack_from("<H", body, pos + 4)
         if word != 0x8000 or oid & 0x80000000 or oid == 0:
@@ -1641,6 +1685,30 @@ def parse_object_update(payload: bytes):
         pos += 6
     while pos < end:
         rtype = body[pos]
+        if rtype == 0x44:
+            # Standalone Delete record, same pinned
+            # 6-byte head as the bundled form. Captured
+            # standalone positions (#90 comment
+            # 7758112906, 2026-12-15): before a
+            # PlayerUpdate (4405fbffffff 49... - the
+            # rig seat leaving) and before an
+            # UpdateObject (4405fcffffff 55... on the
+            # DM seat). Before this walk existed both
+            # fell into unparsed_tail and popped
+            # nothing, so a despawn/leave Delete in
+            # standalone position left the perception
+            # entry lingering - the parser-miss half
+            # of the Dec 16 not-witnessed leg. Only
+            # the pinned subtype-5 sane head decodes;
+            # anything else stops as a tail whole.
+            deletes = _bundled_delete_records(
+                body[pos:end])
+            if not deletes:
+                records.append(tail(pos))
+                break
+            records.extend(deletes)
+            pos += 6 * len(deletes)
+            continue
         if rtype == 0x49:
             # PlayerUpdate: subject oid only; the body is
             # variable and undecoded. It is NOT always

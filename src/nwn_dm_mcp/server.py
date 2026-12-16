@@ -612,7 +612,11 @@ def _tool_chat(session, label, args):
             who = speaker
         else:
             who = f"object 0x{e['speaker_id']:08x}"
-        if e.get("text") is None:
+        if e.get("channel") == "quickchat" \
+                and e.get("voice_id") is not None:
+            body = ("voice line %d (QuickChat bark, "
+                    "(22, 0))" % e["voice_id"])
+        elif e.get("text") is None:
             body = "(body did not parse; raw below)"
         else:
             body = f'"{e["text"]}"'
@@ -623,7 +627,8 @@ def _tool_chat(session, label, args):
             line += f" @ ({x}, {y}, {z})"
         if e.get("tail_ok") is False:
             line += " (full-form tail did not validate)"
-        if show_raw or e.get("text") is None:
+        if show_raw or (e.get("text") is None
+                        and e.get("voice_id") is None):
             line += f"\n  raw: {e['raw']}"
         lines.append(line)
     if not entries:
@@ -3431,8 +3436,11 @@ def tool_player_quickchat(args):
         "docs/quickchat-builder-spec.md, NOT "
         "live-verified: WORD == VOICE_CHAT_* index and "
         "the trailing-byte body form are BUILDER-VERIFY "
-        "until an observer seat witnesses a bark/chat "
-        "entry (#129 Leg B). No sit claim - sit is the "
+        "until an observer seat witnesses a quickchat "
+        "bark entry in player_chat naming this seat "
+        "(server -> client (22, 0), #129 Leg B re-pin "
+        "2026-12-16; not (9, 7), not talk text). "
+        "No sit claim - sit is the "
         "player_use placeable leg." % voice_id)
 
 

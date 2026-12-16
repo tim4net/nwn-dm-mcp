@@ -162,3 +162,57 @@ the DriveControl composition in the parent pin. TAUNT (8) and SEARCH
   Leg C sit via `player_use` unchanged.
 - Census flip only on observer witness; split-row rule from the
   parent pin stands if emotes land but sit does not.
+
+## Re-pin after Leg B silence (2026-12-16, Lane F desk)
+
+Leg B fired 2026-12-16 08:41-08:59 CT (#129 comment 7775443998):
+control talk delivered; hello 34 / yes 35 / laugh 42 / flee 7
+silent on the observer chat ring, no (9,7) surface, and the
+single no-trailing-byte variant also silent. That silence does
+NOT pin the send form wrong, because the witness surface was
+wrong: the bark broadcast is server -> client **(22, 0)**,
+the same major/minor as the send, not (9,7) and not talk text.
+Evidence already in-repo: ambient (22,0) frames near Celie
+(INTERACT.md pass 13) with 7-byte bodies
+`[wire oid u32 LE][WORD][tail byte]` - `e64d0080 2a00 61`,
+`e84d0080 2400 63`, `...2300 61/63` - WORD values 42/36/35,
+inside the VOICE_CHAT_* table, oids of nearby creatures,
+~10 s cadence. No parser recorded them into any ring (only the
+dialog-watch kind census, where (22,0) is baseline-filtered),
+so a delivered bark was invisible to Leg B as fired.
+
+Fix landed desk-side: `protocol.parse_quickchat_bark` decodes
+that body (tail byte retained, undecoded); the session records
+(22,0) into the chat ring as channel `quickchat` with
+speaker_id + voice_id (unpinned bodies still recorded raw);
+`player_chat` renders it. Tests: `tests/test_quickchat.py`
+captured-body fixtures + session ring.
+
+Leg B re-fire recipe (exact): deploy this, two seats in talk
+range, observer `player_chat` baseline (note seq), actor fires
+hello 34 once, wait 10 s, observer `player_chat` since_seq.
+Witness = a `quickchat` entry naming the actor oid with
+voice_id 34. That one entry confirms send body form AND
+WORD == VOICE_CHAT_* for 34; spot-check flee 7. If still
+silent on THAT surface, the send form/id space is wrong and
+the next pin needs a GUI-client capture of a real quickchat
+send (raw (22,0) client -> server bytes) - do not sweep ids.
+Ambient NPC barks (other oids) in the same ring are expected
+noise; attribution is by speaker oid + timing.
+
+## Leg C sit state (2026-12-16, Lane F desk)
+
+Sit queue+arrival witnessed, no parsed sit/animation state.
+Desk check: no animation/sit field is decoded anywhere in the
+(5,1) UpdateObject walk - mask groups pinned are position
+(0x07), the 0x40 ff/action groups, movement target. The
+0x47 record Leg C saw is position+0x40 only. Sit state is
+therefore NOT parseable from existing decoded frames; it
+likely rides an undecoded mask bit/group or a record type
+the walk tails. Capture recipe: observer + actor raw (5,1)
+retention (unparsed tails + mask-0x40 object_update_events
+raw_hex) across sit -> seated 30 s -> stand/move, diff every
+record naming the actor oid by mask and group bytes against
+the standing baseline; the group that appears/changes only
+while seated is the pin. Until that capture, sit stays
+queue+arrival PARTIAL; no parser guess ships.
