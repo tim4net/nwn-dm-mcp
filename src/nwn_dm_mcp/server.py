@@ -994,12 +994,14 @@ def _player_world_config(args, account, charname):
         {"entry_x": args.get("entry_x")
          if args.get("entry_x") not in (None, "")
          else _env("NWN_PLAYER_ENTRY_X")},
-        "entry_x", "player_connect", default=54.0)
+        "entry_x", "player_connect", default=54.0,
+        hi=_FLOAT32_MAX)
     entry_y = _finite_arg(
         {"entry_y": args.get("entry_y")
          if args.get("entry_y") not in (None, "")
          else _env("NWN_PLAYER_ENTRY_Y")},
-        "entry_y", "player_connect", default=34.0)
+        "entry_y", "player_connect", default=34.0,
+        hi=_FLOAT32_MAX)
     return {
         "db": os.path.expanduser(db),
         "account": account,
@@ -1813,13 +1815,15 @@ def _player_move_bridge(cfg, x, y, z, timeout):
 
 
 def tool_player_move(args):
-    x = _finite_arg(args, "x", "player_move")
-    y = _finite_arg(args, "y", "player_move")
+    x = _finite_arg(args, "x", "player_move",
+                    hi=_FLOAT32_MAX)
+    y = _finite_arg(args, "y", "player_move",
+                    hi=_FLOAT32_MAX)
     if x is None or y is None:
         raise ToolError("player_move needs numeric 'x' and "
                         "'y' (and optional 'z')")
     z = _finite_arg(args, "z", "player_move",
-                    default=0.0)
+                    default=0.0, hi=_FLOAT32_MAX)
     cfg = CTX.player_world
     if cfg is not None and cfg.get("bridge_tag"):
         timeout = _tail_timeout(args, "player_move",
@@ -1861,8 +1865,10 @@ def tool_player_move(args):
 
 
 def tool_player_drive(args):
-    x = _finite_arg(args, "x", "player_drive")
-    y = _finite_arg(args, "y", "player_drive")
+    x = _finite_arg(args, "x", "player_drive",
+                    hi=_FLOAT32_MAX)
+    y = _finite_arg(args, "y", "player_drive",
+                    hi=_FLOAT32_MAX)
     if x is None or y is None:
         raise ToolError("player_drive needs numeric 'x' "
                         "and 'y'")
@@ -1915,7 +1921,8 @@ def tool_player_follow_drive(args):
     if args.get("stop_radius") is not None:
         kwargs["stop_radius"] = _finite_arg(
             args, "stop_radius",
-            "player_follow_drive", lo=0)
+            "player_follow_drive", lo=0,
+            hi=_FLOAT32_MAX)
     try:
         res = CTX.player.follow_drive(object_id, **kwargs)
     except SessionError as e:
@@ -2032,12 +2039,25 @@ def _bool_arg(args, key, tool, default):
     return value
 
 
+# Largest finite float32: coordinates ride the wire
+# as float32 (struct "<f"), so a finite float64 past
+# this (1e308) crashed the builder pack bare - and
+# on the bridge-move path queued a location in
+# scientific notation the consumer refuses.
+_FLOAT32_MAX = 3.4028235e38
+
+
 def _finite_arg(args, key, tool, default=None,
-                lo=None):
+                lo=None, hi=None):
     # Coordinates / radii / long waits: bool is 1.0 m,
     # nan/inf is a point no area contains (or a wait
     # that never ends), garbage raised bare float()
-    # outside the tool wrap. Numeric strings stay.
+    # outside the tool wrap. A huge JSON integer
+    # (10**400) raises OverflowError from float(),
+    # not ValueError - same bare crash, every verb
+    # here. Numeric strings stay. hi bounds the
+    # magnitude (float32 coordinates); waits pass no
+    # hi and keep their caller-side clamp.
     raw = args.get(key)
     if raw is None:
         return default
@@ -2047,17 +2067,20 @@ def _finite_arg(args, key, tool, default=None,
             f"number, got {raw!r}")
     try:
         out = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ToolError(
             f"{tool} '{key}' must be a finite "
             f"number, got {raw!r}")
     if out != out or out in (float("inf"),
                              float("-inf")) \
-            or (lo is not None and out < lo):
+            or (lo is not None and out < lo) \
+            or (hi is not None and abs(out) > hi):
         raise ToolError(
             f"{tool} '{key}' must be a finite "
             f"number"
             + (f" >= {lo:g}" if lo is not None else "")
+            + (f" within float32 range"
+               if hi is not None else "")
             + f", got {raw!r}")
     return out
 
@@ -2108,7 +2131,7 @@ def _connect_timeout(args, tool, env_name, default):
             f"got {raw!r}")
     try:
         out = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ToolError(
             f"{tool} in_world_timeout must be a "
             f"finite number of seconds > 0, "
@@ -2143,13 +2166,14 @@ def _position_arg(args, tool):
                 f"got {raw!r}")
         try:
             coord = float(v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ToolError(
                 f"{tool} 'position' must be "
                 f"[x, y, z] finite numbers, "
                 f"got {raw!r}")
         if coord != coord or coord in (
-                float("inf"), float("-inf")):
+                float("inf"), float("-inf")) \
+                or abs(coord) > _FLOAT32_MAX:
             raise ToolError(
                 f"{tool} 'position' must be "
                 f"[x, y, z] finite numbers, "
@@ -2298,7 +2322,7 @@ def _tail_timeout(args, tool, default=6.0, hi=60):
             f"of seconds >= 0{cap}, got {raw!r}")
     try:
         timeout = float(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ToolError(
             f"{tool} timeout must be a finite number "
             f"of seconds >= 0{cap}, got {raw!r}")
@@ -2329,12 +2353,13 @@ def _tail_position(args, tool):
                 f"number, got {raw!r}")
         try:
             coord = float(raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ToolError(
                 f"{tool} '{key}' must be a finite "
                 f"number, got {raw!r}")
         if coord != coord or coord in (float("inf"),
-                                       float("-inf")):
+                                       float("-inf")) \
+                or abs(coord) > _FLOAT32_MAX:
             raise ToolError(
                 f"{tool} '{key}' must be a finite "
                 f"number, got {raw!r}")
@@ -2430,7 +2455,7 @@ def tool_player_toggle_mode(args):
             if isinstance(raw_timeout, bool):
                 raise ValueError("bool is not a timeout")
             timeout = float(raw_timeout)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ToolError(
                 "player_toggle_mode timeout must be a "
                 "number of seconds >= 0 and <= 60 (0 "
