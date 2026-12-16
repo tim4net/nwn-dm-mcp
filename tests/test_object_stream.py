@@ -312,6 +312,20 @@ def main():
     assert [r["kind"] for r in
             parse_object_update(insane)] == [
         "player_update"]
+    # Only subtype 5 is a pinned Delete form: any
+    # other subtype with a high-bit oid decodes
+    # nothing and pops nothing from perception.
+    wrong_subtype = delete_msg.replace(
+        bytes.fromhex("44052c7c0080"),
+        bytes.fromhex("44092c7c0080"))
+    assert [r["kind"] for r in
+            parse_object_update(wrong_subtype)] == [
+        "player_update"]
+    sw = PlayerSession()
+    sw._handle_data_payload(spawn_msg)
+    sw._handle_data_payload(wrong_subtype)
+    assert 0x7C2C in {o["object_id"] for o in
+                      sw.perception_snapshot()["objects"]}
 
     # Chained bundled Deletes: the Delete head is
     # fixed-length (6 bytes, next record at +6 in
@@ -349,6 +363,13 @@ def main():
         bytes.fromhex("44052c7c0080" "44052d7c0000")))
     assert [r["kind"] for r in recs] == [
         "player_update", "bundled_delete"], recs
+    # A wrong-subtype second head likewise stops the
+    # walk without eating the first Delete.
+    recs = parse_object_update(bundled_msg(
+        bytes.fromhex("44052c7c0080" "44092d7c0080")))
+    assert [r["kind"] for r in recs] == [
+        "player_update", "bundled_delete"], recs
+    assert recs[1]["object_id"] == 0x7C2C, recs
 
     # Delete-then-Add in one bundled run (despawn +
     # respawn same tick, same oid): records surface

@@ -1481,6 +1481,16 @@ def _bundled_delete_records(bundled: bytes):
     [wire oid u32 LE], 6 bytes total, no trailing
     fields.
 
+    Only subtype 5 (creature) is a pinned Delete
+    form - both retained samples and the entry-sync
+    Deletes carry it - so any other subtype is not
+    a sane head here: it stops the walk and pops
+    nothing, rather than letting an arbitrary
+    subtype byte with a high-bit oid delete a
+    perception entry. An unpinned subtype stays
+    visible whole in bundled_hex as the fixture
+    for pinning it later.
+
     The head is fixed-length, so consecutive Deletes
     walk safely: two despawns in one update tick
     bundle as two 6-byte records, and decoding only
@@ -1503,7 +1513,8 @@ def _bundled_delete_records(bundled: bytes):
         subtype = bundled[pos + 1]
         (wire,) = struct.unpack_from(
             "<I", bundled, pos + 2)
-        if not wire & 0x80000000 \
+        if subtype != 5 \
+                or not wire & 0x80000000 \
                 or wire == 0x80000000:
             break
         records.append({"kind": "bundled_delete",

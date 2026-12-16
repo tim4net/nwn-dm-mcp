@@ -1,18 +1,25 @@
-# Deploy/witness window fire order — refreshed at main 7cf395e (#107)
+# Deploy/witness window fire order — refreshed at main 04f8d64 (#146)
 
 Desk refresh 2026-12-16 (Lane A). Supersedes the fire order in #107
 comments 7756701832 + 7757322328, which was written at main
 `d2d3b5b`, census 34/15/4/2. Since then: container-open and
 party-leadership flipped on live evidence (census now
 **36 works / 13 partial / 4 missing / 2 not exercised**), the
-Events pack `97d73557` is installed on the spike, and PRs #132-#140
+Events pack `97d73557` is installed on the spike, and PRs #132-#146
 landed (QuickChat spec + builder/tool, raw (5,1) frame retention,
 save/export logout-last recipe, cast contract, this fire order,
-mode-toggle acceptance witness, toggle-witness warts, and #90
+mode-toggle acceptance witness, toggle-witness warts, #90
 residuals 1+2: bundled Delete decode/apply + entry-mask
-0x2b00/0x2a00 body length). Deploy target is main `7cf395e`
-(PR #140 merge) or later; the earlier `69546a4` / `b074023`
-targets are superseded — do not deploy those. No seat driven, no
+0x2b00/0x2a00 body length, chained-Delete walk, census flip
+arithmetic made order-independent in #144, the #90 residual 3
+spawn-tag contract in #145, and the dm_spawn/dm_give
+consumer-refused resref pre-enqueue refusal in #146). Deploy
+target is main `04f8d64` (PR #146 merge) or later — in practice
+the wart-fix merge after it (toggle timeout cap +
+appearance-anchored delta, bundled Delete subtype sanity, this
+refresh), whose pins step 1 names; do not deploy a tree without
+them. The earlier `7cf395e` / `69546a4` / `b074023` targets are
+superseded — do not deploy those. No seat driven, no
 fetched code run, nothing deployed by this refresh. The window
 itself remains gated on the plain-words clear to process fetched
 main on the game host; this doc only makes the order current so
@@ -38,21 +45,28 @@ last, every `.bic`-witnessed leg logout-last on its seat
    on pack `97d73557`; seats re-placed/confirmed; single driver per
    seat (overlapping drivers contaminated the Dec 15 walk probes).
    Do not start mid-restart.
-1. **Deploy once:** main at/past `7cf395e` side-by-side on the game
+1. **Deploy once:** main at/past `04f8d64` side-by-side on the game
    host; swap rig seat drivers; verify `player_quickchat`,
    `player_trade`, `player_inventory`, and `player_toggle_mode`
-   (timeout arg) refresh in tools/list.
+   (timeout arg, capped at 60 s) refresh in tools/list.
    Run the authored-not-run tests first: `tests/test_quickchat.py`
    (byte-assert hello 34), `tests/test_object_stream.py`
    (raw header/frame retention incl. mask-0x40 surface, plus the
    #90 authored-not-run pins from PR #140: entry-mask 0x2b00/0x2a00
    body/bundled split incl. unknown-remainder and truncation
-   refusals, and bundled Delete parse + session perception pop),
+   refusals, and bundled Delete parse + session perception pop,
+   incl. the subtype sanity pin: only subtype 5 decodes/pops, a
+   wrong-subtype head stops the walk),
    `tests/test_missing_verbs.py` (mode-toggle witness incl.
-   targeted target-entry watch and timeout validation), and
+   targeted target-entry watch, timeout validation incl. the
+   60 s cap, and the appearance-anchored target delta),
    `tests/test_dm_spawn_tag.py` (#90 residual 3: dm_spawn queued
    reply names the effective tag, explicit or
-   `RGX_SPAWN_<row id>`). A red
+   `RGX_SPAWN_<row id>`; plus the #146 resref-refusal pins:
+   over-16-char / non-string resref refuses before enqueue with
+   no row queued, exactly 16 chars queues), and
+   `tests/test_bridge.py` (bridge row shape incl. the #146
+   dm_give resref-refusal twins). A red
    test here stops the window before any seat leg fires.
    Start the `rgxwiz1` build path in parallel now (GUI chargen to
    spec or builder extension, #114) — it is not a plain bic job.
@@ -93,7 +107,10 @@ last, every `.bic`-witnessed leg logout-last on its seat
    kill it server-side and confirm the bundled Delete record pops
    its oid from perception (no lingering entry, no new entry
    created; PR #142 chained-Delete walk rides here too — two
-   despawns in one tick pop both oids, Delete-then-Add re-adds).
+   despawns in one tick pop both oids, Delete-then-Add re-adds;
+   only subtype 5 is a pinned Delete form, so a wrong-subtype
+   head must pop nothing — desk-pinned in step 1, no live leg
+   can stage one).
    Both legs are confirmation of desk-pinned decode,
    not census flips; a failure here parks #90 residuals 1+2 open
    with the raw frame attached, and does not block steps 6-12.
@@ -107,7 +124,13 @@ last, every `.bic`-witnessed leg logout-last on its seat
    names `RGX_SPAWN_<row id>`, and once the row is `done`
    `dm_inspect` / `player_resolve_tag` on that tag resolves the
    creature (resref form still refuses - that refusal is the
-   contract, not a defect). No census flip rides this.
+   contract, not a defect). Resref-refusal leg (#146, tool-side,
+   no seat needed, run with this step): `dm_spawn` and `dm_give`
+   with an over-16-char or non-string resref refuse before
+   enqueue and mint no pending row (the consumer hard-refuses
+   those resrefs, so a queued row could never land `done`);
+   an exactly-16-char resref still queues. No census flip
+   rides this.
 6. **Store-identify control #105** while a store can be opened
    server-side once: fresh unidentified item + gold,
    `player_store {action: identify}`, hard witness = saved `.bic`
