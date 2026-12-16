@@ -6271,6 +6271,14 @@ TOOLS = [
 
 _TOOL_MAP = {t["name"]: t for t in TOOLS}
 
+# Handler-read argument aliases that are not in the
+# advertised schema: player_resolve_tag accepts
+# target_tag as a synonym for tag (the bridge verbs
+# all spell it target_tag). Everything else a
+# handler reads is a schema property (audited
+# 2026-12-16), so dispatch can refuse unknown keys.
+_ARG_ALIASES = {"player_resolve_tag": {"target_tag"}}
+
 # The session and bridge context are singletons; serialize all
 # request handling so concurrent HTTP requests cannot interleave
 # tool calls against them.
@@ -6351,6 +6359,28 @@ def _handle(msg):
             return error(-32602, "invalid params: "
                                  "arguments must be an "
                                  "object")
+        # Unknown argument keys were silently ignored
+        # and the defaults executed: a typoed
+        # actionn="read" on player_inventory sent the
+        # default equip, actionn="close" on
+        # player_store sent the default buy, and a
+        # dry_run flag on a no-arg verb (respawn,
+        # disconnect) ran the verb anyway - the
+        # falsy-default trap (#166/#171) spelled with
+        # a typo instead of a falsy value. Refuse
+        # keys outside the schema (plus the audited
+        # aliases above) pre-dispatch.
+        allowed = set(tool["inputSchema"].get(
+            "properties", {}))
+        allowed |= _ARG_ALIASES.get(name, set())
+        unknown = sorted(set(arguments) - allowed)
+        if unknown:
+            return error(
+                -32602,
+                f"invalid params: unknown argument(s) "
+                f"for {name}: {', '.join(unknown)} "
+                f"(allowed: "
+                f"{', '.join(sorted(allowed)) or '-'})")
         try:
             return result(tool["handler"](arguments))
         except ToolError as e:
