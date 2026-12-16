@@ -440,6 +440,36 @@ def main():
     assert sample["strings"][0]["text"] == \
         "Dwarven War Helm", sample
 
+    # Raw-frame retention (#21 / #90 desk leg): every
+    # (5, 1) sample and mask-0x40 witness event keeps
+    # the 7-byte header and the whole message byte-exact,
+    # so a live capture can settle header/mlen/bit-byte
+    # questions from status alone. PlayerUpdate sample:
+    s5 = PlayerSession()
+    s5._handle_data_payload(SELF_SYNC_OBS)
+    sample = s5.perception_snapshot()["stream"][
+        "player_update_rest_samples"][-1]
+    assert sample["header_hex"] == \
+        SELF_SYNC_OBS[:7].hex(), sample
+    assert sample["raw_hex"] == SELF_SYNC_OBS.hex(), sample
+    # Unparsed-tail sample:
+    tail_frame = msg(add)
+    s6 = PlayerSession()
+    s6._handle_data_payload(tail_frame)
+    sample = s6.perception_snapshot()["stream"][
+        "unparsed_tail_samples"][0]
+    assert sample["header_hex"] == tail_frame[:7].hex(), sample
+    assert sample["raw_hex"] == tail_frame.hex(), sample
+    # Mask-0x42 action-state witness event (consistent
+    # length form of the pass-3 fixture body):
+    use_frame = msg2(USE_ACTION_STATE[7:-1])
+    s7 = PlayerSession()
+    s7._handle_data_payload(use_frame)
+    ev = s7.object_update_events[-1]
+    assert ev["mask"] == 0x42, ev
+    assert ev["header_hex"] == use_frame[:7].hex(), ev
+    assert ev["raw_hex"] == use_frame.hex(), ev
+
     print("test_object_stream: PASS")
     return 0
 

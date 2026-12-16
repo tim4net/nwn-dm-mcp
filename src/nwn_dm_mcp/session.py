@@ -2303,7 +2303,10 @@ class DMSession:
                                 "tail_len": rec["tail_len"],
                                 "tail_hex": rec["tail_hex"],
                                 "strings": rec.get(
-                                    "strings", [])})
+                                    "strings", []),
+                                "header_hex":
+                                    raw[:7].hex(),
+                                "raw_hex": raw.hex()})
                         continue
                     if rec["kind"] == "player_update":
                         self.object_stream_player_update_samples\
@@ -2318,7 +2321,10 @@ class DMSession:
                                 "body_len": rec.get(
                                     "body_len"),
                                 "bundled_hex": rec.get(
-                                    "bundled_hex")})
+                                    "bundled_hex"),
+                                "header_hex":
+                                    raw[:7].hex(),
+                                "raw_hex": raw.hex()})
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
                         entry = self.object_stream.get(oid)
@@ -2386,6 +2392,8 @@ class DMSession:
                             "mask": rec["mask"],
                             "action_target_id":
                                 rec.get("action_target_id"),
+                            "header_hex": raw[:7].hex(),
+                            "raw_hex": raw.hex(),
                             "oids": oids})
 
     def object_stream_snapshot(self) -> list:
@@ -2578,6 +2586,8 @@ class DMSession:
                 "tail_len": e["tail_len"],
                 "tail_hex": e["tail_hex"],
                 "strings": e.get("strings", []),
+                "header_hex": e.get("header_hex"),
+                "raw_hex": e.get("raw_hex"),
                 "age_s": round(now - e["received_at"], 1)}
                 for e in self.object_stream_unparsed_samples]
             player_update_samples = [{
@@ -2587,6 +2597,8 @@ class DMSession:
                 "mask": e.get("mask"),
                 "body_len": e.get("body_len"),
                 "bundled_hex": e.get("bundled_hex"),
+                "header_hex": e.get("header_hex"),
+                "raw_hex": e.get("raw_hex"),
                 "age_s": round(now - e["received_at"], 1)}
                 for e in
                 self.object_stream_player_update_samples]
@@ -3364,7 +3376,11 @@ class PlayerSession(DMSession):
                             "mask": e["mask"],
                             "age_s": round(
                                 time.time()
-                                - e["received_at"], 1)},
+                                - e["received_at"], 1),
+                            "header_hex":
+                                e.get("header_hex"),
+                            "raw_hex":
+                                e.get("raw_hex")},
                         "elapsed_s": round(
                             time.time() - t0, 1)}
             if time.time() >= deadline:
@@ -3711,7 +3727,11 @@ class PlayerSession(DMSession):
                             "mask": e["mask"],
                             "age_s": round(
                                 time.time()
-                                - e["received_at"], 1)},
+                                - e["received_at"], 1),
+                            "header_hex":
+                                e.get("header_hex"),
+                            "raw_hex":
+                                e.get("raw_hex")},
                         "elapsed_s": round(
                             time.time() - t0, 1),
                         "bit_byte": bit_byte}
@@ -3770,7 +3790,11 @@ class PlayerSession(DMSession):
                             "mask": e["mask"],
                             "age_s": round(
                                 time.time()
-                                - e["received_at"], 1)},
+                                - e["received_at"], 1),
+                            "header_hex":
+                                e.get("header_hex"),
+                            "raw_hex":
+                                e.get("raw_hex")},
                         "elapsed_s": round(
                             time.time() - t0, 1)}
             if time.time() >= deadline:
