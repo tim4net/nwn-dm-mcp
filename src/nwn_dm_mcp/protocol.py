@@ -515,6 +515,7 @@ def build_party_chat(text: str) -> bytes:
     return build_message(0x09, 0x06,
                          struct.pack("<I", len(t)) + t + b"\x00")
 
+
 # Menu-facing QuickChat names -> candidate WORD ids
 # (docs/quickchat-builder-spec.md; WORD == VOICE_CHAT_*
 # index is BUILDER-VERIFY until Leg B witnesses an id on
@@ -580,7 +581,6 @@ def build_player_quickchat(voice_id: int) -> bytes:
         0x16, 0x00,
         struct.pack("<H", _word_field("voice_id", voice_id))
         + b"\x00")
-
 
 
 # ---------------------------------------------------------------- party
