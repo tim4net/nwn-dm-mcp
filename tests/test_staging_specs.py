@@ -14,12 +14,16 @@ from staging_specs import (  # noqa: E402
     OBJECT_INVALID, TRAP_RIG, TRAP_ITEM,
     COUNTERSPELL_CUE_SCRIPT, COUNTERSPELL_FIRE_ORDER,
     WIZARD_RIG, ROGUE_RIG, LOCKFLIP_FIRE_ORDER,
+    PICKPOCKET_FIRE_ORDER, STORE_IDENTIFY_FIRE_ORDER,
+    PICKPOCKET_PREDICTED_FEEDBACK,
     SPELL_MAGIC_MISSILE, SKILL_OPEN_LOCK,
+    SKILL_PICKPOCKET,
     validate_trap_rig, trap_rig_build_commands,
     set_trap_call, disable_trap_call,
     counterspell_toggle, validate_wizard_rig,
     memorize_magic_missile_call, cast_magic_missile_call,
     validate_rogue_rig, open_lock_total, open_lock_call,
+    pickpocket_total, pickpocket_call,
 )
 
 
@@ -157,6 +161,42 @@ def main():
         "pick on OBJECT_INVALID")
     lock = "\n".join(LOCKFLIP_FIRE_ORDER)
     assert "open_lock" in lock and "feedback 15" in lock
+
+    # Pickpocket leg 2 (#105): same rgxrogue1 sheet,
+    # Pick Pocket 4 ranks, total +5 with Dex 13.
+    assert ROGUE_RIG["ranks"][SKILL_PICKPOCKET] == 4
+    assert pickpocket_total() == 5
+    no_pp = dict(ROGUE_RIG)
+    no_pp["ranks"] = {2: 4, 5: 4, 6: 4, 8: 4,
+                      9: 4, 14: 4, 21: 4, 0: 4}
+    expect_value_error(lambda: pickpocket_total(no_pp),
+                       "no Pick Pocket ranks")
+    steal = pickpocket_call(31337, 1.0, 2.0, 0.0)
+    assert steal == {"skill": "pickpocket",
+                     "object_id": 31337,
+                     "x": 1.0, "y": 2.0, "z": 0.0}
+    expect_value_error(
+        lambda: pickpocket_call(OBJECT_INVALID, 0, 0, 0),
+        "pickpocket on OBJECT_INVALID")
+    # Predicted feedback ids are a watch list only;
+    # success ids 4/5 named, nothing tabled as seen.
+    assert PICKPOCKET_PREDICTED_FEEDBACK[4] == \
+        "SKILL_PICKPOCKET_STOLE_ITEM"
+    assert PICKPOCKET_PREDICTED_FEEDBACK[150] == \
+        "SKILL_PICKPOCKET_ATTEMPT_DETECTED"
+    pp = "\n".join(PICKPOCKET_FIRE_ORDER)
+    assert "pickpocket" in pp and "refresh" in pp
+    assert "held tester seat" in pp
+    # Inventory baseline precedes the fire.
+    assert pp.index("action: read") < \
+        pp.index("player_use_skill")
+
+    # Store-identify control (#105): fire-and-forget
+    # 7/7, saved-.bic hard witness, store-open gate.
+    store = "\n".join(STORE_IDENTIFY_FIRE_ORDER)
+    assert "action: identify" in store
+    assert "no client open verb" in store
+    assert "Identified 0->1" in store
 
     print("test_staging_specs: ok")
 

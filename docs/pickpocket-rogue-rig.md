@@ -4,6 +4,11 @@ Desk-side prep only. No seat was driven and nothing was
 installed or restarted to produce this. The live fire is
 one upload + one `player_use_skill` once a seat/account
 is free and the target staging in #105 is in place.
+Upload of the `.bic` is gated on Tim's plain words, same
+class as the lockflip/wizard rigs (PR #124). Machine-
+readable fire orders: `PICKPOCKET_FIRE_ORDER` /
+`STORE_IDENTIFY_FIRE_ORDER` in `tools/staging_specs.py`
+(verified against main `25e4ec3`, 2026-12-15 19:10 CT).
 
 ## Why a new rig
 
@@ -85,19 +90,48 @@ dead end — fallbacks below.
 3. Target per #105: non-hostile staged creature in
    melee range carrying a known item with
    `Pickpocketable=1`, `Plot=0`, plus gold. Baselines:
-   target oid/position from perception, rig and target
-   inventory/gold from GFF extract.
+   target oid/position from perception, target
+   inventory/gold from GFF extract. Own baseline is
+   post-entry (module starting gear lands on entry,
+   so it is not the itemless file): `player_inventory
+   {action: read, refresh: true}` forces a full R/I
+   re-send; a cached listing is not a baseline. The
+   inventory-read surface postdates the original #105
+   recipe, which was logout-diff only.
 4. Fire `player_use_skill {skill: pickpocket,
    object_id: target_oid, x/y/z: target position}`.
    Capture raw: (5,1) queue witness, (18,0x0B)
-   feedback ids + payloads (pin into `FEEDBACK_NAMES`
-   even on failure), combat/floaty text.
-5. Pass = item/gold in rig inventory after
-   logout/save AND gone from target, or a pinned
-   success feedback id. At +5 vs a low-Spot target,
-   plan repeat attempts with fresh target items;
-   caught/failed with feedback proves the send and
-   moves the census row to partial only.
+   feedback ids + payloads (pin observed ids into
+   `FEEDBACK_NAMES` even on failure), combat/floaty
+   text. Predicted ids from niv's FeedbackType enum,
+   watch-list only until observed: 4 stole item,
+   5 stole gold, 46 attempting, 47/48 target-side,
+   57 target broke, 150 attempt detected
+   (`PICKPOCKET_PREDICTED_FEEDBACK`).
+5. Post-fire `player_inventory {action: read,
+   refresh: true}`. Pass = item/gold in rig inventory
+   and gone from target, hard-confirmed in the saved
+   `.bic` after logout, or a pinned success feedback
+   id. At +5 vs a low-Spot target, plan repeat
+   attempts with fresh target items; caught/failed
+   with feedback proves the send and moves the census
+   row to partial only.
+
+## Store-identify control (#105, still owed)
+
+Identify lore route PASSed live 2026-12-15 (seat 8800,
+row 937 `Identified=1`, spares 938/939 stay 0); census
+identify is PARTIAL until this control fires.
+`player_store {action: identify, item_id}` is wire 7/7
+`PayToIdentifyItem`, fire-and-forget with no witnessed
+twin and no client store-open verb — the store must be
+open server-side (script/dialog). No tool reads own
+gold or the Identified flag, so the hard witness stays
+the saved `.bic` after logout (`Identified` 0->1, gold
+down by the fee); inventory read before/after is the
+in-session hint. Exact order:
+`STORE_IDENTIFY_FIRE_ORDER` in `tools/staging_specs.py`.
+Use a fresh unidentified item, not the lore-leg one.
 
 ## Fallbacks if ELC refuses the upload
 
@@ -112,16 +146,14 @@ dead end — fallbacks below.
   route that closed creation on 2026-12-04
   (tediagine).
 
-## Census note (2026-12-15 check)
+## Census note (2026-12-15 19:10 CT re-check)
 
-docs/census.md still reads 55 = 34 works / 14 partial
-/ 5 missing / 2 not exercised, consistent with issue
-state: #105 open (identify + pick pocket, both in
-MISSING, labels census-gap + needs-live-witness),
-#108 open (lock/unlock in PARTIAL, same two labels),
-#107 open (capstone re-fire, needs-live-witness only
-— correctly not a census gap). No count or label
-drift found; no census edit made. The known
-35-named-works vs held-34 row-identity question
-(whisper/party-say) remains as documented in
-census.md, untouched.
+docs/census.md reads 55 = 34 works / 15 partial
+/ 4 missing / 2 not exercised (17:40 CT narrow,
+PR #122): identify MISSING->PARTIAL on the lore PASS,
+pick pocket still MISSING, #105 open with census-gap +
+needs-live-witness labels. This desk pass flips
+nothing; both remaining legs flip only on live
+evidence. The known 35-named-works vs held-34
+row-identity question (whisper/party-say) remains as
+documented in census.md, untouched.

@@ -29,6 +29,15 @@ only wizard in-world was Glimmer's held seat; Druid
 rig/tester seats cannot memorize/cast spell 107),
 and the lockflip ranked-seat check (#108 arm B:
 rgxrogue1 already carries Open Lock 4 ranks).
+
+2026-12-15 19:10 CT lane A adds #105 fire readiness:
+pickpocket leg 2 + store-identify control verified
+against main 25e4ec3 (PR #124). The outcome witness
+is no longer logout-only: player_inventory action=read
+(refresh=true forces a full R/I re-send) lists own
+items in-session, so baseline/post diffs ride the
+tool surface; the saved .bic stays the hard witness
+for gold and Identified, which no tool reads.
 """
 
 OBJECT_INVALID = 2130706432
@@ -448,6 +457,121 @@ LOCKFLIP_FIRE_ORDER = [
 ]
 
 
+# --- Pickpocket leg 2 + store control (#105) --------------
+# Verified 2026-12-15 19:10 CT against main 25e4ec3:
+# player_use_skill maps pickpocket -> skill 13 with a
+# (5,1) queue witness (use_skill_witnessed);
+# player_store action=identify is wire 7/7
+# PayToIdentifyItem, fire-and-forget, no witnessed
+# twin and no client store-open verb (store must be
+# open server-side). Identify lore route already PASS
+# live (seat 8800, row 937 Identified=1; census
+# identify PARTIAL, 34/15/4/2); what remains on #105
+# is pickpocket leg 2 and the store control.
+# ROGUE_RIG above is the same rgxrogue1 sheet: Pick
+# Pocket (skill 13) 4 ranks, Dex 13, total +5.
+# Upload of the .bic stays gated on Tim plain words,
+# same class as the lockflip/wizard rigs.
+
+# Predicted (18,0x0B) feedback ids from niv
+# FeedbackType enum, to watch for on the first fire.
+# Predictions only: none is in FEEDBACK_NAMES until
+# observed on the wire (observed-ids-only rule).
+PICKPOCKET_PREDICTED_FEEDBACK = {
+    4: "SKILL_PICKPOCKET_STOLE_ITEM",
+    5: "SKILL_PICKPOCKET_STOLE_GOLD",
+    46: "SKILL_PICKPOCKET_ATTEMPTING_TO_STEAL",
+    47: "SKILL_PICKPOCKET_STOLE_ITEM_TARGET",
+    48: "SKILL_PICKPOCKET_STOLE_GOLD_TARGET",
+    57: "SKILL_PICKPOCKET_TARGET_BROKE",
+    150: "SKILL_PICKPOCKET_ATTEMPT_DETECTED",
+}
+
+
+def pickpocket_total(spec=ROGUE_RIG):
+    """Pick Pocket check total: ranks + Dex mod
+    (rgxrogue1: 4 + 1 = +5)."""
+    if spec["ranks"].get(SKILL_PICKPOCKET, 0) < 1:
+        raise ValueError(
+            "pickpocket leg needs Pick Pocket ranks "
+            "(trained-only; 0 ranks cannot attempt)")
+    return spec["ranks"][SKILL_PICKPOCKET] \
+        + (spec["dex"] - 10) // 2
+
+
+def pickpocket_call(target_oid, x, y, z):
+    """player_use_skill args for leg 2 (6/07 skill
+    13). Target is a staged non-hostile creature,
+    never a held tester seat; pass its perceived
+    position explicitly, not the (0,0,0) default."""
+    if not isinstance(target_oid, int) \
+            or target_oid == OBJECT_INVALID:
+        raise ValueError(
+            "pickpocket leg needs a real target oid")
+    return {"skill": "pickpocket",
+            "object_id": target_oid,
+            "x": x, "y": y, "z": z}
+
+
+PICKPOCKET_FIRE_ORDER = [
+    "0. upload rgxrogue1.bic on a rig account (Tim "
+    "plain-words gate; never a held tester seat); "
+    "confirm saved .bic SkillList[13].Rank = 4 "
+    "(total +5) and baseline own items/gold -- "
+    "module starting gear lands on entry, so the "
+    "baseline is post-entry, not the itemless file",
+    "1. stage non-hostile target in melee range "
+    "carrying a known Pickpocketable=1 Plot=0 item "
+    "plus gold; record target oid/position from "
+    "perception and target inventory/gold baseline",
+    "2. baseline own inventory in-session: "
+    "player_inventory {action: read, refresh: true} "
+    "(full R/I re-send; cached listing is not a "
+    "baseline)",
+    "3. fire player_use_skill {skill: pickpocket, "
+    "object_id: target_oid, x/y/z: target position} "
+    "(pickpocket_call); capture (5,1) queue witness "
+    "plus raw (18,0x0B) feedback ids/payloads -- "
+    "predicted ids 4/5/46/47/48/57/150 "
+    "(PICKPOCKET_PREDICTED_FEEDBACK), pin observed "
+    "ones into FEEDBACK_NAMES even on failure",
+    "4. post read player_inventory {action: read, "
+    "refresh: true}; pass = stolen item/gold in own "
+    "inventory and gone from target, hard-confirmed "
+    "in the saved .bic after logout; caught/failed "
+    "with feedback proves the send only (partial), "
+    "census works needs one successful transfer -- "
+    "at +5 plan repeat attempts, fresh target items",
+    "5. abort legs: target turns hostile (extract "
+    "inventory before any respawn noise); no queue "
+    "witness at all (untrained/range gate -- back "
+    "to staging, do not retry blind)",
+]
+
+STORE_IDENTIFY_FIRE_ORDER = [
+    "0. fresh unidentified item on the seat (do not "
+    "reuse the lore-leg item; spares from that leg "
+    "stay Identified=0), record item oid and gold "
+    "baseline from the saved .bic -- no tool reads "
+    "own gold or the Identified flag",
+    "1. store open server-side (script/dialog; no "
+    "client open verb), seat gold above the fee; "
+    "baseline player_inventory {action: read, "
+    "refresh: true}",
+    "2. fire player_store {action: identify, "
+    "item_id: item_oid} once (wire 7/7, "
+    "fire-and-forget, no pinned reply); capture any "
+    "(5,1)/(18,x) traffic raw for a future "
+    "store_identify_witnessed",
+    "3. post inventory read (name flip is a hint, "
+    "not the witness); pass = Identified 0->1 and "
+    "gold down by the fee in the saved .bic after "
+    "logout; silent no-flip legs: store not open, "
+    "insufficient gold, already identified, "
+    "wrong oid -- change one variable per retry",
+]
+
+
 if __name__ == "__main__":
     validate_trap_rig()
     validate_wizard_rig()
@@ -457,6 +581,7 @@ if __name__ == "__main__":
     print("wizard rig spec ok:", WIZARD_RIG["fixture"],
           "known L1", WIZARD_RIG["known_l1"])
     print("rogue rig spec ok:", ROGUE_RIG["fixture"],
-          "open lock total", open_lock_total())
+          "open lock total", open_lock_total(),
+          "pickpocket total", pickpocket_total())
     print("set leg:", set_trap_call(0.0, 0.0, 0.0))
     print("counterspell:", counterspell_toggle(12345))
