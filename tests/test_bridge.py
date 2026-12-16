@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..",
                                 "src"))
 
 from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
-from nwn_dm_mcp.server import TOOLS, ToolError, tool_give, tool_inspect  # noqa: E402
+from nwn_dm_mcp.server import TOOLS, ToolError, tool_freeze, tool_give, tool_inspect  # noqa: E402
 
 EXPECTED_COLS = ["id", "created_at", "actor_tag", "action",
                  "target_tag", "location", "message", "param",
@@ -117,6 +117,43 @@ def main():
             else:
                 raise AssertionError(f"tool_give accepted {bad!r}")
         assert "dm_give" in [t["name"] for t in TOOLS]
+        # dm_freeze param validation: the consumer hard-refuses
+        # a non-numeric or negative duration ("bad duration",
+        # DoDmFreeze) before touching state; refuse before
+        # enqueue so no doomed row is minted (#90).
+        for bad_param in ("abc", "5s", "-5", "-0.5", "+5",
+                          "1e3", " 5", "-", ".", "1.2.3",
+                          30, 0, True, ["5"]):
+            try:
+                tool_freeze({"target_tag": "boss_01",
+                             "param": bad_param})
+            except ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"tool_freeze accepted param {bad_param!r}")
+        # Legal durations queue verbatim: omitted/empty =
+        # indefinite, '0'/'-0' = unfreeze (StringToFloat("-0")
+        # is 0.0, not < 0), positive = seconds.
+        os.environ["NWN_BRIDGE_DB"] = path
+        try:
+            for good_param in (None, "", "0", "-0", "30",
+                               "1.5", ".5", "5."):
+                args = {"target_tag": "boss_01"}
+                if good_param is not None:
+                    args["param"] = good_param
+                res = tool_freeze(args)
+                assert res["isError"] is False, (good_param, res)
+        finally:
+            del os.environ["NWN_BRIDGE_DB"]
+        conn3 = sqlite3.connect(path)
+        freeze_params = [r[0] for r in conn3.execute(
+            "SELECT param FROM bridge_action_queue"
+            " WHERE action = 'freeze' ORDER BY id")]
+        # Leading None is the row-shape freeze row above.
+        assert freeze_params == [None, None, "", "0", "-0",
+                                 "30", "1.5", ".5",
+                                 "5."], freeze_params
         print("bridge row-shape test: PASS "
               f"(5 rows, ids {sorted(ids.values())}, "
               "dm_give validation ok)")
