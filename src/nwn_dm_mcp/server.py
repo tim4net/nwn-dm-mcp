@@ -108,7 +108,9 @@ def _configure_seat_events(session, prefix, args, seat_default,
     Reconfigures on every connect, so a reconnect picks up
     the current configuration; with no events file the
     session is explicitly detached."""
-    path = args.get("events_file") or _env(f"{prefix}_EVENTS_FILE")
+    path = _str_arg(args, "events_file",
+                    "connect") \
+        or _env(f"{prefix}_EVENTS_FILE")
     if not path:
         session.configure_events(None, None)
         return None
@@ -121,17 +123,18 @@ def _configure_seat_events(session, prefix, args, seat_default,
             always_channels=(DM_ALWAYS_CHANNELS if dm
                              else PLAYER_ALWAYS_CHANNELS))
     own = tuple(n.strip() for n in
-                (args.get("own_names")
+                (_str_arg(args, "own_names", "connect")
                  or _env(f"{prefix}_OWN_NAMES") or "")
                 .split(",") if n.strip()) or config.own_names
     mentions = tuple(
         n.strip() for n in
-        (args.get("mention_names")
+        (_str_arg(args, "mention_names", "connect")
          or _env(f"{prefix}_MENTION_NAMES") or "")
         .split(",") if n.strip()) or config.mention_names \
         or own
     config = SeatEventConfig(
-        seat=args.get("seat_name") or config.seat,
+        seat=_str_arg(args, "seat_name", "connect")
+        or config.seat,
         own_names=own, mention_names=mentions,
         always_channels=config.always_channels,
         mention=config.mention,
@@ -159,19 +162,28 @@ def _text(s, is_error=False):
 
 
 def tool_connect(args):
-    host = args.get("host") or _env("NWN_DM_HOST")
+    host = _str_arg(args, "host", "dm_connect") \
+        or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' argument "
                         "or set NWN_DM_HOST")
-    port = int(args.get("port") or _env("NWN_DM_PORT") or 5122)
-    account = args.get("account") or _env("NWN_ACCOUNT") or "dm"
-    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    port = _connect_port(args, "dm_connect",
+                         _env("NWN_DM_PORT"))
+    account = _str_arg(args, "account", "dm_connect") \
+        or _env("NWN_ACCOUNT") or "dm"
+    public_id = _str_arg(args, "public_id", "dm_connect") \
+        or _env("NWN_PUBLIC_ID")
+    in_world_timeout = _connect_timeout(
+        args, "dm_connect", "NWN_IN_WORLD_TIMEOUT", 25.0)
+    character = _str_arg(args, "character", "dm_connect") \
+        or _env("NWN_DM_CHARACTER")
     if not public_id:
         raise ToolError("no public CD key id: pass 'public_id' or "
                         "set NWN_PUBLIC_ID (it is public "
                         "information, broadcast in cleartext polls)")
     pass_file = os.path.expanduser(
-        args.get("password_file") or _env("NWN_DM_PASS_FILE")
+        _str_arg(args, "password_file", "dm_connect")
+        or _env("NWN_DM_PASS_FILE")
         or "~/.nwn-dm-pass")
     try:
         with open(pass_file) as f:
@@ -184,13 +196,15 @@ def tool_connect(args):
                         "the server silently drops passwordless "
                         "logins")
     cdkey_ini = os.path.expanduser(
-        args.get("cdkey_ini") or _env("NWN_CDKEY_INI")
+        _str_arg(args, "cdkey_ini", "connect")
+        or _env("NWN_CDKEY_INI")
         or "~/.local/share/Neverwinter Nights/cdkey.ini")
     try:
         cdkey = load_cdkey_token(cdkey_ini)
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
-    flood_file = args.get("flood_file") or _env("NWN_FLOOD_FILE")
+    flood_file = _str_arg(args, "flood_file", "connect") \
+        or _env("NWN_FLOOD_FILE")
     if not flood_file:
         raise ToolError(
             "no settings-flood file: pass 'flood_file' or set "
@@ -204,23 +218,16 @@ def tool_connect(args):
                             if ln.strip()]
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot read flood file {flood_file}: {e}")
-    bridge_db = args.get("bridge_db") or _env("NWN_BRIDGE_DB")
+    bridge_db = _str_arg(args, "bridge_db", "dm_connect") \
+        or _env("NWN_BRIDGE_DB")
     if bridge_db:
         CTX.bridge_db = bridge_db
-    try:
-        in_world_timeout = float(
-            args.get("in_world_timeout")
-            or _env("NWN_IN_WORLD_TIMEOUT") or 25.0)
-    except (TypeError, ValueError):
-        raise ToolError("in_world_timeout must be a number of "
-                        "seconds")
     try:
         hydrogen.load()
     except Exception as e:
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
-    character = args.get("character") or _env("NWN_DM_CHARACTER")
     if not character:
         # Fail fast, before the login: the DM vault list is
         # empty by construction on this build, so without a
@@ -319,12 +326,14 @@ def tool_status(args):
 
 def tool_who(args):
     st = CTX.session.status()
-    host = args.get("host") or st["host"] or _env("NWN_DM_HOST")
-    port = int(args.get("port") or st["port"]
-               or _env("NWN_DM_PORT") or 5122)
-    account = args.get("account") or st["account"] \
-        or _env("NWN_ACCOUNT") or "dm"
-    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID") or ""
+    host = _str_arg(args, "host", "dm_who") or st["host"] \
+        or _env("NWN_DM_HOST")
+    port = _connect_port(args, "dm_who", st["port"],
+                         _env("NWN_DM_PORT"))
+    account = _str_arg(args, "account", "dm_who") \
+        or st["account"] or _env("NWN_ACCOUNT") or "dm"
+    public_id = _str_arg(args, "public_id", "dm_who") \
+        or _env("NWN_PUBLIC_ID") or ""
     lines = []
     polled = None
     if host:
@@ -920,13 +929,15 @@ def _load_cdkey_and_flood(args):
     """Shared cdkey.ini + settings-flood loading for connect
     tools (same sources and errors as tool_connect)."""
     cdkey_ini = os.path.expanduser(
-        args.get("cdkey_ini") or _env("NWN_CDKEY_INI")
+        _str_arg(args, "cdkey_ini", "connect")
+        or _env("NWN_CDKEY_INI")
         or "~/.local/share/Neverwinter Nights/cdkey.ini")
     try:
         cdkey = load_cdkey_token(cdkey_ini)
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
-    flood_file = args.get("flood_file") or _env("NWN_FLOOD_FILE")
+    flood_file = _str_arg(args, "flood_file", "connect") \
+        or _env("NWN_FLOOD_FILE")
     if not flood_file:
         raise ToolError(
             "no settings-flood file: pass 'flood_file' or set "
@@ -962,23 +973,33 @@ def _player_world_config(args, account, charname):
     Returns a dict, or None when no world DB is configured
     (placement + bridge movement are then unavailable and
     the seat behaves as it did before they existed)."""
-    db = args.get("world_db") or _env("NWN_PLAYER_WORLD_DB")
+    db = _str_arg(args, "world_db", "player_connect") \
+        or _env("NWN_PLAYER_WORLD_DB")
     if not db:
         return None
-    try:
-        entry_x = float(args.get("entry_x")
-                        or _env("NWN_PLAYER_ENTRY_X") or 54.0)
-        entry_y = float(args.get("entry_y")
-                        or _env("NWN_PLAYER_ENTRY_Y") or 34.0)
-    except (TypeError, ValueError):
-        raise ToolError("entry_x / entry_y must be numbers")
+    # entry coords seed the placement record: bool
+    # was 1.0 m, an explicit 0 silently became the
+    # default entry point, nan/inf seeded a point
+    # no area contains. 0 is a real coordinate.
+    entry_x = _finite_arg(
+        {"entry_x": args.get("entry_x")
+         if args.get("entry_x") not in (None, "")
+         else _env("NWN_PLAYER_ENTRY_X")},
+        "entry_x", "player_connect", default=54.0)
+    entry_y = _finite_arg(
+        {"entry_y": args.get("entry_y")
+         if args.get("entry_y") not in (None, "")
+         else _env("NWN_PLAYER_ENTRY_Y")},
+        "entry_y", "player_connect", default=34.0)
     return {
         "db": os.path.expanduser(db),
         "account": account,
         "charname": charname,
-        "bridge_tag": args.get("bridge_tag")
+        "bridge_tag": _str_arg(args, "bridge_tag",
+                               "player_connect")
         or _env("NWN_PLAYER_BRIDGE_TAG"),
-        "entry_area": args.get("entry_area")
+        "entry_area": _str_arg(args, "entry_area",
+                               "player_connect")
         or _env("NWN_PLAYER_ENTRY_AREA") or "dmfi_start_area",
         "entry_x": entry_x,
         "entry_y": entry_y,
@@ -1149,13 +1170,20 @@ def _bridge_row(db_path, row_id):
 
 
 def tool_player_connect(args):
-    host = args.get("host") or _env("NWN_DM_HOST")
+    host = _str_arg(args, "host", "player_connect") \
+        or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' argument "
                         "or set NWN_DM_HOST")
-    port = int(args.get("port") or _env("NWN_DM_PORT") or 5122)
-    account = args.get("account") or _env("NWN_ACCOUNT") or "player"
-    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    port = _connect_port(args, "player_connect",
+                         _env("NWN_DM_PORT"))
+    account = _str_arg(args, "account", "player_connect") \
+        or _env("NWN_ACCOUNT") or "player"
+    public_id = _str_arg(args, "public_id", "player_connect") \
+        or _env("NWN_PUBLIC_ID")
+    in_world_timeout = _connect_timeout(
+        args, "player_connect", "NWN_IN_WORLD_TIMEOUT", 25.0)
+    character = _str_arg(args, "character", "player_connect")
     if not public_id:
         raise ToolError("no public CD key id: pass 'public_id' or "
                         "set NWN_PUBLIC_ID (it is public "
@@ -1164,7 +1192,8 @@ def tool_player_connect(args):
     # no player password set): no file is required, unlike the
     # DM login. A file is read only when one is named.
     password = ""
-    pass_file = args.get("password_file") \
+    pass_file = _str_arg(args, "password_file",
+                         "player_connect") \
         or _env("NWN_PLAYER_PASS_FILE")
     if pass_file:
         pass_file = os.path.expanduser(pass_file)
@@ -1175,13 +1204,6 @@ def tool_player_connect(args):
             raise ToolError(f"cannot read player password file "
                             f"{pass_file}: {e.strerror or e}")
     cdkey, flood_frames = _load_cdkey_and_flood(args)
-    try:
-        in_world_timeout = float(
-            args.get("in_world_timeout")
-            or _env("NWN_IN_WORLD_TIMEOUT") or 25.0)
-    except (TypeError, ValueError):
-        raise ToolError("in_world_timeout must be a number of "
-                        "seconds")
     try:
         hydrogen.load()
     except Exception as e:
@@ -1194,7 +1216,7 @@ def tool_player_connect(args):
         st = CTX.player.connect(
             host, port, account, public_id, password, cdkey,
             flood_frames, in_world_timeout=in_world_timeout,
-            character=args.get("character"))
+            character=character)
     except SessionError as e:
         raise ToolError(str(e))
     lines = [
@@ -1277,7 +1299,7 @@ def tool_player_create(args):
     Connection arguments mirror player_connect's; the
     character file is 'bic_file', a path on the driver
     host."""
-    bic_file = args.get("bic_file")
+    bic_file = _str_arg(args, "bic_file", "player_create")
     if not bic_file:
         raise ToolError("player_create needs 'bic_file': "
                         "the path of the .bic to upload")
@@ -1291,20 +1313,25 @@ def tool_player_create(args):
     if len(bic) < 100:
         raise ToolError(f"bic file {bic_file} is only "
                         f"{len(bic)} bytes - not a character")
-    host = args.get("host") or _env("NWN_DM_HOST")
+    host = _str_arg(args, "host", "player_create") \
+        or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' "
                         "argument or set NWN_DM_HOST")
-    port = int(args.get("port") or _env("NWN_DM_PORT")
-               or 5122)
-    account = args.get("account") or _env("NWN_ACCOUNT") \
-        or "player"
-    public_id = args.get("public_id") or _env("NWN_PUBLIC_ID")
+    port = _connect_port(args, "player_create",
+                         _env("NWN_DM_PORT"))
+    account = _str_arg(args, "account", "player_create") \
+        or _env("NWN_ACCOUNT") or "player"
+    public_id = _str_arg(args, "public_id", "player_create") \
+        or _env("NWN_PUBLIC_ID")
+    in_world_timeout = _connect_timeout(
+        args, "player_create", "NWN_IN_WORLD_TIMEOUT", 60.0)
     if not public_id:
         raise ToolError("no public CD key id: pass "
                         "'public_id' or set NWN_PUBLIC_ID")
     password = ""
-    pass_file = args.get("password_file") \
+    pass_file = _str_arg(args, "password_file",
+                         "player_create") \
         or _env("NWN_PLAYER_PASS_FILE")
     if pass_file:
         pass_file = os.path.expanduser(pass_file)
@@ -1316,13 +1343,6 @@ def tool_player_create(args):
                             f"file {pass_file}: "
                             f"{e.strerror or e}")
     cdkey, flood_frames = _load_cdkey_and_flood(args)
-    try:
-        in_world_timeout = float(
-            args.get("in_world_timeout")
-            or _env("NWN_IN_WORLD_TIMEOUT") or 60.0)
-    except (TypeError, ValueError):
-        raise ToolError("in_world_timeout must be a number "
-                        "of seconds")
     try:
         hydrogen.load()
     except Exception as e:
@@ -2015,6 +2035,66 @@ def _finite_arg(args, key, tool, default=None,
     return out
 
 
+def _str_arg(args, key, tool):
+    # Connect-family string fields: a non-string
+    # truthy value (123, [], True) flowed into
+    # expanduser/open/socket and raised bare
+    # TypeError outside the tool wrap, or logged
+    # in as a coerced account/host. Missing and
+    # empty string keep the env/default fallback
+    # chain the connect tools have always had.
+    value = args.get(key)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ToolError(
+            f"{tool} {key!r} must be a string, "
+            f"got {value!r}")
+    return value
+
+
+def _connect_port(args, tool, *fallbacks):
+    # port: bare int() turned True into port 1,
+    # truncated 5122.9, silently defaulted 0, and
+    # passed 70000/-1 to the socket. Numeric
+    # strings (env config) stay legal.
+    raw = args.get("port")
+    if raw is None or raw == "":
+        raw = next((f for f in fallbacks
+                    if f is not None and f != ""), 5122)
+    return _int_value(raw, f"{tool} port", 1, 65535)
+
+
+def _connect_timeout(args, tool, env_name, default):
+    # in_world_timeout: float(... or default)
+    # turned True into 1.0 s, silently defaulted
+    # an explicit 0, and let nan/inf park the
+    # login wait forever. Numeric strings (env
+    # config) stay legal; must be finite > 0.
+    raw = args.get("in_world_timeout")
+    if raw is None or raw == "":
+        raw = _env(env_name) or default
+    if isinstance(raw, bool):
+        raise ToolError(
+            f"{tool} in_world_timeout must be a "
+            f"finite number of seconds > 0, "
+            f"got {raw!r}")
+    try:
+        out = float(raw)
+    except (TypeError, ValueError):
+        raise ToolError(
+            f"{tool} in_world_timeout must be a "
+            f"finite number of seconds > 0, "
+            f"got {raw!r}")
+    if out != out or out in (float("inf"),
+                             float("-inf")) or out <= 0:
+        raise ToolError(
+            f"{tool} in_world_timeout must be a "
+            f"finite number of seconds > 0, "
+            f"got {raw!r}")
+    return out
+
+
 def _position_arg(args, tool):
     # Cast ground point: a string position iterated
     # per character ("123" became (1.0, 2.0, 3.0)),
@@ -2556,7 +2636,9 @@ def tool_player_trade(args):
 def tool_player_use(args):
     oid = _tail_oid(args, "player_use")
     form_given = args.get("form") is not None
-    form = args.get("form") or "left_click"
+    # form=[] / "" / 0 / False silently defaulted
+    # to left_click via `or`; only omission does.
+    form = args.get("form") if form_given else "left_click"
     if not isinstance(form, str) \
             or form not in _USE_FORMS:
         raise ToolError("'form' must be one of left_click "

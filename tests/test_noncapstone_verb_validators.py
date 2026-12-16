@@ -44,7 +44,9 @@ class Stub:
                 "word": 0, "byte1": 0, "byte2": 1,
                 "sends": 1, "object_id": 7,
                 "target": (1.0, 2.0, 0.0), "slices": 1,
-                "begin_reply": None, "events": []}
+                "begin_reply": None, "events": [],
+                "from": (0.0, 0.0, 0.0),
+                "bridge_row": 1}
 
     def __getattr__(self, name):
         if name.startswith("__"):
