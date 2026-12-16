@@ -180,6 +180,13 @@ class Daemon:
                     msg = json.loads(line)
                 except ValueError:
                     continue
+                if not isinstance(msg, dict):
+                    # A valid-JSON non-object line crashed
+                    # msg.get into the outer except, which
+                    # marks the server dead and exits the
+                    # serving daemon - one stray line
+                    # killed the seat driver.
+                    continue
                 mid = msg.get("id")
                 with self.lock:
                     slot = self.responses.get(mid)
@@ -200,6 +207,9 @@ class Daemon:
             os._exit(0)
 
     def request(self, msg, wait=True):
+        if not isinstance(msg, dict):
+            raise DriverError(
+                "rpc message must be a JSON object")
         if self.dead:
             raise DriverError(self.dead)
         data = (json.dumps(msg) + "\n").encode()
@@ -230,7 +240,21 @@ class Daemon:
         return buf[0]
 
     def call_tool(self, name, args):
-        args = dict(args or {})
+        # dict(args or {}) coerced falsy non-dict args
+        # ([], False, 0, "") to {} and EXECUTED the
+        # tool with no args, and dict() turned a
+        # list of pairs into an arguments object -
+        # both before server.py could refuse the
+        # shape (the PR #172 envelope trap, one layer
+        # out). Only omission/None is the empty form.
+        if args is None:
+            args = {}
+        if not isinstance(name, str) or \
+                not isinstance(args, dict):
+            raise DriverError(
+                "call needs a string tool name and an "
+                "args object")
+        args = dict(args)
         if name == "dm_connect" and "bridge_db" not in args:
             port = str(args.get("port")
                        or self.cfg.get("default_port", 5122))
@@ -310,11 +334,17 @@ class Daemon:
                     break
                 data += chunk
             req = json.loads(data.decode())
+            if not isinstance(req, dict):
+                raise DriverError(
+                    "request must be a JSON object")
             op = req.get("op")
             if op == "call":
                 resp = self.call_tool(req["name"], req.get("args"))
             elif op == "rpc":
                 msg = req["message"]
+                if not isinstance(msg, dict):
+                    raise DriverError(
+                        "rpc message must be a JSON object")
                 resp = self.request(msg, wait=("id" in msg))
                 if resp is None:
                     resp = {}
@@ -431,9 +461,15 @@ def ensure_daemon(cfg):
 
 
 def tool_text(resp):
+    if not isinstance(resp, dict):
+        return f"malformed driver response: {resp!r}", True
     result = resp.get("result") or {}
-    parts = [c.get("text", "") for c in result.get("content", [])
-             if c.get("type") == "text"]
+    if not isinstance(result, dict):
+        return f"malformed driver response: {resp!r}", True
+    parts = [c.get("text", "")
+             for c in result.get("content", [])
+             if isinstance(c, dict)
+             and c.get("type") == "text"]
     return "\n".join(parts), bool(result.get("isError"))
 
 
