@@ -3733,6 +3733,25 @@ def tool_give(args):
 def tool_freeze(args):
     if not args.get("target_tag"):
         raise ToolError("dm_freeze needs 'target_tag'")
+    # Param is the duration contract: empty/omitted = indefinite,
+    # '0' = unfreeze, positive number = seconds. Anything else
+    # the consumer hard-refuses as "bad duration" (DoDmFreeze,
+    # rgx_bridge_dm.nss: IsNumericString + StringToFloat >= 0)
+    # before touching state, so queueing one only mints a row
+    # that can never land 'done' (#90). Refuse here instead,
+    # like the dm_inspect nth check. A non-string param is the
+    # same doomed row with a type error deferred to the
+    # consumer; the schema declares param a string.
+    param = args.get("param")
+    if param is not None and param != "":
+        if not isinstance(param, str) \
+                or not _is_numeric_string(param) \
+                or float(param) < 0:
+            raise ToolError(
+                "dm_freeze 'param' must be empty (indefinite), "
+                "'0' (unfreeze), or a positive number of "
+                "seconds (the consumer refuses any other "
+                f"duration outright); got {param!r}")
     return _bridge_enqueue("freeze", {
         "actor_tag": args.get("actor_tag", ""),
         "target_tag": args["target_tag"],
