@@ -149,8 +149,13 @@ Login B — memorize-fresh rule, control then treatment:
 
 - Both logins pass as written: cast flips partial->works as a
   documented contract (tool-side 20 s settle + flags=1 form +
-  memorize-fresh rule), census 36/13 -> 37/12 in the flip PR,
-  recount arithmetic stated there, contract stated in the census
+  memorize-fresh rule). This flip moves one row
+  partial->works; the resulting census depends on any other
+  flips landed in the same window (from the 36/13 floor:
+  36/13 -> 37/12 if this flip lands alone, 37/12 -> 38/11 if
+  it is the second flip in the window, and so on
+  cumulatively, order-independent). Recount arithmetic is
+  stated in the flip PR, contract stated in the census
   row replacing "settle-wait only".
 - Login A passes, login B treatment fails: row stays PARTIAL,
   narrowed in census to the memorize-rule spells; settle contract
