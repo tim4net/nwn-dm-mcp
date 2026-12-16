@@ -95,6 +95,7 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_party_invite, build_party_list,
                        build_party_remove, build_party_transfer,
                        build_player_bnvs, build_player_chat,
+                       build_player_quickchat,
                        bnvs_strings, bnvs_strings_player,
                        frame_checksum,
                        parse_bncr, parse_bnvr,
@@ -3281,6 +3282,15 @@ class PlayerSession(DMSession):
         (party_snapshot) witnesses the formed party."""
         self._check_in_world("send party chat")
         self._raw_queue.put(build_party_chat(text))
+
+    def quickchat(self, voice_id: int):
+        """Send a QuickChat voice line (wire (22, 0)).
+        Desk-built per docs/quickchat-builder-spec.md;
+        NOT live-verified - Leg B observer witness
+        pending (#129). Id range is enforced at the
+        tool layer; the builder guards the WORD."""
+        self._check_in_world("send quickchat")
+        self._raw_queue.put(build_player_quickchat(voice_id))
 
     def shout(self, text: str):
         """Send a shout (wire (9, 2)). The server delivers
