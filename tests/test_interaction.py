@@ -22,9 +22,10 @@ sys.path.insert(0, os.path.join(
     "src"))
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
-    USE_BIT_CLOSE_INVENTORY, USE_BIT_LEFT_CLICK,
-    build_input_attack, build_input_change_door_state,
-    build_input_examine, build_input_use_object,
+    USE_FORM_CLOSE_INVENTORY, USE_FORM_LEFT_CLICK,
+    USE_FORM_RADIAL, build_input_attack,
+    build_input_change_door_state, build_input_examine,
+    build_input_use_object, fragment_byte,
     parse_examine_reply)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
@@ -56,17 +57,25 @@ def main():
     assert m[7:11] == struct.pack("<I", OID), m.hex()
     assert m[11] == 0x00 and len(m) == 12, m.hex()
 
-    # UseObject (6, 0x0B): OBJECTID + bit byte; the named
-    # masks are the ReadBOOL cursor positions (close first).
-    assert USE_BIT_CLOSE_INVENTORY == 0x80
-    assert USE_BIT_LEFT_CLICK == 0x40
-    for bits in (0x00, 0x40, 0x80, 0xC0):
+    # UseObject (6, 0x0B): OBJECTID + fragment byte; the
+    # named forms are fragment_byte([close, left]) (#11).
+    # The pre-fragment bytes 0x00/0x40/0x80 read back
+    # both-BOOLs-false and 0xC0 bails on underflow, which
+    # is exactly the probe pattern that filed #11.
+    assert USE_FORM_RADIAL == fragment_byte([False, False])
+    assert USE_FORM_LEFT_CLICK == fragment_byte([False, True])
+    assert USE_FORM_CLOSE_INVENTORY == \
+        fragment_byte([True, False])
+    assert (USE_FORM_RADIAL, USE_FORM_LEFT_CLICK,
+            USE_FORM_CLOSE_INVENTORY) == (0xA0, 0xA8, 0xB0)
+    for bits in (USE_FORM_RADIAL, USE_FORM_LEFT_CLICK,
+                 USE_FORM_CLOSE_INVENTORY):
         m = build_input_use_object(OID, bits)
         check_message(m, 0x06, 0x0B)
         assert m[7:11] == struct.pack("<I", OID), m.hex()
         assert m[11] == bits and len(m) == 12, m.hex()
     m = build_input_use_object(OID)
-    assert m[11] == USE_BIT_LEFT_CLICK, m.hex()
+    assert m[11] == USE_FORM_LEFT_CLICK, m.hex()
 
     # ChangeDoorState (6, 3): OBJECTID + WORD + zero byte.
     m = build_input_change_door_state(OID, 2)
@@ -106,12 +115,13 @@ def main():
     s.state = "in-world"
     s.attack(OID)
     s.examine(OID)
-    s.use_object(OID, 0xC0)
+    s.use_object(OID, USE_FORM_RADIAL)
     s.change_door_state(OID, 1)
     q = [s._raw_queue.get_nowait() for _ in range(4)]
     assert q[0] == build_input_attack(OID), q[0].hex()
     assert q[1] == build_input_examine(OID), q[1].hex()
-    assert q[2] == build_input_use_object(OID, 0xC0), q[2].hex()
+    assert q[2] == build_input_use_object(
+        OID, USE_FORM_RADIAL), q[2].hex()
     assert q[3] == build_input_change_door_state(OID, 1), \
         q[3].hex()
 

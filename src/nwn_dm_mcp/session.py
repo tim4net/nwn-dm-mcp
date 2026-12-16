@@ -82,6 +82,8 @@ from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        build_input_lock_object,
                        build_input_toggle_mode,
                        build_input_unlock_object,
+                       USE_FORM_CLOSE_INVENTORY,
+                       USE_FORM_LEFT_CLICK, USE_FORM_RADIAL,
                        build_input_use_feat,
                        build_input_use_object,
                        build_input_use_skill,
@@ -3624,24 +3626,25 @@ class PlayerSession(DMSession):
                 "kinds": res["kinds"],
                 "elapsed_s": res["elapsed_s"]}
 
-    def use_object(self, object_id: int, bit_byte: int = 0x40):
+    def use_object(self, object_id: int,
+                   bit_byte: int = USE_FORM_LEFT_CLICK):
         """Use a world object (wire (6, 0x0B); INTERACT.md).
         The server queues AddUseObjectAction: the creature
         walks to the object and fires its used/open
         behaviour (placeable OnUsed, door open - NOT
         creature conversations; that is dialog(),
-        pass 15). bit_byte carries the two ReadBOOLs -
-        close_inventory at mask 0x80, left_click at mask
-        0x40; the default 0x40 is the plain GUI left-click.
-        There is no direct reply frame; witness the effect
-        (dialog frames, the object stream, the location
-        record)."""
+        pass 15). bit_byte is the fragment byte carrying
+        the two ReadBOOLs (close_inventory, then
+        left_click); the default USE_FORM_LEFT_CLICK
+        (0xA8) is the plain GUI left-click. There is no
+        direct reply frame; witness the effect (dialog
+        frames, the object stream, the location record)."""
         self._check_in_world("use an object")
         self._raw_queue.put(
             build_input_use_object(object_id, bit_byte))
 
     def use_object_witnessed(self, object_id: int,
-                             bit_byte: int = 0x40,
+                             bit_byte: int = USE_FORM_LEFT_CLICK,
                              timeout: float = 4.0) -> dict:
         """Use a world object and watch for the queue
         witness (INTERACT.md pass 3): an accepted
@@ -3651,14 +3654,15 @@ class PlayerSession(DMSession):
         bool, "witness": {"actor_oid", "mask", "age_s"}
         or None, "elapsed_s", "bit_byte"}.
 
-        bit_byte is restricted to the three forms the
-        probes proved queue the action - 0x40 (plain
-        left-click, the default), 0x00 (radial-style),
-        0x80 (close_inventory only). 0xC0 (both bits) is
-        refused outright: it takes the handler's
-        close-inventory branch and queues nothing
-        (INTERACT.md pass 3), so no caller of this
-        method can produce it.
+        bit_byte is restricted to the three named forms
+        - USE_FORM_LEFT_CLICK 0xA8 (the default),
+        USE_FORM_RADIAL 0xA0, USE_FORM_CLOSE_INVENTORY
+        0xB0. The both-BOOLs form 0xB8 is well-formed
+        under the fragment model but unprobed, and the
+        pre-fragment bytes (0x00 / 0x40 / 0x80 / 0xC0)
+        are refused outright: they read both-BOOLs-false
+        or bail on underflow (#11), so no caller of this
+        method can produce them.
 
         No witness is NOT proof of failure: queue
         acceptance is server-side, and the action-state
@@ -3667,12 +3671,15 @@ class PlayerSession(DMSession):
         the stream does not track may land silently.
         Witness the effect instead (the object's
         behaviour, dialog frames, the location record)."""
-        if bit_byte not in (0x00, 0x40, 0x80):
+        if bit_byte not in (USE_FORM_RADIAL,
+                            USE_FORM_LEFT_CLICK,
+                            USE_FORM_CLOSE_INVENTORY):
             raise ValueError(
                 f"bit_byte 0x{bit_byte & 0xFF:02x} is not a "
-                "proven use form (0x00 / 0x40 / 0x80); "
-                "0xC0 in particular queues nothing - see "
-                "INTERACT.md pass 3")
+                "named use form (0xa0 radial / 0xa8 "
+                "left_click / 0xb0 close_inventory); the "
+                "pre-fragment bytes read both-BOOLs-false "
+                "or bail on underflow - see #11")
         self._check_in_world("use an object")
         own = self._own_object_id()
         target = object_id & 0x7FFFFFFF

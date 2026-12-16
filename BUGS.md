@@ -73,13 +73,21 @@ GAP = not built / not deployed.
    and it was not a protocol-seat cast. Clean proof still owed: protocol
    seat casts, then rest, then logout + vault witness. NOTE: Lueur has
    no Mage Armor memorized now — a re-run needs a rest first.
-6. **Use left_click discrimination — UNPROVEN.** Bit bytes 0x40, 0x00 and
-   0x80 each queue a Use (mask-0x42 action-state record naming the
-   target); 0xC0 takes the close-inventory branch and queues nothing.
-   Which of 0x40 / 0x00 truly carries left_click is unpinned — the
-   distinguishing witness is the CScriptEvent 0x2a on a scripted target.
-   The bridge `inspect` verb (packed in the staged window module) buys
-   the Heroes' Stone oid for that test.
+6. **Use left_click discrimination — FIXED desk-side 2026-12-15 (#11),
+   live 0x2a witness owed.** The old bit bytes were never BOOLs: under
+   the fragment model (INTERACT.md gui-open pass, 2026-12-11) the
+   trailing byte's top 3 bits are a bit-count header and the BOOLs
+   follow from mask 0x10, so 0x40 / 0x00 / 0x80 all read
+   both-BOOLs-false (hence identical queueing) and 0xC0 declared
+   count 6 against a 5-bit cursor and bailed on underflow (hence
+   queueing nothing). Handler read order (pass 11: close_inventory
+   first, left_click second, second==1 → CScriptEvent 0x2a) plus the
+   fragment encoding pin the forms: radial 0xA0, left_click 0xA8,
+   close_inventory 0xB0 (`USE_FORM_*` in protocol.py; tool/session
+   refuse every other byte, including the well-formed but unprobed
+   both-BOOLs 0xB8). Remaining: one live left_click Use on a scripted
+   target witnessing the 0x2a click event (and 0xB8 queueing) at a
+   free seat.
 7. **ChangeDoorState (6,0x03) — CLOSED 2026-12-11.** WORD 21 (0x15)
    queues AddOpenDoorAction, every other value AddCloseDoorAction
    (handler cmp $0x15); live-proven on merchants door 0x1989

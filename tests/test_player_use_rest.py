@@ -8,13 +8,15 @@ creature's (5, 1) UpdateObject mask 0x42 whose 0x40
 group embeds the used target's wire oid.
 
 Pins, in order:
-  - the tool defaults to the left_click form (0x40)
-    and maps radial / close_inventory to 0x00 / 0x80;
-  - the 0xC0 both-bits form is unreachable: a raw
-    bit_byte of 0xC0 (or any unproven byte) is refused
+  - the tool defaults to the left_click fragment form
+    (0xa8) and maps radial / close_inventory to
+    0xa0 / 0xb0 (#11);
+  - every other byte is unreachable: a raw bit_byte
+    of 0xb8 (both BOOLs, unprobed), 0xc0, or any
+    pre-fragment byte (0x00 / 0x40 / 0x80) is refused
     before the session is touched, a bogus form name
     is refused, form/bit_byte disagreement is refused,
-    and the session method itself raises on 0xC0
+    and the session method itself raises on 0xc0
     without queueing anything;
   - the witness text is honest both ways (witness
     reported when the action-state record lands; "not
@@ -63,7 +65,7 @@ class StubPlayer:
             "witnessed": True,
             "witness": {"actor_oid": ACTOR, "mask": 0x42,
                         "age_s": 0.1},
-            "elapsed_s": 0.2, "bit_byte": 0x40}
+            "elapsed_s": 0.2, "bit_byte": 0xA8}
         self.texts = []
         self.texts_after_rest = None
 
@@ -108,7 +110,7 @@ def main():
     # ---- tool level (stub session)
     def t_default(stub):
         out = server.tool_player_use({"object_id": TARGET})
-        assert stub.use_calls == [(TARGET, 0x40, 4.0)], \
+        assert stub.use_calls == [(TARGET, 0xA8, 4.0)], \
             stub.use_calls
         text = out["content"][0]["text"]
         assert "Queue witness" in text, text
@@ -121,15 +123,15 @@ def main():
         server.tool_player_use({"object_id": TARGET,
                                 "form": "close_inventory"})
         server.tool_player_use({"object_id": TARGET,
-                                "bit_byte": 0x80})
+                                "bit_byte": 0xB0})
         assert [c[1] for c in stub.use_calls] == \
-            [0x00, 0x80, 0x80], stub.use_calls
+            [0xA0, 0xB0, 0xB0], stub.use_calls
     with_stub(t_forms)
 
     def t_no_witness(stub):
         stub.use_result = {"witnessed": False,
                            "witness": None, "elapsed_s": 4.0,
-                           "bit_byte": 0x40}
+                           "bit_byte": 0xA8}
         out = server.tool_player_use({"object_id": TARGET,
                                       "timeout": 0.5})
         text = out["content"][0]["text"]
@@ -137,16 +139,18 @@ def main():
     with_stub(t_no_witness)
 
     def t_guards(stub):
-        # 0xC0 and every other unproven byte are refused
-        # before the session is touched.
-        for bad in (0xC0, 0x01, 0xFF, -1):
+        # 0xB8, the pre-fragment bytes, and every other
+        # unnamed byte are refused before the session
+        # is touched.
+        for bad in (0xB8, 0xC0, 0x00, 0x40, 0x80,
+                    0x01, 0xFF, -1):
             expect_tool_error({"object_id": TARGET,
                                "bit_byte": bad})
         expect_tool_error({"object_id": TARGET,
                            "form": "both"})
         expect_tool_error({"object_id": TARGET,
                            "form": "left_click",
-                           "bit_byte": 0x00})
+                           "bit_byte": 0xA0})
         expect_tool_error({"form": "left_click"})
         expect_tool_error({"object_id": "not-a-number"})
         assert stub.use_calls == [], stub.use_calls
@@ -174,15 +178,17 @@ def main():
     assert "player_examine" in server._TOOL_MAP
 
     # ---- session level (bare PlayerSession)
-    # 0xC0 raises before anything is queued.
+    # 0xC0 (and 0xB8) raise before anything queues.
     s = PlayerSession()
     s.state = "in-world"
-    try:
-        s.use_object_witnessed(TARGET, 0xC0, timeout=0.1)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("0xC0 accepted at session level")
+    for bad in (0xC0, 0xB8, 0x40):
+        try:
+            s.use_object_witnessed(TARGET, bad, timeout=0.1)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                f"{bad:#x} accepted at session level")
     try:
         s._raw_queue.get_nowait()
     except queue.Empty:
@@ -192,7 +198,7 @@ def main():
 
     # Positive witness: the pass-3 fixture lands during
     # the watch; the send on the queue is the default
-    # 0x40 construction.
+    # 0xa8 construction.
     s = PlayerSession()
     s.state = "in-world"
     s.characters = [("Legal3", "legalplayer3")]
@@ -209,18 +215,18 @@ def main():
     assert res["witness"]["mask"] == 0x42, res
     assert res["witness"]["actor_oid"] == ACTOR, res
     sent = s._raw_queue.get_nowait()
-    assert sent == build_input_use_object(TARGET, 0x40), \
+    assert sent == build_input_use_object(TARGET, 0xA8), \
         sent.hex()
 
     # Negative witness: nothing arrives; the send still
     # queued and the verdict is an honest False.
     s = PlayerSession()
     s.state = "in-world"
-    res = s.use_object_witnessed(TARGET, 0x00, timeout=0.3)
+    res = s.use_object_witnessed(TARGET, 0xA0, timeout=0.3)
     assert res["witnessed"] is False, res
-    assert res["bit_byte"] == 0x00, res
+    assert res["bit_byte"] == 0xA0, res
     sent = s._raw_queue.get_nowait()
-    assert sent == build_input_use_object(TARGET, 0x00), \
+    assert sent == build_input_use_object(TARGET, 0xA0), \
         sent.hex()
 
     # Rest queues the empty-body (6, 0x0D).

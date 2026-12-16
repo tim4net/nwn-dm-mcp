@@ -1778,12 +1778,24 @@ def build_input_abort_drive_control() -> bytes:
 # body must be exactly consumed, trailing bit-region byte
 # included - the same family rule as chat and party.
 
-#: UseObject (6, 0x0B) bit-byte assignments under the
-#: ReadBOOL bit-cursor model the tell lane ground-truthed
-#: (first-read bit at mask 0x80, second at 0x40). The
-#: handler reads close_inventory first, then left_click.
-USE_BIT_CLOSE_INVENTORY = 0x80
-USE_BIT_LEFT_CLICK = 0x40
+#: UseObject (6, 0x0B) trailing fragment bytes. The
+#: handler (@0x6661f0) reads close_inventory first, then
+#: left_click (INTERACT.md pass 11: first bool sets the
+#: close-inventory flag @0x66624e, second bool == 1 jumps
+#: to the CScriptEvent 0x2a path @0x66766e). The BOOLs
+#: ride the fragment byte (fragment_byte: 3-bit count
+#: header, BOOLs MSB-first from mask 0x10), so the forms
+#: are fragment_byte([close, left]) values, NOT raw masks.
+#: The pre-2026-12-15 constants (0x80 / 0x40) put the
+#: BOOLs in the count header: 0x00 / 0x40 / 0x80 all read
+#: back both-BOOLs-false (which is why all three queued
+#: identically), and 0xC0 declared count 6 against a
+#: 5-bit cursor, so MessageReadUnderflow bailed and
+#: nothing queued (#11; gui-open fragment pass,
+#: INTERACT.md 2026-12-11).
+USE_FORM_RADIAL = fragment_byte([False, False])        # 0xA0
+USE_FORM_LEFT_CLICK = fragment_byte([False, True])     # 0xA8
+USE_FORM_CLOSE_INVENTORY = fragment_byte([True, False])  # 0xB0
 
 
 def build_input_attack(object_id: int) -> bytes:
@@ -1876,20 +1888,24 @@ def build_dialog_reply(object_id: int, reply_index: int,
 
 
 def build_input_use_object(object_id: int,
-                           bit_byte: int = USE_BIT_LEFT_CLICK
+                           bit_byte: int = USE_FORM_LEFT_CLICK
                            ) -> bytes:
     """UseObject (6, 0x0B): OBJECTID + two ReadBOOLs
-    riding the trailing bit-region byte - close_inventory
-    (mask 0x80, read first), then left_click (mask 0x40).
+    riding the trailing fragment byte - close_inventory
+    read first, then left_click (see USE_FORM_* above).
     With left_click set the server signals the module-
     visible click event (CScriptEvent 0x2a) on the target
     before queueing AddUseObjectAction - the action that
     walks the creature to the object and fires its
     used/open behaviour. Default is the plain GUI
-    left-click (0x40); pass bit_byte verbatim for probes
-    (0x00 radial-style, 0x80 close-inventory only, 0xC0
-    both). The handler performs no area-object validation
-    (the WalkTo blocker does not apply here)."""
+    left-click form (0xA8); pass bit_byte verbatim for
+    probes (0xA0 radial-style, 0xB0 close-inventory only,
+    0xB8 both - well-formed under the fragment model but
+    not yet live-probed, so the session/tool layers
+    refuse it). The handler performs no area-object
+    validation (the WalkTo blocker does not apply here).
+    Desk-pinned (#11): the 0x2a signal from the 0xA8 form
+    still wants its live witness on a scripted target."""
     return build_message(0x06, 0x0B,
                          struct.pack("<I", object_id & 0xFFFFFFFF)
                          + bytes([_byte_field('bit_byte', bit_byte)]))
