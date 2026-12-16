@@ -1969,13 +1969,123 @@ _FEAT_NAMES = {
 
 
 def _tail_oid(args, tool):
+    # Tail verbs (#129: taunt/knockdown/disarm/modes/
+    # search/stealth via use_skill/use_feat/toggle,
+    # plus lock/unlock) read a flat witness as the
+    # silent feat/skill-gated refusal pattern, so a
+    # coerced target oid poisons the read: int(True)
+    # sent the verb at oid 1, int(1.9) truncated to
+    # oid 1, and 0/negative/over-32-bit oids masked
+    # in the builders to some other object. Refuse
+    # before anything is sent; a numeric string stays
+    # accepted (unambiguous), OBJECT_INVALID
+    # 2130706432 stays legal for ground forms.
+    value = args.get("object_id")
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{tool} needs integer 'object_id', "
+            f"got {value!r} - a bool/float oid would "
+            "silently target a different object")
     try:
-        return int(args.get("object_id"))
+        oid = int(value)
     except (TypeError, ValueError):
         raise ToolError(f"{tool} needs integer "
                         "'object_id' - the target game "
                         "object id (player_perception "
                         "stream/roster, or DM inspect)")
+    if oid <= 0 or oid > 0xFFFFFFFF:
+        raise ToolError(
+            f"{tool} 'object_id' must be a positive "
+            f"32-bit object id, got {value!r} - "
+            "0/negative/over-range oids mask to a "
+            "different object on the wire")
+    return oid
+
+
+def _tail_sub_id(args, key, hi, tool):
+    # subskill (BYTE) / subfeat (WORD): same coercion
+    # trap as _tail_oid (True became sub-id 1, 1.9
+    # truncated, garbage raised a bare ValueError
+    # outside the tool wrap). hi mirrors the
+    # protocol byte/word field guards.
+    value = args.get(key)
+    if value is None:
+        return 0
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{tool} '{key}' must be an integer "
+            f"0..{hi}, got {value!r}")
+    try:
+        sub = int(value)
+    except (TypeError, ValueError):
+        raise ToolError(
+            f"{tool} '{key}' must be an integer "
+            f"0..{hi}, got {value!r}")
+    if not 0 <= sub <= hi:
+        raise ToolError(
+            f"{tool} '{key}' must be an integer "
+            f"0..{hi}, got {value!r}")
+    return sub
+
+
+def _tail_timeout(args, tool):
+    # timeout=0 is a real request (check once), not
+    # the 6 s default the old `or 6.0` made it; a
+    # nan timeout never reaches its deadline in
+    # _queue_witnessed (time >= nan is False) and
+    # inf/huge parks the tool - the toggle-mode cap
+    # (#139/#147) applied to the queue-witnessed
+    # tail verbs.
+    raw = args.get("timeout")
+    if raw is None:
+        return 6.0
+    if isinstance(raw, bool):
+        raise ToolError(
+            f"{tool} timeout must be a finite number "
+            f"of seconds >= 0 and <= 60, got {raw!r}")
+    try:
+        timeout = float(raw)
+    except (TypeError, ValueError):
+        raise ToolError(
+            f"{tool} timeout must be a finite number "
+            f"of seconds >= 0 and <= 60, got {raw!r}")
+    if timeout < 0 or timeout > 60 \
+            or timeout != timeout \
+            or timeout == float("inf"):
+        raise ToolError(
+            f"{tool} timeout must be a finite number "
+            f"of seconds >= 0 and <= 60, got {raw!r}")
+    return timeout
+
+
+def _tail_position(args, tool):
+    # Ground point for use_skill: bool/nan/inf coords
+    # packed straight onto the wire before (True is
+    # 1.0 m, nan/inf a point no area contains), and
+    # garbage raised bare outside the tool wrap.
+    pos = []
+    for key in ("x", "y", "z"):
+        raw = args.get(key)
+        if raw is None:
+            pos.append(0.0)
+            continue
+        if isinstance(raw, bool):
+            raise ToolError(
+                f"{tool} '{key}' must be a finite "
+                f"number, got {raw!r}")
+        try:
+            coord = float(raw)
+        except (TypeError, ValueError):
+            raise ToolError(
+                f"{tool} '{key}' must be a finite "
+                f"number, got {raw!r}")
+        if coord != coord or coord in (float("inf"),
+                                       float("-inf")):
+            raise ToolError(
+                f"{tool} '{key}' must be a finite "
+                f"number, got {raw!r}")
+        pos.append(coord)
+    return tuple(pos)
 
 
 def _tail_report(label, wire, oid, res, timeout, note):
@@ -2004,7 +2114,7 @@ def _tail_report(label, wire, oid, res, timeout, note):
 
 def tool_player_unlock(args):
     oid = _tail_oid(args, "player_unlock")
-    timeout = float(args.get("timeout") or 6.0)
+    timeout = _tail_timeout(args, "player_unlock")
     try:
         res = CTX.player.unlock_object_witnessed(
             oid, timeout=timeout)
@@ -2018,7 +2128,7 @@ def tool_player_unlock(args):
 
 def tool_player_lock(args):
     oid = _tail_oid(args, "player_lock")
-    timeout = float(args.get("timeout") or 6.0)
+    timeout = _tail_timeout(args, "player_lock")
     try:
         res = CTX.player.lock_object_witnessed(
             oid, timeout=timeout)
@@ -2039,6 +2149,12 @@ def tool_player_toggle_mode(args):
                 + " / ".join(sorted(_MODE_NAMES))
                 + f" or its integer (got {mode!r})")
         mode = _MODE_NAMES[mode]
+    if isinstance(mode, (bool, float)):
+        raise ToolError("player_toggle_mode needs "
+                        "'mode' (name or integer 0-12); "
+                        f"got {mode!r} - a bool/float mode "
+                        "would silently toggle a "
+                        "different mode (True is stealth)")
     try:
         mode = int(mode)
     except (TypeError, ValueError):
@@ -2126,6 +2242,12 @@ def _named_id(args, key, names, tool):
                 + " / ".join(sorted(names))
                 + f" or its integer id (got {value!r})")
         return names[value]
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{tool} needs '{key}' (name or integer "
+            f"id), got {value!r} - a bool/float id "
+            "would silently fire a different verb "
+            "(True is id 1)")
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -2137,11 +2259,10 @@ def tool_player_use_skill(args):
     skill = _named_id(args, "skill", _SKILL_NAMES,
                       "player_use_skill")
     oid = _tail_oid(args, "player_use_skill")
-    subskill = int(args.get("subskill") or 0)
-    pos = (float(args.get("x") or 0.0),
-           float(args.get("y") or 0.0),
-           float(args.get("z") or 0.0))
-    timeout = float(args.get("timeout") or 6.0)
+    subskill = _tail_sub_id(args, "subskill", 0xFF,
+                            "player_use_skill")
+    pos = _tail_position(args, "player_use_skill")
+    timeout = _tail_timeout(args, "player_use_skill")
     try:
         res = CTX.player.use_skill_witnessed(
             skill, oid, subskill, pos, timeout=timeout)
@@ -2157,8 +2278,9 @@ def tool_player_use_feat(args):
     feat = _named_id(args, "feat", _FEAT_NAMES,
                      "player_use_feat")
     oid = _tail_oid(args, "player_use_feat")
-    subfeat = int(args.get("subfeat") or 0)
-    timeout = float(args.get("timeout") or 6.0)
+    subfeat = _tail_sub_id(args, "subfeat", 0xFFFF,
+                           "player_use_feat")
+    timeout = _tail_timeout(args, "player_use_feat")
     try:
         res = CTX.player.use_feat_witnessed(
             feat, oid, subfeat, timeout=timeout)
