@@ -23,7 +23,8 @@ sys.path.insert(0, os.path.join(
     "src"))
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
-    build_player_quickchat, resolve_quickchat_voice_id)
+    build_player_quickchat, parse_quickchat_bark,
+    resolve_quickchat_voice_id)
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 
@@ -76,6 +77,51 @@ def main():
     s.state = "in-world"
     s.quickchat(34)
     assert s._raw_queue.get_nowait() == m
+
+    # Inbound bark (22, 0) re-pin (#129 Leg B,
+    # 2026-12-16): captured ambient bodies near Celie
+    # (INTERACT.md pass 13) decode oid + WORD voice +
+    # tail byte. This is the observer witness surface
+    # - not (9, 7), not talk text.
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00802a0061")) == {
+            "speaker_id": 0x4DE6,
+            "wire_oid": 0x80004DE6,
+            "voice_id": 42, "tail_byte": 0x61}
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e84d0080240063"))["voice_id"] == 36
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d0080230061"))["voice_id"] == 35
+    # Unpinned shapes refuse, never guess.
+    assert parse_quickchat_bark(b"") is None
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00802a00")) is None
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00002a0061")) is None
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d0080310061")) is None
+
+    # Session: a (22, 0) broadcast lands in the chat
+    # ring as channel quickchat naming speaker + voice,
+    # so player_chat on an observer seat witnesses it.
+    # An unpinned body still records raw.
+    obs = PlayerSession()
+    bark_msg = (bytes([0x50, 0x16, 0x00])
+                + (13).to_bytes(4, "little")
+                + bytes.fromhex("fbffffff220061"))
+    obs._handle_data_payload(bark_msg)
+    entries = obs.chat_snapshot()
+    assert len(entries) == 1, entries
+    assert entries[0]["channel"] == "quickchat", entries
+    assert entries[0]["speaker_id"] == 0x7FFFFFFB, entries
+    assert entries[0]["voice_id"] == 34, entries
+    bad_msg = (bytes([0x50, 0x16, 0x00])
+               + (9).to_bytes(4, "little")
+               + b"\x01\x02\x03")
+    obs._handle_data_payload(bad_msg)
+    entries = obs.chat_snapshot()
+    assert len(entries) == 2, entries
+    assert entries[1].get("unparsed") is True, entries
 
     print("test_quickchat: PASS")
     return 0
