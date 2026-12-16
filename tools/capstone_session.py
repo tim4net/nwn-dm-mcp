@@ -173,10 +173,26 @@ def parse_perception(text):
 def free_inventory_grids(occupied, limit=3):
     """Free destination cells for a repository_move take,
     best first. occupied is the set of (x, y) anchor cells
-    the [R] inventory section shows. The item footprint is
-    not in perception, so prefer an anchor whose 2x3 block
-    (the largest common footprint) is clear, then any free
-    anchor. Grid extent defaults to the NWN inventory page
+    the [R] inventory section shows. Footprints are not in
+    perception -- only anchors -- so an anchor-only check
+    misses a held item whose footprint extends into the
+    candidate cell (a 2-wide item anchored at (1, 0) may
+    cover (2, 0), which anchor-only read as free; Glimmer
+    wart 2026-12-16). Rank instead of refusing, since the
+    true footprints are unknown:
+
+      1. anchor outside every occupied item's possible
+         2x3 footprint shadow, with its own 2x3 block
+         (largest common footprint) in-bounds and clear
+         of that shadow;
+      2. anchor outside the shadow (anchor cell itself
+         not possibly covered), roomy first;
+      3. remaining free anchors (possibly shadowed) --
+         the old anchor-only order, kept as the dense-
+         inventory fallback so a take is still attempted
+         and the cancel/silent retry can move on.
+
+    Grid extent defaults to the NWN inventory page
     (10 wide, 6 tall) and grows past it if [R] shows cells
     beyond. Returns [] only when every anchor is occupied.
     Sending the take at an occupied anchor -- the old
@@ -185,15 +201,28 @@ def free_inventory_grids(occupied, limit=3):
     occupied = set(occupied or ())
     width = max([10] + [x + 1 for x, _y in occupied])
     height = max([6] + [y + 1 for _x, y in occupied])
+    shadow = {(x + dx, y + dy)
+              for x, y in occupied
+              for dx in range(2) for dy in range(3)}
     anchors = [(x, y) for y in range(height)
                for x in range(width)
                if (x, y) not in occupied]
-    roomy = [(x, y) for x, y in anchors
-             if all((x + dx, y + dy) not in occupied
-                    and x + dx < width and y + dy < height
-                    for dx in range(2) for dy in range(3))]
-    ordered = roomy + [a for a in anchors if a not in roomy]
-    return ordered[:limit]
+
+    def roomy(cell, blocked):
+        x, y = cell
+        return all((x + dx, y + dy) not in blocked
+                   and x + dx < width
+                   and y + dy < height
+                   for dx in range(2) for dy in range(3))
+
+    tier1 = [a for a in anchors
+             if a not in shadow and roomy(a, shadow)]
+    tier2 = [a for a in anchors
+             if a not in shadow and a not in tier1]
+    tier2.sort(key=lambda a: not roomy(a, occupied))
+    tier3 = [a for a in anchors if a in shadow]
+    tier3.sort(key=lambda a: not roomy(a, occupied))
+    return (tier1 + tier2 + tier3)[:limit]
 
 
 def walk_targets(base, offset):
