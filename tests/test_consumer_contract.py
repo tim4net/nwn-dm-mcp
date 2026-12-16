@@ -243,6 +243,21 @@ def check_dispatch_coverage():
     assert '" held_by=" + sHeldBy' in dm
     # Actor bypass set is exactly the five DM verbs.
     assert 'sAction == "give"' in dm
+    # Duplicate-PC-tag guard (#27): ambiguity refusal lives in the
+    # include and fires before actor resolution at all three sites
+    # (jump, spawn explicit actor, inhabitant gate) - first-match
+    # resolution acted on the wrong seat and reported done.
+    assert "string ActorTagAmbiguity(string sTag)" in inc
+    assert '"ambiguous actor tag: " + sTag' in inc
+    assert "if (nMatches > 1)" in inc
+    assert dm.count("ActorTagAmbiguity(sActorTag)") == 2
+    assert dm.index("ActorTagAmbiguity(sActorTag)") < \
+        dm.index("ResolveDmActor(sActorTag)"), \
+        "jump ambiguity must refuse before resolution"
+    assert "ActorTagAmbiguity(sActorTag)" in poll
+    assert poll.index("ActorTagAmbiguity(sActorTag)") < \
+        poll.index("GetObjectByTag(sActorTag)"), \
+        "inhabitant ambiguity must refuse before resolution"
 
     # Freeze mechanism + state tracking pinned to the design.
     assert "EffectCutsceneImmobilize()" in dm
@@ -433,7 +448,9 @@ def check_spike_polish():
            "int nAttemptsLeft);" in inc, "retry prototype missing"
     # The poller routes every verdict through FinishRow and keeps no
     # unconditional done/refused logging of its own (claim-lost only).
-    assert poll.count("FinishRow(nId, sAction") == 5, \
+    # 6 = DM done/refused, ambiguous-actor refused (#27),
+    # no-stand-in refused, inhabitant done/refused.
+    assert poll.count("FinishRow(nId, sAction") == 6, \
         poll.count("FinishRow(nId, sAction")
     assert poll.count("LogBridge(") == 1, poll.count("LogBridge(")
 

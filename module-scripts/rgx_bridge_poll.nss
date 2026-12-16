@@ -129,6 +129,12 @@ int ProcessFirstPending()
         return TRUE;
     }
     if (sActorTag == "") sActorTag = BRIDGE_ACTOR_TAG;
+    string sAmbiguous = ActorTagAmbiguity(sActorTag);
+    if (sAmbiguous != "")
+    {
+        FinishRow(nId, sAction, "refused", sAmbiguous, " refused: " + sAmbiguous);
+        return TRUE;
+    }
     object oActor = GetObjectByTag(sActorTag);
     if (!GetIsObjectValid(oActor))
     {
