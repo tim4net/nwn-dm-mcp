@@ -2042,22 +2042,43 @@ def tool_player_toggle_mode(args):
     oid = args.get("object_id")
     if oid is not None:
         oid = _tail_oid(args, "player_toggle_mode")
+    timeout = float(args.get("timeout") or 6.0)
     try:
-        CTX.player.toggle_mode(mode, oid)
+        res = CTX.player.toggle_mode_witnessed(
+            mode, oid, timeout=timeout)
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     name = {v: k for k, v in _MODE_NAMES.items()}.get(
         mode, f"mode {mode}")
     extra = (f" on caster 0x{oid & 0xFFFFFFFF:08x}"
              if oid is not None else "")
+    head = (f"Toggle {name}{extra} sent (wire message "
+            "6/0A). Instant server-side mode flip, no "
+            "queue record; toggling again turns it off. ")
+    if res["witnessed"]:
+        return _text(
+            head
+            + f"Acceptance witness ({res['basis']}): "
+            f"(5, 1) stream delta "
+            f"{res['stream_delta']}, own-entry updates "
+            f"delta {res['own_updates_delta']} within "
+            f"{res['elapsed_s']} s - the pattern accepted "
+            "toggles showed live. Mode state itself is "
+            "unparsed; this is not effect proof, so "
+            "confirm the mode effect (combat delta, "
+            "perception change, detection) before "
+            "claiming the verb works.")
     return _text(
-        f"Toggle {name}{extra} sent (wire message "
-        "6/0A). Instant server-side mode flip, no queue "
-        "witness exists; confirm via the mode effect "
-        "(stealth/detect state in the stream, feedback, "
-        "combat behaviour). Toggling again turns it off. "
-        "A mode the creature lacks (feat/skill gate) "
-        "refuses silently server-side.")
+        head
+        + f"No acceptance witness within {timeout:g} s "
+        f"((5, 1) stream delta {res['stream_delta']}, "
+        f"own-entry updates delta "
+        f"{res['own_updates_delta']}). Flat is the "
+        "pattern a feat/skill-gated refusal showed live "
+        "(a mode the creature lacks refuses silently "
+        "server-side); a stream delta without an "
+        "own-entry refresh is contamination, not "
+        "acceptance. Not proof the send was dropped.")
 
 
 def _named_id(args, key, names, tool):
@@ -4530,14 +4551,18 @@ TOOLS = [
                        "defensive_cast 10, "
                        "dirty_fighting 11. Instant "
                        "server-side flip; toggle again to "
-                       "turn off. No queue witness; a "
-                       "feat/skill-gated mode the "
-                       "creature lacks refuses silently.",
+                       "turn off. No queue record; watches "
+                       "for the acceptance witness (own "
+                       "(5, 1) entry refresh; flat stream "
+                       "is the feat/skill-gated refusal "
+                       "pattern). Acceptance is not mode-"
+                       "state or effect proof.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "mode": {},
                 "object_id": {"type": "integer"},
+                "timeout": {"type": "number"},
             },
             "required": ["mode"],
         },

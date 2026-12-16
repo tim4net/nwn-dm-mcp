@@ -146,6 +146,49 @@ def main():
     assert res["witnessed"] is True, res
     s._raw_queue.get_nowait()
 
+    # Toggle witnessed variant (#129 combat modes /
+    # search detect / stealth acceptance): accepted
+    # toggles refreshed the own (5, 1) entry live,
+    # feat-gated refusals left the stream flat.
+    s._pinned_own_oid = OID
+    s.object_stream[OID] = {"object_id": OID, "updates": 3}
+    s.object_stream_messages = 10
+    res = s.toggle_mode_witnessed(MODE_STEALTH, timeout=0.2)
+    assert res["witnessed"] is False, res
+    assert res["stream_delta"] == 0, res
+    assert res["own_updates_delta"] == 0, res
+    assert s._raw_queue.get_nowait() == \
+        build_input_toggle_mode(MODE_STEALTH)
+    # Contamination: stream moves, own entry does not.
+    threading.Timer(
+        0.05, lambda: setattr(
+            s, "object_stream_messages", 11)).start()
+    res = s.toggle_mode_witnessed(MODE_STEALTH, timeout=0.3)
+    assert res["witnessed"] is False, res
+    assert res["stream_delta"] == 1, res
+    assert res["own_updates_delta"] == 0, res
+    s._raw_queue.get_nowait()
+    # Acceptance: own entry refreshes.
+    def accept():
+        s.object_stream_messages = 12
+        s.object_stream[OID]["updates"] = 4
+    threading.Timer(0.05, accept).start()
+    res = s.toggle_mode_witnessed(2, timeout=1.0)
+    assert res["witnessed"] is True, res
+    assert res["basis"] == "own_entry", res
+    assert res["own_updates_delta"] == 1, res
+    assert s._raw_queue.get_nowait() == \
+        build_input_toggle_mode(2)
+    # Own oid unknown: stream-only fallback, named weak.
+    s._pinned_own_oid = None
+    threading.Timer(
+        0.05, lambda: setattr(
+            s, "object_stream_messages", 13)).start()
+    res = s.toggle_mode_witnessed(0, timeout=1.0)
+    assert res["witnessed"] is True, res
+    assert res["basis"] == "stream_only", res
+    s._raw_queue.get_nowait()
+
     print("test_missing_verbs: ok")
 
 
