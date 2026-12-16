@@ -150,6 +150,50 @@ def main():
     assert entries[2]["trailing_byte"] == 0x00, entries
     assert not entries[2].get("unparsed"), entries
 
+    # Separate caps (Glimmer wart on #153, 2026-12-16):
+    # ambient barks share no ring with real chat, so a
+    # bark flood (parsed AND unparsed (22, 0) alike)
+    # cannot evict chat text, and a chat flood cannot
+    # evict the bark witness. chat_snapshot still merges
+    # both rings in seq order.
+    def talk_msg(text):
+        body = (struct.pack("<I", 0x7FFFFFFB)
+                + struct.pack("<I", len(text))
+                + text.encode())
+        return (bytes([0x50, 0x09, 0x01])
+                + (6 + len(body)).to_bytes(4, "little")
+                + body)
+
+    flood = PlayerSession()
+    flood._handle_data_payload(talk_msg("keep me"))
+    for _ in range(205):
+        flood._handle_data_payload(bark_msg)
+    for _ in range(5):
+        flood._handle_data_payload(bad_msg)
+    entries = flood.chat_snapshot(limit=500)
+    assert len(entries) == 201, len(entries)
+    assert entries[0]["text"] == "keep me", entries[0]
+    assert sum(1 for e in entries
+               if e["channel"] == "quickchat") == 200
+    assert [e["seq"] for e in entries] == sorted(
+        e["seq"] for e in entries)
+    # since_seq still polls across both rings.
+    tail = flood.chat_snapshot(
+        limit=500, since_seq=entries[-2]["seq"])
+    assert len(tail) == 1, tail
+    assert tail[0].get("unparsed") is True, tail
+
+    flood2 = PlayerSession()
+    flood2._handle_data_payload(bark_msg)
+    for i in range(205):
+        flood2._handle_data_payload(talk_msg(f"m{i}"))
+    entries = flood2.chat_snapshot(limit=500)
+    assert len(entries) == 201, len(entries)
+    assert entries[0]["channel"] == "quickchat", entries[0]
+    assert entries[0]["voice_id"] == 34, entries[0]
+    assert entries[1]["text"] == "m5", entries[1]
+    assert entries[-1]["text"] == "m204", entries[-1]
+
     print("test_quickchat: PASS")
     return 0
 
