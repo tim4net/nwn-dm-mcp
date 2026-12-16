@@ -14,8 +14,18 @@ recipe errors found in the 2026-12-15 audits:
   (mode + same caster oid); a bare counterspell toggle
   is refused client-side and there is no clear-target
   verb.
-- player_use_skill requires object_id; the set-trap
-  leg sends OBJECT_INVALID with a ground position.
+- player_use_skill requires object_id. The set-trap
+  leg is NOT a UseSkill send: that form (OBJECT_INVALID
+  + ground point, feet, and subskill 1) failed live
+  2026-12-16 (#115 comment 7776954639, kit never
+  consumed). The UseSkill handler passes
+  item=OBJECT_INVALID (protocol.py UseSkill pin), so
+  the send names no trap kit for the engine to take
+  the trap type from; the pinned kit route is UseItem
+  (6, 9) property type 0x46 -> AddTrapActions
+  (protocol.py UseItem dispatch pin). set_trap_call
+  below is that form; set_trap_skill_call keeps the
+  failed form as a named falsification arm only.
 - The pickpocket rogue rig (rgxrogue1) has Disable
   Trap 4 but Set Trap 0; the trap rig spec below is
   its sibling with Set Trap 4.
@@ -92,8 +102,12 @@ TRAP_RIG = {
 TRAP_ITEM = {
     "resref": "nw_it_trap001",
     "label": "minor spike trap kit (stock)",
-    "module_verified": False,
-    "provenance": "stock x0_inc_skills.nss sTrapKit",
+    # Module presence proven live 2026-12-16: dm_give
+    # stack-1 x3 landed, base_item 64 x3 in inventory
+    # (#115 comment 7776954639).
+    "module_verified": True,
+    "provenance": "stock x0_inc_skills.nss sTrapKit; "
+                  "dm_give landed 2026-12-16",
 }
 
 
@@ -138,15 +152,53 @@ def trap_rig_build_commands(spec=TRAP_RIG):
     ]
 
 
-def set_trap_call(x, y, z):
-    """player_use_skill args for the set leg. The
-    OBJECT_INVALID oid is REQUIRED by the tool schema;
-    omitting it errors client-side. Expect NO (5,1)
-    queue witness (target is OBJECT_INVALID): witness
-    is feedback (18,x) + kit consumed + placed trap
-    perceivable at the point."""
+def set_trap_call(kit_oid, x, y, z, property_index=0):
+    """player_inventory use_item args for the set leg:
+    use the trap kit itself at an explicit ground
+    point. This is the pinned kit route -- UseItem
+    (6, 9) dispatches property type 0x46 to
+    AddTrapActions (protocol.py) -- and it names the
+    kit, which the UseSkill form cannot (its handler
+    passes item=OBJECT_INVALID; that form failed live
+    2026-12-16, #115 comment 7776954639).
+
+    kit_oid is the kit item oid from the inventory
+    read after dm_give. property_index is the index
+    of the type-0x46 property in the kit property
+    list -- verify it against the saved .bic
+    PropertiesList before firing; 0 is only the
+    default when the kit carries that property first.
+    position must be the explicit ground point
+    (about 1-2 m from the seat), never omitted: the
+    tool default is own feet, and the filed use_item
+    attempt does not record which position it sent,
+    so own-feet remains an untested variable, not a
+    proven refusal. No target_id: the ground point
+    is the target. Witness = feedback (18,x) + kit
+    consumed (inventory read) + placed trap
+    perceivable at the point (oid-set diff)."""
+    if not isinstance(kit_oid, int) \
+            or kit_oid == OBJECT_INVALID:
+        raise ValueError("set leg needs a real kit oid")
+    return {"action": "use_item",
+            "item_id": kit_oid,
+            "property_index": property_index,
+            "position": [x, y, z]}
+
+
+def set_trap_skill_call(x, y, z, subskill=0):
+    """The FAILED set-leg form, kept only as a named
+    falsification arm: player_use_skill set_trap with
+    OBJECT_INVALID + ground point. Live 2026-12-16
+    (#115 comment 7776954639): silent at the ground
+    point, at feet, and with subskill 1, in two
+    areas, kit never consumed. Do not fire this as
+    the set leg again without changing a variable
+    the filed attempt did not cover (e.g. object_id
+    naming the kit oid) and recording that change."""
     return {"skill": "set_trap",
             "object_id": OBJECT_INVALID,
+            "subskill": subskill,
             "x": x, "y": y, "z": z}
 
 
@@ -596,5 +648,5 @@ if __name__ == "__main__":
     print("rogue rig spec ok:", ROGUE_RIG["fixture"],
           "open lock total", open_lock_total(),
           "pickpocket total", pickpocket_total())
-    print("set leg:", set_trap_call(0.0, 0.0, 0.0))
+    print("set leg:", set_trap_call(424243, 0.0, 0.0, 0.0))
     print("counterspell:", counterspell_toggle(12345))

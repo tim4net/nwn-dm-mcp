@@ -89,19 +89,42 @@ Wire/tool facts (pinned, PR #86): Input UseSkill
 minor 0x07; disable trap skill 2, set trap skill 15;
 `player_use_skill` requires `object_id`.
 
-Corrections the audits pinned:
+Correction 2026-12-16 (Lane A desk, after the live
+FAIL #115 comment 7776954639): the set leg below
+originally sent UseSkill set_trap with OBJECT_INVALID
++ ground point. That form is dead: live it was silent
+at the ground point, at feet, and with subskill 1, in
+two areas, kit never consumed. Desk cause: the
+UseSkill handler passes item=OBJECT_INVALID
+(protocol.py UseSkill pin), so the send names no trap
+kit for the engine to take the trap type from. The
+pinned kit route is UseItem (6, 9): property type
+0x46 dispatches to AddTrapActions (protocol.py
+UseItem dispatch pin). The set leg is therefore
+`player_inventory {action: use_item, item_id: kit_oid,
+property_index: <index of the 0x46 property>,
+position: [ground x, y, z]}` (`set_trap_call` in
+tools/staging_specs.py), explicit ground point about
+1-2 m from the seat, no target_id. The filed use_item
+attempt in 7776954639 does not record its
+property_index or position, and the tool defaults are
+property_index 0 and position own-feet -- both are
+untested variables for the next live pin, in that
+order: verify property_index against the kit
+PropertiesList in the saved .bic, then fire at an
+explicit ground point. The old UseSkill form survives
+in staging_specs as `set_trap_skill_call`, a named
+falsification arm only (a changed variable, e.g.
+object_id naming the kit oid, would be a new arm).
 
-- Set leg MUST send `object_id: 2130706432`
-  (OBJECT_INVALID) with the ground x/y/z. Omitting
-  the oid errors client-side and never reaches the
-  wire.
+Corrections the audits pinned:
 - `rgxrogue1.bic` cannot set traps: Disable Trap 4,
   Set Trap 0, 0 items. It covers the disable leg
   only.
-- Set leg gets NO (5,1) queue witness (target is
-  OBJECT_INVALID). Witness = feedback (18,x) + trap
-  kit consumed (`player_inventory`) + placed trap
-  perceivable/inspectable at the point.
+- Set leg witness = feedback (18,x) + trap kit
+  consumed (`player_inventory` read) + placed trap
+  perceivable/inspectable at the point (perception
+  oid-set diff before/after).
 - Disable leg needs the placed trap oid from
   perception/inspect first. Subskill 0 (plain form);
   recover semantics unpinned until a state witness
@@ -158,15 +181,22 @@ of those checks lands. `TRAP_ITEM` in
 2. `dm_give` the trap kit x3 (set leg + failure leg
    + spare); baseline `player_inventory action=read`
    + position.
-3. Set leg: `player_use_skill {skill: set_trap,
-   object_id: 2130706432, x/y/z: ground point ~1m
-   ahead}`. Witness per above; record subskill (0).
+3. Set leg: `player_inventory {action: use_item,
+   item_id: kit_oid, property_index: <0x46 property
+   index, verified in the saved .bic>,
+   position: [ground point ~1-2 m from the seat]}`
+   (`set_trap_call`). Record kit oid, property_index,
+   and the exact position sent; witness per above.
+   Do NOT re-fire the UseSkill OBJECT_INVALID form
+   (dead, 7776954639) except as a changed-variable
+   falsification arm.
 4. Disable leg: placed trap oid from
    perception/inspect, `player_use_skill {skill:
    disable_trap, object_id: trap_oid, x/y/z: trap
    position}`; witness feedback + trap state change
    (record whether a kit returns) + XP if any.
-5. Failure legs: set_trap with no kit in inventory;
+5. Failure legs: use_item set leg with the kit
+   removed from inventory (stale kit oid);
    disable_trap on a non-trap oid. Refusal feedback
    vs silence pins the gate shape.
 
@@ -174,7 +204,9 @@ of those checks lands. `TRAP_ITEM` in
 
 - #114: Option 1 fire (two wizard rig seats, same-
   spell counter) — or Option 2 pack + fire.
-- #115: build `rgxtrap1.bic` from the spec, verify
-  re-parse, upload, dm_give kit (module-presence
-  verdict on `nw_it_trap001`), set + disable legs.
+- #115: rgxtrap1 built/uploaded and kits landed
+  (7776954639); remaining is the corrected set leg
+  above (verified property_index + explicit ground
+  position), then the disable leg on the placed
+  trap oid.
 - Census flips only on that live evidence.

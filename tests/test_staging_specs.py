@@ -20,7 +20,8 @@ from staging_specs import (  # noqa: E402
     SPELL_MAGIC_MISSILE, SKILL_OPEN_LOCK,
     SKILL_PICKPOCKET,
     validate_trap_rig, trap_rig_build_commands,
-    set_trap_call, disable_trap_call,
+    set_trap_call, set_trap_skill_call,
+    disable_trap_call,
     counterspell_toggle, validate_wizard_rig,
     memorize_magic_missile_call, cast_magic_missile_call,
     validate_rogue_rig, open_lock_total, open_lock_call,
@@ -60,16 +61,36 @@ def main():
     assert "--class" in cmds[0] and "8" in cmds[0]
     assert "RGX_TRAP1" in cmds[0]
 
-    # Trap item resref is named but honestly flagged
-    # as not yet module-verified.
+    # Trap item resref module-verified live
+    # 2026-12-16 (dm_give landed, base_item 64 x3,
+    # #115 comment 7776954639).
     assert TRAP_ITEM["resref"] == "nw_it_trap001"
-    assert TRAP_ITEM["module_verified"] is False
+    assert TRAP_ITEM["module_verified"] is True
 
-    # Set leg: OBJECT_INVALID oid is required shape.
-    call = set_trap_call(10.0, 20.0, 0.0)
-    assert call == {"skill": "set_trap",
-                    "object_id": OBJECT_INVALID,
-                    "x": 10.0, "y": 20.0, "z": 0.0}
+    # Set leg: use the kit item at an explicit ground
+    # point (UseItem 0x46 -> AddTrapActions). The
+    # UseSkill OBJECT_INVALID form failed live
+    # 2026-12-16 (#115 comment 7776954639) and survives
+    # only as the named falsification arm.
+    call = set_trap_call(424243, 10.0, 20.0, 0.0)
+    assert call == {"action": "use_item",
+                    "item_id": 424243,
+                    "property_index": 0,
+                    "position": [10.0, 20.0, 0.0]}
+    assert set_trap_call(424243, 1.0, 2.0, 0.0,
+                         property_index=2)[
+        "property_index"] == 2
+    expect_value_error(
+        lambda: set_trap_call(OBJECT_INVALID, 0, 0, 0),
+        "set leg on OBJECT_INVALID kit")
+    expect_value_error(
+        lambda: set_trap_call(None, 0, 0, 0),
+        "set leg without kit oid")
+    arm = set_trap_skill_call(10.0, 20.0, 0.0)
+    assert arm == {"skill": "set_trap",
+                   "object_id": OBJECT_INVALID,
+                   "subskill": 0,
+                   "x": 10.0, "y": 20.0, "z": 0.0}
     assert OBJECT_INVALID == 2130706432
 
     # Disable leg: real oid only.
