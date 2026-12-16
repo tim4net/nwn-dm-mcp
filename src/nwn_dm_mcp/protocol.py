@@ -1470,33 +1470,49 @@ def _bundled_add_records(bundled: bytes):
 
 
 def _bundled_delete_records(bundled: bytes):
-    """Decode a leading Delete record from the bytes
-    bundled after a PlayerUpdate (#90 residual 1,
-    layout pinned 2026-12-15 from retained seat
+    """Decode the leading Delete record(s) from the
+    bytes bundled after a PlayerUpdate (#90 residual
+    1, layout pinned 2026-12-15 from retained seat
     samples: a mask-0x2000 PlayerUpdate with bundled
     exactly 440554550080 - Delete, subtype 5, wire
     oid 0x80005554, nothing after the oid - and a
     tail sample 4405fbffffff49... where the next
     record starts at +6). Head: [0x44][subtype]
     [wire oid u32 LE], 6 bytes total, no trailing
-    fields. Only the leading Delete is decoded and
-    bundled_hex stays whole on the player_update
-    record as the fixture, mirroring
-    _bundled_add_records. Returns [] when the
-    bundled run does not start with a sane Delete
-    head. The leading 0x44 form at a message start
-    (entry sync) is untouched: it still surfaces
-    through the area-object pair walk."""
-    if len(bundled) < 6 or bundled[0] != 0x44:
-        return []
-    subtype = bundled[1]
-    (wire,) = struct.unpack_from("<I", bundled, 2)
-    if not wire & 0x80000000 or wire == 0x80000000:
-        return []
-    return [{"kind": "bundled_delete",
-             "object_id": wire & 0x7FFFFFFF,
-             "wire_oid": wire,
-             "subtype": subtype}]
+    fields.
+
+    The head is fixed-length, so consecutive Deletes
+    walk safely: two despawns in one update tick
+    bundle as two 6-byte records, and decoding only
+    the first would leave every later oid lingering
+    in perception - the exact #90 defect, one record
+    further in. The walk stops at the first byte
+    that is not a sane Delete head; whatever follows
+    (an Add, say) is the caller to decode at offset
+    6 * len(records), and bundled_hex stays whole on
+    the player_update record as the fixture. Returns
+    [] when the bundled run does not start with a
+    sane Delete head. The leading 0x44 form at a
+    message start (entry sync) is untouched: it
+    still surfaces through the area-object pair
+    walk."""
+    records = []
+    pos = 0
+    while pos + 6 <= len(bundled) \
+            and bundled[pos] == 0x44:
+        subtype = bundled[pos + 1]
+        (wire,) = struct.unpack_from(
+            "<I", bundled, pos + 2)
+        if not wire & 0x80000000 \
+                or wire == 0x80000000:
+            break
+        records.append({"kind": "bundled_delete",
+                        "object_id":
+                            wire & 0x7FFFFFFF,
+                        "wire_oid": wire,
+                        "subtype": subtype})
+        pos += 6
+    return records
 
 
 def parse_object_update(payload: bytes):
@@ -1532,10 +1548,12 @@ def parse_object_update(payload: bytes):
         {"kind": "bundled_add", "object_id", "wire_oid",
          "subtype", "position", "name"} and
         {"kind": "bundled_delete", "object_id",
-         "wire_oid", "subtype"}  (a leading Add/Delete
-         record in the bytes bundled after a
-         PlayerUpdate whose body length pinned; #39
-         spawn Add, #90 despawn Delete)
+         "wire_oid", "subtype"}  (the leading record(s)
+         in the bytes bundled after a PlayerUpdate
+         whose body length pinned, in wire order: a
+         run of fixed-length Deletes, then at most
+         one Add, whose length past the head is
+         unpinned; #39 spawn Add, #90 despawn Delete)
         {"kind": "repository_items", "record_type",
          "tail_len", "tail_hex", "strings", "items"}
          (0x47 'G<tag><op>' contents records, decoded
@@ -1665,10 +1683,18 @@ def parse_object_update(payload: bytes):
                     "items": items,
                     "after_player_update": True})
             if body_len is not None:
+                # Wire order: the fixed-length Delete
+                # run first, then an Add riding after
+                # it (despawn + spawn in one tick).
+                # An Add first still decodes alone -
+                # its length past the head is unpinned,
+                # so nothing after it can be walked.
+                bundled = rest[body_len:]
+                deletes = _bundled_delete_records(
+                    bundled)
+                records.extend(deletes)
                 records.extend(_bundled_add_records(
-                    rest[body_len:]))
-                records.extend(_bundled_delete_records(
-                    rest[body_len:]))
+                    bundled[6 * len(deletes):]))
             break
         if rtype != 0x55:
             records.append(tail(pos))

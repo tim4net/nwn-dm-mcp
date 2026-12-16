@@ -313,6 +313,60 @@ def main():
             parse_object_update(insane)] == [
         "player_update"]
 
+    # Chained bundled Deletes: the Delete head is
+    # fixed-length (6 bytes, next record at +6 in
+    # the pinned tail sample), so two despawns in
+    # one tick bundle as two records and BOTH must
+    # decode - decoding only the first leaves the
+    # second oid lingering in perception. An insane
+    # second head stops the walk without eating
+    # the first Delete.
+    def bundled_msg(bundled):
+        rest = (bytes.fromhex("0020") + bytes(8)
+                + bundled)
+        body = (b"\x49" + bytes.fromhex("aaffffff")
+                + rest)
+        return (bytes([0x50, 0x05, 0x01])
+                + (6 + len(body) + 1).to_bytes(
+                    4, "little")
+                + body + b"\x00")
+
+    chain_msg = bundled_msg(bytes.fromhex(
+        "44052c7c0080" "44052d7c0080"))
+    recs = parse_object_update(chain_msg)
+    assert [r["kind"] for r in recs] == [
+        "player_update", "bundled_delete",
+        "bundled_delete"], recs
+    assert [r["object_id"] for r in recs[1:]] == [
+        0x7C2C, 0x7C2D], recs
+    sc = PlayerSession()
+    sc._handle_data_payload(spawn_msg)
+    sc._handle_data_payload(chain_msg)
+    assert all(o["object_id"] not in (0x7C2C, 0x7C2D)
+               for o in
+               sc.perception_snapshot()["objects"])
+    recs = parse_object_update(bundled_msg(
+        bytes.fromhex("44052c7c0080" "44052d7c0000")))
+    assert [r["kind"] for r in recs] == [
+        "player_update", "bundled_delete"], recs
+
+    # Delete-then-Add in one bundled run (despawn +
+    # respawn same tick, same oid): records surface
+    # in wire order, so the session pops the old
+    # entry and then re-adds it - never the reverse.
+    readd_msg = bundled_msg(
+        bytes.fromhex("44052c7c0080") + spawn_bundled)
+    recs = parse_object_update(readd_msg)
+    assert [r["kind"] for r in recs] == [
+        "player_update", "bundled_delete",
+        "bundled_add"], recs
+    sr = PlayerSession()
+    sr._handle_data_payload(spawn_msg)
+    sr._handle_data_payload(readd_msg)
+    objs = {o["object_id"]: o for o in
+            sr.perception_snapshot()["objects"]}
+    assert objs[0x7C2C]["name"] == "Maria", objs
+
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",
                        "object_id": AREA_A}, recs
