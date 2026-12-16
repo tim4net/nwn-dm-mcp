@@ -4251,18 +4251,27 @@ def tool_player_resolve_tag(args):
                         "(the object Tag to resolve)")
     nth = args.get("nth")
     nth_param = _check_nth_arg(args, "player_resolve_tag")
-    try:
-        wait_s = float(args.get("wait_s")
-                       if args.get("wait_s") is not None
-                       else 45.0)
-    except (TypeError, ValueError):
-        raise ToolError("player_resolve_tag 'wait_s' "
-                        "must be a number of seconds")
-    wait_s = max(0.0, min(wait_s, 120.0))
+    # _finite_arg family (dm_roster wait_s, #165):
+    # bare float() made wait_s=True a 1 s poll and
+    # nan a 0 s no-wait via the clamp - both read
+    # back as a flat still-pending false negative,
+    # the silent pattern the target verbs track.
+    # 0 stays a real no-wait, numeric strings stay,
+    # the 120 s clamp for large finite waits stays.
+    wait_s = min(_finite_arg(args, "wait_s",
+                             "player_resolve_tag",
+                             default=45.0, lo=0),
+                 120.0)
     db = (args.get("bridge_db")
           or (CTX.player_world or {}).get("db")
           or CTX.bridge_db or _env("NWN_BRIDGE_DB")
           or _env("NWN_PLAYER_WORLD_DB"))
+    if db and not isinstance(db, str):
+        raise ToolError(
+            "player_resolve_tag 'bridge_db' must be "
+            f"a path string, got {db!r} - a non-string "
+            "crashed bare in expanduser outside the "
+            "tool wrap, before any row was queued")
     lines = []
     resolved = None
     if db:
