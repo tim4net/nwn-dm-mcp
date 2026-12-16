@@ -100,6 +100,23 @@ def main():
         "e64d00002a0061")) is None
     assert parse_quickchat_bark(bytes.fromhex(
         "e64d0080310061")) is None
+    # 8-byte trailing-byte variant decodes, byte retained
+    # undecoded (Glimmer wart on PR #153, 2026-12-16);
+    # 9 bytes still refuses, guards still apply at 8.
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00802a006100")) == {
+            "speaker_id": 0x4DE6,
+            "wire_oid": 0x80004DE6,
+            "voice_id": 42, "tail_byte": 0x61,
+            "trailing_byte": 0x00}
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00802a0061ff"))["trailing_byte"] == 0xFF
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00802a00610000")) is None
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d00002a006100")) is None
+    assert parse_quickchat_bark(bytes.fromhex(
+        "e64d008031006100")) is None
 
     # Session: a (22, 0) broadcast lands in the chat
     # ring as channel quickchat naming speaker + voice,
@@ -122,6 +139,16 @@ def main():
     entries = obs.chat_snapshot()
     assert len(entries) == 2, entries
     assert entries[1].get("unparsed") is True, entries
+    # 8-byte variant lands parsed in the ring, not raw.
+    trail_msg = (bytes([0x50, 0x16, 0x00])
+                 + (14).to_bytes(4, "little")
+                 + bytes.fromhex("fbffffff22006100"))
+    obs._handle_data_payload(trail_msg)
+    entries = obs.chat_snapshot()
+    assert len(entries) == 3, entries
+    assert entries[2]["voice_id"] == 34, entries
+    assert entries[2]["trailing_byte"] == 0x00, entries
+    assert not entries[2].get("unparsed"), entries
 
     print("test_quickchat: PASS")
     return 0
