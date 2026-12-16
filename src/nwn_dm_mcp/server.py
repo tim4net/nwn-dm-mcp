@@ -6282,9 +6282,31 @@ _HANDLE_LOCK = threading.Lock()
 
 def _handle(msg):
     """Returns a response dict, or None for notifications."""
+    # Envelope validators (#107): the dispatch layer
+    # assumed dict shapes the wire does not guarantee.
+    # A valid-JSON non-object message ([], "x", 42)
+    # crashed msg.get here AND in both transports'
+    # recovery handlers (msg.get("id")), killing the
+    # stdio server outright; params="x" crashed the
+    # same way; an unhashable tool name ([]) crashed
+    # the map lookup before the handler try; and
+    # falsy non-dict arguments ([], False, 0, "")
+    # coerced via `or {}` and EXECUTED the tool with
+    # no args - the falsy-default trap (#166/#171)
+    # one layer up, live for every no-arg/defaulting
+    # verb (respawn, disconnect, inventory...).
+    # Refuse malformed envelopes pre-dispatch; only
+    # omission/None keeps the empty-params/args form.
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600,
+                          "message": "invalid request: "
+                          "message must be an object"}}
     method = msg.get("method")
     msg_id = msg.get("id")
-    params = msg.get("params") or {}
+    params = msg.get("params")
+    if params is None:
+        params = {}
 
     def result(value):
         return {"jsonrpc": "2.0", "id": msg_id, "result": value}
@@ -6293,8 +6315,13 @@ def _handle(msg):
         return {"jsonrpc": "2.0", "id": msg_id,
                 "error": {"code": code, "message": message}}
 
+    if not isinstance(params, dict):
+        return error(-32602, "invalid params: params "
+                             "must be an object")
     if method == "initialize":
-        version = params.get("protocolVersion") or PROTOCOL_VERSION
+        version = params.get("protocolVersion")
+        if not isinstance(version, str) or not version:
+            version = PROTOCOL_VERSION
         return result({
             "protocolVersion": version,
             "capabilities": {"tools": {}},
@@ -6311,12 +6338,21 @@ def _handle(msg):
             for t in TOOLS]})
     if method == "tools/call":
         name = params.get("name")
+        if not isinstance(name, str):
+            return error(-32602, "invalid params: tool "
+                                 "name must be a string")
         tool = _TOOL_MAP.get(name)
         if tool is None:
             return error(-32602, f"unknown tool: {name}")
+        arguments = params.get("arguments")
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return error(-32602, "invalid params: "
+                                 "arguments must be an "
+                                 "object")
         try:
-            return result(tool["handler"](params.get("arguments")
-                                          or {}))
+            return result(tool["handler"](arguments))
         except ToolError as e:
             return result(_text(str(e), is_error=True))
         except Exception as e:  # never take the server down
@@ -6401,7 +6437,10 @@ def run_http(bind: str, port: int) -> int:
                 try:
                     resp = _handle(msg)
                 except Exception as e:  # last-resort guard
-                    resp = {"jsonrpc": "2.0", "id": msg.get("id"),
+                    resp = {"jsonrpc": "2.0",
+                            "id": msg.get("id")
+                            if isinstance(msg, dict)
+                            else None,
                             "error": {"code": -32603,
                                       "message":
                                           f"internal error: {e}"}}
@@ -6450,7 +6489,10 @@ def run_stdio() -> int:
         try:
             resp = _handle(msg)
         except Exception as e:  # last-resort guard
-            resp = {"jsonrpc": "2.0", "id": msg.get("id"),
+            resp = {"jsonrpc": "2.0",
+                            "id": msg.get("id")
+                            if isinstance(msg, dict)
+                            else None,
                     "error": {"code": -32603,
                               "message": f"internal error: {e}"}}
         if resp is not None:
