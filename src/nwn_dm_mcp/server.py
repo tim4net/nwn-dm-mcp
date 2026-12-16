@@ -3584,12 +3584,45 @@ def tool_spawn(args):
     if not args.get("resref"):
         raise ToolError("dm_spawn needs 'resref' (the template to "
                         "spawn)")
-    return _bridge_enqueue("spawn", {
-        "actor_tag": args.get("actor_tag", ""),
-        "target_tag": args.get("target_tag"),
-        "location": args.get("location"),
-        "param": args["resref"],
-    })
+    target_tag = args.get("target_tag")
+    if target_tag is not None and (
+            not isinstance(target_tag, str) or not target_tag):
+        raise ToolError("dm_spawn 'target_tag' must be a "
+                        "non-empty string when given (omit it "
+                        "for the consumer default tag)")
+    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    try:
+        row_id = _bridge_enqueue_id("spawn", {
+            "actor_tag": args.get("actor_tag", ""),
+            "target_tag": args.get("target_tag"),
+            "location": args.get("location"),
+            "param": args["resref"],
+        })
+    except BridgeError as e:
+        return _text(str(e), is_error=True)
+    # #90 residual 3 (spawn-tag contract): the consumer creates
+    # the creature with an explicit Tag (CreateObject sTag in
+    # rgx_bridge_dm.nss DoDmSpawn) - the caller's target_tag, or
+    # RGX_SPAWN_<rowid> when omitted. The resref is NOT the Tag:
+    # inspecting/resolving by resref refuses "no such tag"
+    # (witness-1 bridge row 627). Name the effective tag here, at
+    # queue time, so the caller never has to guess it; it
+    # resolves only once the consumer row lands 'done'.
+    effective_tag = target_tag or f"RGX_SPAWN_{row_id}"
+    return _text(
+        f"Queued bridge action 'spawn' as row #{row_id} "
+        f"(status 'pending') in {db}. A server-side consumer "
+        "executes or refuses it on its heartbeat; the row's "
+        "status/result fields record the outcome. "
+        f"Effective spawn tag: '{effective_tag}'"
+        + (" (consumer default for this row; no target_tag "
+           "given)" if not target_tag else "")
+        + f" - the creature carries that Tag, not its resref "
+        f"'{args['resref']}'. Once the row is 'done', reach it "
+        f"by tag with dm_inspect / player_resolve_tag "
+        f"target_tag='{effective_tag}' (resolving by resref "
+        "refuses); the oid from seat perception is the other "
+        "handle.")
 
 
 def tool_give(args):
@@ -3836,7 +3869,11 @@ def tool_player_resolve_tag(args):
             f"Static area directory has no authored "
             f"instance of tag '{tag}' either - check the "
             f"spelling, or the object is spawned at "
-            f"runtime.")
+            f"runtime. A dm_spawn creature carries its "
+            f"effective spawn tag (the target_tag given, "
+            f"or RGX_SPAWN_<spawn row id> when omitted), "
+            f"never its resref - resolve that tag, or use "
+            f"the oid from seat perception (#90).")
     return _text("\n".join(lines),
                  is_error=resolved is None and not matches)
 
@@ -3995,8 +4032,15 @@ TOOLS = [
         "name": "dm_spawn",
         "description": "Queue a server-side bridge action: spawn "
                        "a template resref (optionally at a "
-                       "location, with a tag). Writes one "
-                       "'pending' row to bridge_action_queue.",
+                       "location, with a tag). The creature "
+                       "carries target_tag as its Tag, or "
+                       "RGX_SPAWN_<row id> when target_tag is "
+                       "omitted - never its resref; the queued "
+                       "reply names the effective tag, which "
+                       "dm_inspect / player_resolve_tag reach "
+                       "once the row is 'done' (#90). Writes "
+                       "one 'pending' row to "
+                       "bridge_action_queue.",
         "inputSchema": {
             "type": "object",
             "properties": {

@@ -48,9 +48,11 @@ last, every `.bic`-witnessed leg logout-last on its seat
    #90 authored-not-run pins from PR #140: entry-mask 0x2b00/0x2a00
    body/bundled split incl. unknown-remainder and truncation
    refusals, and bundled Delete parse + session perception pop),
-   and
    `tests/test_missing_verbs.py` (mode-toggle witness incl.
-   targeted target-entry watch and timeout validation). A red
+   targeted target-entry watch and timeout validation), and
+   `tests/test_dm_spawn_tag.py` (#90 residual 3: dm_spawn queued
+   reply names the effective tag, explicit or
+   `RGX_SPAWN_<row id>`). A red
    test here stops the window before any seat leg fires.
    Start the `rgxwiz1` build path in parallel now (GUI chargen to
    spec or builder extension, #114) — it is not a plain bic job.
@@ -70,8 +72,9 @@ last, every `.bic`-witnessed leg logout-last on its seat
    sit via in-range `player_use`. WORD table is BUILDER-VERIFY
    until one id witnesses (docs/quickchat-builder-spec.md).
 5. **Raw captures, piggyback while seats are placed:** #21 settled
-   `player_use` mask capture and #90 spawn-tag capture, both now
-   readable via PR #134 raw retention; #17 tell-by-name capture
+   `player_use` mask capture (readable via PR #134 raw
+   retention) and the #90 spawn-tag verification in step 5b;
+   #17 tell-by-name capture
    while a second seat is present. Capture-first: no flip claimed
    from these alone. #8 DM-avatar capture rides this placement
    too (recipe #8 comment 7764464698, scheduling note 7769429446):
@@ -94,8 +97,17 @@ last, every `.bic`-witnessed leg logout-last on its seat
    Both legs are confirmation of desk-pinned decode,
    not census flips; a failure here parks #90 residuals 1+2 open
    with the raw frame attached, and does not block steps 6-12.
-   Residual 3 (spawn-tag inspectability) is unchanged and still
-   rides the step-5 capture.
+   Residual 3 (spawn-tag contract, desk-decided): the consumer
+   already creates the creature with an explicit Tag
+   (`CreateObject` sTag in `DoDmSpawn`) - caller's `target_tag`,
+   or `RGX_SPAWN_<spawn row id>` when omitted; the resref is
+   never the Tag (witness-1 row 627 refused by resref).
+   `dm_spawn` now names that effective tag in its queued reply.
+   Live leg here: spawn with no `target_tag`, confirm the reply
+   names `RGX_SPAWN_<row id>`, and once the row is `done`
+   `dm_inspect` / `player_resolve_tag` on that tag resolves the
+   creature (resref form still refuses - that refusal is the
+   contract, not a defect). No census flip rides this.
 6. **Store-identify control #105** while a store can be opened
    server-side once: fresh unidentified item + gold,
    `player_store {action: identify}`, hard witness = saved `.bic`
