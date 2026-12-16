@@ -52,6 +52,19 @@ opens or close; accepted as non-required, reply-side gap only.
 Close leaves the [C] snapshot cached with no clear record.
 Witness contract: fresh [C] contents after gui_open + 25/1 open.
 
+**2026-12-16 00:10 CT party-leadership flip (Lane A): 55 = 36 works /
+13 partial / 4 missing / 2 not exercised.** Party list/leadership
+partial->works live 2026-12-15/16, rig seat 8797 + Glimmer seat
+8800 (#129, evidence comments party formation
+23:44 CT and 7761244443 leader probe 00:09-00:14 CT): invite/accept
+(14/9+14/11), membership list (14,1) count+oids from both seats,
+party chat cross-heard, and leadership transfer (14/8) effect
+witnessed via kick rights (14/7 AttemptRemove): non-leader kick
+refused twice, leader kick dissolved, post-transfer new-leader kick
+dissolved. (14,1) body carries no leader field and refusals are
+silent; witness contract is the kick-rights probe. Stealth retested
+same window party and non-party, no disappear witness, stays partial.
+
 Works flips since Lane 5, each on live evidence (not merge alone):
 perceive post-arrival spawns missing->works (#39 CLOSED live
 2026-12-15, PR #84/#85, two witnesses; residuals in #90) and
@@ -73,7 +86,7 @@ reply 0.2s on seat 8797). (Spell-like abilities and heal-kit
 were partial at that recount; both flipped works same
 afternoon, see above.)
 
-## WORKS (35)
+## WORKS (36)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
 (2026-12-04) · level-up (.bic truth, 2026-12-04) · talk · shout ·
 whisper† · party say · tell by-id · hear chat channels · perception
@@ -90,22 +103,24 @@ unmemorize (2026-12-12) · attack melee/ranged (live 2026-12-10,
 ground pickup (2026-12-13) · container/corpse take
 (2026-12-15, #41 closed) · container open (2026-12-15, #129
 batch 1, fresh [C] contents; (25,1) Status absent, non-required) ·
+party list/leadership (2026-12-15/16, #129, transfer effect via
+kick-rights probe; no leader field in (14,1)) ·
 death/respawn (2026-12-10, #43 closed) ·
 use_item consumable (target preserved, 2026-12-15, #42 closed) ·
 heal-kit self (2026-12-15) · heal-other via use_item target
 (2026-12-15, wolf hp 14/15->15/15) · spell-like abilities
 (2026-12-15, grant+fire 102, AC 12->16, #89 closed)
-— that is 36 named; one of whisper†/party-say† may have been a
-single chat row Dec 13. †Count held at 35 pending row-identity check.
+— that is 37 named; one of whisper†/party-say† may have been a
+single chat row Dec 13. †Count held at 36 pending row-identity check.
 
-## PARTIAL (14)
+## PARTIAL (13)
 Cast (settle-wait only) ·
 inventory read (repository stream proven 2026-12-15; general
 surface built 2026-12-15 lane A - player_inventory action=read,
 cached R/I + refresh gui_close->gui_open full re-send; live
 refresh witness owed, no flip on build alone) ·
 sit/emotes (text-only) ·
-flee · save/export (logout only) · party list/leadership ·
+flee · save/export (logout only) ·
 tag->oid (authored proven live; inspect-oid regression closed 2026-12-15, pack md5 d2e4e252, row 943 oid:4d92; spawns not tag-inspectable, #90) ·
 lock/unlock (feedback-15, flip unproven) · combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle
