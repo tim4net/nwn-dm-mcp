@@ -2042,7 +2042,29 @@ def tool_player_toggle_mode(args):
     oid = args.get("object_id")
     if oid is not None:
         oid = _tail_oid(args, "player_toggle_mode")
-    timeout = float(args.get("timeout") or 6.0)
+    # timeout=0 is a real request (check once, no
+    # wait), not a missing value; a non-numeric or
+    # negative timeout is a ToolError, never a bare
+    # float() raise outside the wrap below.
+    raw_timeout = args.get("timeout")
+    if raw_timeout is None:
+        timeout = 6.0
+    else:
+        try:
+            if isinstance(raw_timeout, bool):
+                raise ValueError("bool is not a timeout")
+            timeout = float(raw_timeout)
+        except (TypeError, ValueError):
+            raise ToolError(
+                "player_toggle_mode timeout must be a "
+                "number of seconds >= 0 (0 checks once "
+                "without waiting)")
+        if timeout < 0 or timeout != timeout \
+                or timeout == float("inf"):
+            raise ToolError(
+                "player_toggle_mode timeout must be a "
+                "finite number of seconds >= 0 (0 "
+                "checks once without waiting)")
     try:
         res = CTX.player.toggle_mode_witnessed(
             mode, oid, timeout=timeout)
@@ -2055,30 +2077,36 @@ def tool_player_toggle_mode(args):
     head = (f"Toggle {name}{extra} sent (wire message "
             "6/0A). Instant server-side mode flip, no "
             "queue record; toggling again turns it off. ")
+    entry_label = ("target-entry" if oid is not None
+                   else "own-entry")
     if res["witnessed"]:
         return _text(
             head
             + f"Acceptance witness ({res['basis']}): "
             f"(5, 1) stream delta "
-            f"{res['stream_delta']}, own-entry updates "
-            f"delta {res['own_updates_delta']} within "
+            f"{res['stream_delta']}, {entry_label} "
+            f"updates delta "
+            f"{res['target_updates_delta']} within "
             f"{res['elapsed_s']} s - the pattern accepted "
             "toggles showed live. Mode state itself is "
             "unparsed; this is not effect proof, so "
             "confirm the mode effect (combat delta, "
             "perception change, detection) before "
             "claiming the verb works.")
+    limit = (f" Witness limit: {res['witness_limit']}."
+             if res.get("witness_limit") else "")
     return _text(
         head
         + f"No acceptance witness within {timeout:g} s "
         f"((5, 1) stream delta {res['stream_delta']}, "
-        f"own-entry updates delta "
-        f"{res['own_updates_delta']}). Flat is the "
+        f"{entry_label} updates delta "
+        f"{res['target_updates_delta']}). Flat is the "
         "pattern a feat/skill-gated refusal showed live "
         "(a mode the creature lacks refuses silently "
-        "server-side); a stream delta without an "
-        "own-entry refresh is contamination, not "
-        "acceptance. Not proof the send was dropped.")
+        "server-side); a stream delta without a "
+        f"{entry_label} refresh is contamination, not "
+        "acceptance. Not proof the send was dropped."
+        + limit)
 
 
 def _named_id(args, key, names, tool):
@@ -4552,11 +4580,16 @@ TOOLS = [
                        "dirty_fighting 11. Instant "
                        "server-side flip; toggle again to "
                        "turn off. No queue record; watches "
-                       "for the acceptance witness (own "
-                       "(5, 1) entry refresh; flat stream "
-                       "is the feat/skill-gated refusal "
-                       "pattern). Acceptance is not mode-"
-                       "state or effect proof.",
+                       "for the acceptance witness (the "
+                       "toggle target (5, 1) entry "
+                       "refresh - own entry, or the "
+                       "object_id entry for counterspell; "
+                       "flat stream is the feat/skill-"
+                       "gated refusal pattern). Optional "
+                       "timeout seconds (default 6; 0 "
+                       "checks once without waiting). "
+                       "Acceptance is not mode-state or "
+                       "effect proof.",
         "inputSchema": {
             "type": "object",
             "properties": {
