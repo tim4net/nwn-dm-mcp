@@ -1504,12 +1504,17 @@ def tool_player_tell(args):
     if not text:
         raise ToolError("player_tell needs a non-empty 'text'")
     player_id = args.get("player_id")
+    # DWORD on the wire: an over-32-bit id masked in
+    # the builder (2**32 -> player 0) and the tell
+    # landed on a different connection silently.
     if isinstance(player_id, bool) \
             or not isinstance(player_id, int) \
-            or player_id < 0:
+            or player_id < 0 \
+            or player_id > 0xFFFFFFFF:
         raise ToolError(
-            "player_tell needs a non-negative integer "
-            "'player_id' - the target connection's server "
+            "player_tell needs a non-negative 32-bit "
+            "integer 'player_id' - the target "
+            "connection's server "
             "player slot (the engine log's 'Joined as "
             "Player N' is wire id N-1)")
     try:
@@ -2761,12 +2766,27 @@ def _loot_oid(args, key, tool):
     return oid
 
 
+def _action_arg(args, default, actions):
+    # action=0/False/""/[] silently defaulted via
+    # `or` (container opened, store BOUGHT, inventory
+    # equipped) - the player_use form trap (#166) on
+    # the three action-defaulting verbs. Only
+    # omission (None) takes the default.
+    action = args.get("action")
+    if action is None:
+        return default
+    if action not in actions:
+        raise ToolError(
+            "'action' must be " + " / ".join(actions)
+            + f" (got {action!r})")
+    return action
+
+
 def tool_player_container(args):
     oid = _loot_oid(args, "object_id", "player_container")
-    action = args.get("action") or "open"
-    if action not in ("open", "close", "next", "previous"):
-        raise ToolError("'action' must be open / close / "
-                        f"next / previous (got {action!r})")
+    action = _action_arg(
+        args, "open",
+        ("open", "close", "next", "previous"))
     timeout = _tail_timeout(args, "player_container",
                             default=4.0)
     try:
@@ -2812,8 +2832,14 @@ def tool_player_pickup(args):
          if args.get("container_id") is not None
          else 0x7F000000},
         "container_id", "player_pickup")
-    x = _int_arg(args, "x", "player_pickup", default=0)
-    y = _int_arg(args, "y", "player_pickup", default=0)
+    # BYTE grid: 256/-1 passed the tool and died as
+    # a bare builder ValueError (only SessionError
+    # is wrapped here); refuse pre-send, like the
+    # property_index bound (#163 wart).
+    x = _int_arg(args, "x", "player_pickup",
+                 default=0, lo=0, hi=0xFF)
+    y = _int_arg(args, "y", "player_pickup",
+                 default=0, lo=0, hi=0xFF)
     timeout = _tail_timeout(args, "player_pickup",
                             default=8.0)
     try:
@@ -2857,12 +2883,9 @@ def tool_player_pickup(args):
 
 
 def tool_player_store(args):
-    action = args.get("action") or "buy"
-    if action not in ("buy", "sell", "close",
-                      "identify", "panel"):
-        raise ToolError("'action' must be buy / sell / "
-                        "close / identify / panel (got "
-                        f"{action!r})")
+    action = _action_arg(
+        args, "buy",
+        ("buy", "sell", "close", "identify", "panel"))
     timeout = _tail_timeout(args, "player_store",
                             default=4.0)
     try:
@@ -2870,10 +2893,14 @@ def tool_player_store(args):
             CTX.player.store_close()
             return _text("Store close sent (wire 7/6).")
         if action == "panel":
+            # Panel minor is 4/5 only and value a
+            # BYTE; both died bare in the builder.
             minor = _int_arg(args, "minor",
-                             "player_store", default=4)
+                             "player_store", default=4,
+                             lo=4, hi=5)
             value = _int_arg(args, "value",
-                             "player_store", default=0)
+                             "player_store", default=0,
+                             lo=0, hi=0xFF)
             CTX.player.store_panel(minor, value)
             return _text(
                 f"Store panel selector sent (wire "
@@ -2888,9 +2915,9 @@ def tool_player_store(args):
                 "pinned; witness gold/item state.")
         if action == "buy":
             x = _int_arg(args, "x", "player_store",
-                         default=0)
+                         default=0, lo=0, hi=0xFF)
             y = _int_arg(args, "y", "player_store",
-                         default=0)
+                         default=0, lo=0, hi=0xFF)
             target = _loot_oid(
                 {"target_id": args.get("target_id")
                  if args.get("target_id") is not None
@@ -2929,15 +2956,11 @@ def tool_player_store(args):
 
 
 def tool_player_inventory(args):
-    action = args.get("action") or "equip"
     actions = ("read", "equip", "drop", "unequip",
                "repository_move", "learn_scroll",
                "toggle", "itemuse", "use_item",
                "gui_open", "gui_close", "gui_panel")
-    if action not in actions:
-        raise ToolError("'action' must be " +
-                        " / ".join(actions) +
-                        f" (got {action!r})")
+    action = _action_arg(args, "equip", actions)
     timeout = _tail_timeout(args, "player_inventory",
                             default=4.0)
     try:
@@ -3008,7 +3031,8 @@ def tool_player_inventory(args):
             if action == "gui_panel":
                 panel = _int_arg(args, "panel",
                                  "player_inventory",
-                                 default=0, lo=0)
+                                 default=0, lo=0,
+                                 hi=0xFF)
                 CTX.player.gui_inventory(
                     panel=panel,
                     flag=_bool_arg(
@@ -3121,8 +3145,20 @@ def tool_player_inventory(args):
                     kw[key] = _loot_oid(
                         args, key, "player_inventory")
                 else:
+                    # slot is a DWORD (masked in the
+                    # builder: -1 / 2**32+4 equipped
+                    # a different slot silently);
+                    # x/y are BYTE grid cells on
+                    # unequip/repository_move (bare
+                    # builder ValueError past 255).
+                    bounds = {"slot": (0, 0xFFFFFFFF),
+                              "x": (0, 0xFF),
+                              "y": (0, 0xFF)}
+                    lo, hi = bounds.get(
+                        key, (None, None))
                     kw[key] = _int_arg(
-                        args, key, "player_inventory")
+                        args, key, "player_inventory",
+                        lo=lo, hi=hi)
         if action == "repository_move" \
                 and "repository_id" not in kw:
             raise ToolError(
