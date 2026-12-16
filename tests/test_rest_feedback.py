@@ -58,6 +58,12 @@ def main():
     f = parse_feedback_message(bytes.fromhex("790071"))
     assert f["id"] == 121 and f["name"] == "EQUIP_ONE_HANDED_WEAPON", f
 
+    # Feedback 15: OBJECT_SPECIAL_KEY (lock attempt, #108),
+    # bare id + bit-region byte, empty payload.
+    f = parse_feedback_message(bytes.fromhex("0f0061"))
+    assert f["id"] == 15 and f["name"] == "OBJECT_SPECIAL_KEY", f
+    assert f["bit_region"] == 0x61 and "text" not in f, f
+
     # Feedback 204: SEND_MESSAGE_TO_PC, string-carrying.
     # Body verbatim from the census.
     f = parse_feedback_message(bytes.fromhex(
