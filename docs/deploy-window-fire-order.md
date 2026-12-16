@@ -1,0 +1,117 @@
+# Deploy/witness window fire order — refreshed at main 25021dd (#107)
+
+Desk refresh 2026-12-16 (Lane A). Supersedes the fire order in #107
+comments 7756701832 + 7757322328, which was written at main
+`d2d3b5b`, census 34/15/4/2. Since then: container-open and
+party-leadership flipped on live evidence (census now
+**36 works / 13 partial / 4 missing / 2 not exercised**), the
+Events pack `97d73557` is installed on the spike, and PRs #132-#136
+landed (QuickChat spec + builder/tool, raw (5,1) frame retention,
+save/export logout-last recipe, cast contract). No seat driven, no
+fetched code run, nothing deployed by this refresh. The window
+itself remains gated on the plain-words clear to process fetched
+main on the game host; this doc only makes the order current so
+the window spends no time re-deriving it.
+
+## What dropped out of the old order
+
+- Events install sequencing: installed already; step 0 only
+  confirms boot/seats.
+- `tests/test_rest_feedback.py` desk run: executed PASS 2026-12-15
+  (feedback 15 = OBJECT_SPECIAL_KEY); only the live naming witness
+  remains, riding lockflip arms A/C below.
+- #23 pytest debt: cleared 2026-12-15 (44 passed).
+- Container-open and party batches: flipped, do not re-fire.
+
+## Fire order
+
+Least seat disruption first, character swaps batched, hostile leg
+last, every `.bic`-witnessed leg logout-last on its seat
+(docs/save-export-logout-last.md).
+
+0. **Preconditions:** plain-words clear in hand; spike booted clean
+   on pack `97d73557`; seats re-placed/confirmed; single driver per
+   seat (overlapping drivers contaminated the Dec 15 walk probes).
+   Do not start mid-restart.
+1. **Deploy once:** main at/past `25021dd` side-by-side on the game
+   host; swap rig seat drivers; verify `player_quickchat`,
+   `player_trade`, and `player_inventory` refresh in tools/list.
+   Run the authored-not-run tests first: `tests/test_quickchat.py`
+   (byte-assert hello 34) and `tests/test_object_stream.py`
+   (raw header/frame retention incl. mask-0x40 surface). A red
+   test here stops the window before any seat leg fires.
+   Start the `rgxwiz1` build path in parallel now (GUI chargen to
+   spec or builder extension, #114) — it is not a plain bic job.
+2. **Inventory refresh #121** (one seat): pass flips census
+   36/13 -> 37/12. Establishes refreshed baselines later steps
+   reuse.
+3. **Trade swap #112** (two seats, reuse step-2 baselines):
+   start/add/remove/move/lock/accept/close per issue recipe.
+4. **QuickChat Leg B + sit Leg C #129** (two seats, observer
+   required): `player_quickchat` hello 34 / yes 35 / laugh 42,
+   flee 7 spot-check only (not a flee-row witness); observer
+   chat-ring entry naming the actor is the witness, then Leg C
+   sit via in-range `player_use`. WORD table is BUILDER-VERIFY
+   until one id witnesses (docs/quickchat-builder-spec.md).
+5. **Raw captures, piggyback while seats are placed:** #21 settled
+   `player_use` mask capture and #90 spawn-tag capture, both now
+   readable via PR #134 raw retention; #17 tell-by-name capture
+   while a second seat is present. Capture-first: no flip claimed
+   from these alone.
+6. **Store-identify control #105** while a store can be opened
+   server-side once: fresh unidentified item + gold,
+   `player_store {action: identify}`, hard witness = saved `.bic`
+   Identified flip + gold delta. Same store staging serves the
+   capstone store leg.
+7. **Capstone re-fire #107:** consolidated walk recipe comment
+   7760665467 stands verbatim (abort first, minute-scale settle,
+   no stacked moves, single driver); currency re-checked at
+   `6355ef6` comment 7764465192, and PR #136 is docs-only.
+   DM-stage loot container/corpse, store (step 6), lethal
+   encounter; post-arrival spawn only after baseline/walk;
+   death leg last inside the run; seat respawns/re-enters after.
+8. **Cast two-login witness #129** (docs/cast-contract.md):
+   Login A fresh-login cast 102 flags=1 self, no memorize in that
+   login; Login B memorize-fresh control/treatment. Logout-last
+   each login, `.bic` Ready diff is the slot witness. Both logins
+   pass = cast flips partial->works.
+9. **Save/export logout-last #129** (docs/save-export-logout-last.md):
+   last leg on its seat, after every other `.bic`-witnessed leg
+   for that seat; dated negative-control + known-change logout
+   diff + reload. If the rig seat is needed in steps 10-11, defer
+   this to after step 11 — the constraint is seat-local, not
+   window-global.
+10. **Bic batch build + upload** (one gated batch, re-parse verify
+    each): `rgxrogue1.bic` (#105/#108), `rgxtrap1.bic` (#115).
+11. **Feat/hostile legs in old order:** pickpocket #105 leg 2 on
+    rgxrogue1 (raw feedback ids vs predicted watch list; none
+    enters FEEDBACK_NAMES unobserved); lockflip #108 arms B/C on
+    the same seat (feedback-15 live naming witness falls out of
+    arms A/C); traps #115 on rgxtrap1 (stack-1 `dm_give` x3,
+    placed-trap oid by perception oid-set diff, disable, failure
+    legs); counterspell #114 last (hostile toggle disrupts the
+    counter seat; memorize 107, rest, Ready readback, toggle,
+    cast flags=1, non-hostile negative, pre-toggle leg, toggle
+    off). Counterspell still needs rgxwiz1 uploaded plus an
+    agreed counter-seat window.
+12. **Quirk witnesses + recount:** #11 left_click 0xA8 and #27
+    duplicate-tag guard live witnesses on the deployed tree, then
+    one census recount flipping only rows with live evidence from
+    steps 2-11. The whisper/party-say dagger row-identity stays
+    held at the counted total until separately resolved.
+
+## Not in this window unless staging lands first
+
+Combat modes, stealth, search, knockdown/disarm, taunt, and flee
+(#129) each need a feat/ranks seat and/or a provably valid hostile
+target; held seats have none of the required feats/ranks and no
+vault character carries knockdown/disarm (assessed 2026-12-16,
+#129 comment 7765139578, with abort conditions). They piggyback
+only if that staging is done before the window; they do not block
+steps 0-12.
+
+## Remaining gates
+
+Plain-words clear (steps 1-12); rgxwiz1 build path + counter-seat
+window (step 11 counterspell). Everything else above is staged
+and recipe-pinned on its issue or doc.
