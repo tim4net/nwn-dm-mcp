@@ -349,3 +349,22 @@ seat walks via the module bridge (PLAYER.md, Movement).
 A cloned bot seat that wants movement needs the same
 pair Saskia's player seat (above) runs with: a location
 record in the world DB and a Tag on its fixture .bic.
+
+## Staleness detection (#23)
+
+The driver daemon rewrites `~/.cache/nwn-dm-driver/heartbeat`
+(pid + epoch) every 15 s from its own thread, independent of
+game traffic. `dm_remote.py stale-check` reads only that
+file — no socket I/O, never starts a daemon — and exits 0
+fresh / 3 stale (heartbeat older than 180 s) / 4 missing.
+Missing is never treated as stale: no daemon yet, or a
+daemon predating heartbeat support, is not killed on that
+evidence. `seat_supervisor.sh` runs stale-check before each
+status call; on stale it logs, stops the daemon (10 s
+timeout), kills the heartbeat pid if it survives, and the
+normal loop reconnects the seat. The daemon `ping` op also
+reports heartbeat age and seconds since the last server
+line. Deploy note: the running seat picks this up only when
+the daemon and supervisor next restart on xps-1; until then
+the old daemon has no heartbeat file and stale-check
+reports missing (rc 4), which the new supervisor ignores.

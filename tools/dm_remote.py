@@ -44,6 +44,7 @@ Usage:
     dm_remote.py call dm_disconnect
     dm_remote.py rpc '{"jsonrpc":"2.0","id":9,"method":"ping"}'
     dm_remote.py status        # daemon + session state
+    dm_remote.py stale-check   # heartbeat age, no socket I/O
     dm_remote.py stop          # end session, stop the daemon
 
 Exit status is non-zero when the tool result is an error or
@@ -60,6 +61,13 @@ import time
 
 DEFAULT_CONFIG = "~/.config/nwn-dm-driver/driver.json"
 REQUEST_TIMEOUT = 180.0
+# Staleness detection (#23): the daemon rewrites a heartbeat
+# file (pid + epoch) on this cadence from its own thread, so
+# a wedged daemon is distinguishable from a live-but-idle one
+# without any socket I/O that could itself hang. A heartbeat
+# older than the default max age (12 missed beats) is stale.
+HEARTBEAT_EVERY = 15.0
+DEFAULT_MAX_HEARTBEAT_AGE = 180.0
 
 
 class DriverError(Exception):
@@ -89,6 +97,37 @@ def sock_path(cfg):
     return os.path.join(cfg["state_dir"], "driver.sock")
 
 
+def heartbeat_path(cfg):
+    return os.path.join(cfg["state_dir"], "heartbeat")
+
+
+def read_heartbeat(state_dir):
+    """Parse the daemon heartbeat file; None if absent/bad.
+
+    Missing is NOT stale: a daemon started before heartbeat
+    support (or no daemon at all) has no file, and callers
+    must not kill on that evidence alone.
+    """
+    try:
+        with open(os.path.join(state_dir, "heartbeat")) as f:
+            parts = f.read().split()
+    except OSError:
+        return None
+    try:
+        return {"pid": int(parts[0]), "epoch": float(parts[1])}
+    except (IndexError, ValueError):
+        return None
+
+
+def classify_staleness(heartbeat, now,
+                       max_age=DEFAULT_MAX_HEARTBEAT_AGE):
+    """Return (verdict, age_s): fresh, stale, or missing."""
+    if heartbeat is None:
+        return "missing", None
+    age = now - heartbeat["epoch"]
+    return ("stale" if age > max_age else "fresh"), age
+
+
 # ---------------------------------------------------------------- daemon
 
 class Daemon:
@@ -103,6 +142,8 @@ class Daemon:
         self.next_id = 1000
         self.dead = None             # reason string once server dies
         self.serving = False
+        self.started = time.time()
+        self.last_rx = None          # last line from server stdout
 
     # -- server process -------------------------------------------------
 
@@ -131,6 +172,7 @@ class Daemon:
     def _reader(self):
         try:
             for raw in self.proc.stdout:
+                self.last_rx = time.time()
                 line = raw.strip()
                 if not line:
                     continue
@@ -231,6 +273,8 @@ class Daemon:
         with open(os.path.join(self.cfg["state_dir"], "ready"),
                   "w") as f:
             f.write(str(os.getpid()))
+        threading.Thread(target=self._heartbeat,
+                         daemon=True).start()
         try:
             while True:
                 conn, _ = srv.accept()
@@ -242,6 +286,20 @@ class Daemon:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+    def _heartbeat(self):
+        # Independent of server traffic: an idle in-world seat
+        # may see no server lines for a long stretch, so the
+        # heartbeat proves the daemon process itself is alive
+        # and scheduling, not that the game session is busy.
+        while True:
+            try:
+                with open(heartbeat_path(self.cfg), "w") as f:
+                    f.write("%d %.3f\n"
+                            % (os.getpid(), time.time()))
+            except OSError:
+                pass
+            time.sleep(HEARTBEAT_EVERY)
 
     def _client(self, conn):
         try:
@@ -261,7 +319,19 @@ class Daemon:
                 if resp is None:
                     resp = {}
             elif op == "ping":
-                resp = {"driver": "ok", "server_dead": self.dead}
+                now = time.time()
+                hb = read_heartbeat(self.cfg["state_dir"])
+                resp = {
+                    "driver": "ok",
+                    "server_dead": self.dead,
+                    "daemon_uptime_s": round(now - self.started, 1),
+                    "heartbeat_age_s": (
+                        None if hb is None
+                        else round(now - hb["epoch"], 1)),
+                    "server_last_rx_age_s": (
+                        None if self.last_rx is None
+                        else round(now - self.last_rx, 1)),
+                }
             elif op == "stop":
                 conn.sendall(b'{"driver": "stopping"}\n')
                 conn.close()
@@ -334,7 +404,7 @@ def ensure_daemon(cfg):
     if daemon_alive(cfg):
         return
     os.makedirs(cfg["state_dir"], exist_ok=True)
-    for name in ("ready", "start-error"):
+    for name in ("ready", "start-error", "heartbeat"):
         try:
             os.unlink(os.path.join(cfg["state_dir"], name))
         except FileNotFoundError:
@@ -386,6 +456,12 @@ def main(argv=None):
                                        "message")
     p_rpc.add_argument("message")
     sub.add_parser("status", help="daemon state plus dm_status")
+    p_stale = sub.add_parser(
+        "stale-check",
+        help="heartbeat staleness only; never starts a daemon "
+             "(exit 0 fresh, 3 stale, 4 missing)")
+    p_stale.add_argument("--max-age", type=float,
+                         default=DEFAULT_MAX_HEARTBEAT_AGE)
     sub.add_parser("start", help="start the daemon only")
     sub.add_parser("stop", help="end the session, stop the daemon")
     sub.add_parser("_daemon", help=argparse.SUPPRESS)
@@ -396,6 +472,21 @@ def main(argv=None):
         if args.cmd == "_daemon":
             run_daemon(cfg)
             return 0
+        if args.cmd == "stale-check":
+            # Deliberately no ensure_daemon: starting a fresh
+            # daemon here would mask the staleness being asked
+            # about, and no socket I/O means this cannot hang
+            # on the wedged daemon it exists to detect.
+            hb = read_heartbeat(cfg["state_dir"])
+            verdict, age = classify_staleness(
+                hb, time.time(), args.max_age)
+            if verdict == "missing":
+                print("heartbeat: missing (no daemon, or daemon "
+                      "predates heartbeat support)")
+                return 4
+            print("heartbeat: %s pid=%d age=%.1fs max-age=%.1fs"
+                  % (verdict, hb["pid"], age, args.max_age))
+            return 3 if verdict == "stale" else 0
         if args.cmd == "start":
             ensure_daemon(cfg)
             print("daemon running")
