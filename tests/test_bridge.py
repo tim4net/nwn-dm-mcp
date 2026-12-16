@@ -70,7 +70,14 @@ def main():
         for bad in ({"target_tag": "door_01", "nth": "2"},
                     {"target_tag": "door_01", "nth": -1},
                     {"target_tag": "door_01", "nth": True},
-                    {"target_tag": "door_01", "nth": 1.5}):
+                    {"target_tag": "door_01", "nth": 1.5},
+                    # Consumer IsIntegerString caps nth at 9
+                    # digits ("bad nth" before resolution);
+                    # a 10+-digit nth is a doomed row (#90).
+                    {"target_tag": "door_01",
+                     "nth": 1000000000},
+                    {"target_tag": "door_01",
+                     "nth": 10 ** 30}):
             try:
                 tool_inspect(bad)
             except ToolError:
@@ -87,6 +94,18 @@ def main():
             "SELECT action, param FROM bridge_action_queue"
             " ORDER BY id DESC LIMIT 1").fetchone()
         assert nth_row == ("inspect", "2"), nth_row
+        # Boundary: the largest 9-digit nth is consumer-legal
+        # (existence is the consumer call) and queues verbatim.
+        os.environ["NWN_BRIDGE_DB"] = path
+        try:
+            tool_inspect({"target_tag": "door_01",
+                          "nth": 999999999})
+        finally:
+            del os.environ["NWN_BRIDGE_DB"]
+        nth_row = conn2.execute(
+            "SELECT action, param FROM bridge_action_queue"
+            " ORDER BY id DESC LIMIT 1").fetchone()
+        assert nth_row == ("inspect", "999999999"), nth_row
         # dm_freeze description states the param contract verbatim
         # (unfreeze-by-0 must be discoverable from the tool surface).
         freeze = [x for x in TOOLS if x["name"] == "dm_freeze"][0]
@@ -97,6 +116,8 @@ def main():
         inspect_tool = [x for x in TOOLS
                         if x["name"] == "dm_inspect"][0]
         assert "nth" in inspect_tool["inputSchema"]["properties"]
+        assert inspect_tool["inputSchema"]["properties"][
+            "nth"]["maximum"] == 999999999
         # dm_give tool-side validation: refusals raise before enqueue
         for bad in ({}, {"resref": "nw_it_medkit001"},
                     {"target_tag": "Lueur"},
