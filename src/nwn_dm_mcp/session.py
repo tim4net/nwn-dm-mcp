@@ -3984,7 +3984,7 @@ class PlayerSession(DMSession):
                 "waiting)")
         try:
             timeout = float(timeout)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             raise ValueError(
                 "timeout must be a number of seconds "
                 ">= 0 and <= 60 (0 checks once without "
