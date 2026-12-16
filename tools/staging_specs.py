@@ -215,37 +215,35 @@ COUNTERSPELL_OPTION1 = [
 COUNTERSPELL_CUE_SCRIPT = "module-scripts/rgx_cs_cue.nss"
 
 
-# --- Second-wizard rig spec (#114 Option 1) ---------------
-# Sheet-checked 2026-12-15 against the fixtures on main:
-# Lueur (fixtures/bic/glimmer-20261207-0011.bic) is
-# Wizard 2 (class 10), Int 16, KnownList1 includes 107,
-# MemorizedList1 [(24, Ready=1)] -- a genuine GUI sheet.
-# The Druid template family (legalplayer1, Int 10)
-# CANNOT be class-patched into this rig: Int 10 cannot
-# cast 1st-level spells (needs Int >= 11), and its
-# ClassList has no School/KnownList/MemorizedList
-# fields for gff_edit to patch (gff_edit sets scalars,
-# prunes/empties lists, renames; it cannot add fields).
-# bic_builder also refuses the Wizard-2 Lueur fixture
-# (single-class level-1 templates only), and a fresh
-# upload must be level 1 with XP/gold/items 0
-# (CharacterFail 9176/9175/9174). Build path is
-# therefore genuine GUI chargen Wizard 1 to this spec
-# (the route that closed creation, tediagine
-# 2026-12-04), or a future builder extension that
-# synthesizes the spell lists. The .bic build/upload
-# itself is gated on Tim's plain words; this spec is
-# the desk staging that makes that one step fireable.
+# --- Second-wizard rig (#114 Option 1) -------------------
+# BUILT 2026-12-16 (Lane C, deploy window): the builder
+# extension landed instead of GUI chargen. The Druid
+# template family (legalplayer1, Int 10) still cannot be
+# class-patched into this rig (Int 10 cannot cast
+# 1st-level spells; no School/KnownList/MemorizedList
+# fields to patch, and gff_edit cannot add fields), so
+# tools/bic_builder.py --wizard-rig downgrades the
+# genuine Wizard-2 sheet (glimmer-20261207-0011.bic,
+# Int 16, KnownList1 [102, 24, 107, 86, 165, 16, 66,
+# 417]) to Wizard 1: ClassLevel 1, LvlStatList truncated
+# to its level-1 record, root SkillList/SkillPoints
+# rewound to that record, KnownList1 truncated to the
+# six level-1 spells, memorized lists emptied, HP 5/5
+# (d4 + CON 1), BAB 0, Will rewound, FactionID 9,
+# XP/gold/items 0. ELC at upload is still the judge; a
+# CharacterFail falls back to GUI chargen to this spec.
 #
-# Abilities mirror Lueur's proven array (30-point buy:
-# 10/13/12/16/11/14). Wizard 1 suffices for BOTH legs:
-# Magic Missile is 1st level, and the counter at this
-# level is the same spell (Dispel Magic is 3rd).
-# L1 slots/day: base 1 + Int-16 bonus 1 = 2.
-# Known L1: 3 + Int mod 3 = 6, all from Lueur's list.
-# Skill allowance (2 + Int mod 3) x 4 = 20; spec spends
-# 12 on the three wizard class skills, banks 8 (banking
-# is legal: Lueur's sheet banks SkillPoints 3).
+# Spec correction vs the 2026-12-15 draft: that draft
+# omitted race and assumed a 20-point skill allowance
+# spent 12 / banked 8. The template is human (Race 6)
+# and its genuine level-1 record carries ranks
+# {1:4, 7:4, 12:2, 14:2, 16:4} with SkillPoints 0, so
+# the built fixture keeps the chargen-written allocation
+# verbatim rather than re-deriving one. Wizard 1
+# suffices for BOTH legs: Magic Missile is 1st level,
+# and the counter at this level is the same spell
+# (Dispel Magic is 3rd). L1 slots/day: base 1 + Int-16
+# bonus 1 = 2. Known L1: 3 + Int mod 3 = 6.
 WIZARD_RIG = {
     "fixture": "fixtures/bic/rgxwiz1.bic",
     "first_name": "Rig",
@@ -260,21 +258,29 @@ WIZARD_RIG = {
     "hp": (5, 5),  # d4 + CON 1
     "abilities": {"str": 10, "dex": 13, "con": 12,
                   "int": 16, "wis": 11, "cha": 14},
+    "template": "fixtures/bic/glimmer-20261207-0011.bic",
+    "race": 6,  # human, as the template
+    "feats": [51, 170, 180, 303, 945],
+    # Genuine level-1 allocation from the template
+    # LvlStatList[0] record, kept verbatim (see above).
     "ranks": {
         1: 4,   # Concentration
         7: 4,   # Lore
+        12: 2,  # Persuade (cross-class)
+        14: 2,  # Search (cross-class)
         16: 4,  # Spellcraft
     },
-    "skill_points_left": 8,
+    "skill_points_left": 0,
     "known_l0": [424, 37, 439, 416, 100, 144, 151],
     "known_l1": [102, 24, SPELL_MAGIC_MISSILE,
                  86, 165, 16],
     "l1_slots_per_day": 2,
-    # Memorized target state before the toggle: 107
-    # memorized Ready=1 in a recorded L1 slot. Fresh
-    # chargen memorized state is whatever the GUI
-    # writes; the fire order memorizes + rests +
-    # verifies Ready rather than assuming it.
+    # Built fixture memorizes nothing: both memorized
+    # lists are empty, so L1 slot 0 is the recorded
+    # empty slot. Target state before the toggle: 107
+    # memorized Ready=1 there; the fire order memorizes
+    # + rests + verifies Ready rather than assuming it.
+    "memorized_l1": [],
     "memorized_l1_target": SPELL_MAGIC_MISSILE,
 }
 
@@ -297,12 +303,19 @@ def validate_wizard_rig(spec=WIZARD_RIG):
         raise ValueError("needs at least one L1 slot")
     if any(r > 4 for r in spec["ranks"].values()):
         raise ValueError("level-1 max rank is 4")
-    allowance = (2 + (intel - 10) // 2) * 4
-    spent = sum(spec["ranks"].values())
-    if spent + spec["skill_points_left"] != allowance:
-        raise ValueError(
-            "ranks %d + banked %d != allowance %d"
-            % (spent, spec["skill_points_left"], allowance))
+    # Cross-class ranks cap at 2 at level 1; the built
+    # allocation is the template level-1 record verbatim
+    # (human template, SkillPoints 0), so no allowance
+    # arithmetic is re-derived here.
+    for cross in (12, 14):
+        if spec["ranks"].get(cross, 0) > 2:
+            raise ValueError(
+                "cross-class skill %d over level-1 cap"
+                % cross)
+    for needed in (1, 7, 16):
+        if spec["ranks"].get(needed, 0) < 1:
+            raise ValueError(
+                "wizard class skill %d unranked" % needed)
     if spec["xp"] != 0 or spec["gold"] != 0 \
             or spec["items"] != 0:
         raise ValueError("fresh-upload rules: XP/gold/items 0")

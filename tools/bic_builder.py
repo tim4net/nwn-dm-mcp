@@ -52,9 +52,32 @@ The template must be a single-class level-1 character
 (ClassList and LvlStatList with exactly one entry
 each); anything else is refused rather than guessed at.
 
+Wizard-rig mode (--wizard-rig, #114): the one exception.
+A Wizard-1 rig cannot be class-patched from a non-caster
+template (Int too low, no School/KnownList/MemorizedList
+fields to patch, and gff_edit cannot add fields), so it
+is downgraded from a genuine Wizard-2 sheet instead:
+ClassLevel 2 -> 1, LvlStatList truncated to its level-1
+record (which already carries the level-1 KnownLists,
+skill ranks and feats exactly as chargen wrote them),
+root SkillList/SkillPoints rewound to that record,
+KnownList1 truncated to the six level-1 spells (the
+level-2 picks are the tail), memorized lists emptied
+(the fire order memorizes + rests + verifies Ready
+rather than assuming a chargen memorized state), HP
+rewound to the level-1 value (d4 + CON mod), BAB and
+Will save rewound to level-1 bases, FactionID reset to
+the fresh-upload value the other rigs carry, and the
+usual XP/gold/items zeroing. Anything that is not a
+single-class Wizard 2 with Magic Missile (107) among
+its first six KnownList1 spells is refused.
+
 Usage:
     python3 bic_builder.py <template.bic> <out.bic> \
         --first NAME [--last NAME] [--class ID] \
+        [--tag VALUE]
+    python3 bic_builder.py <wizard2.bic> <out.bic> \
+        --wizard-rig [--first NAME] [--last NAME] \
         [--tag VALUE]
 
 Every change is verified by re-parsing the written
@@ -219,6 +242,154 @@ def build_character(template, first_name, last_name="",
     return bytes(ed.data)
 
 
+WIZARD_CLASS = 10
+SPELL_MAGIC_MISSILE = 107
+# Level-1 KnownList1 for the rig: 3 + Int-mod(16) = 6,
+# the first six entries of the template sheet (its
+# level-2 picks sit in the tail and are truncated off).
+WIZARD_RIG_KNOWN_L1 = [102, 24, SPELL_MAGIC_MISSILE,
+                       86, 165, 16]
+
+
+def _list_members(ed, path):
+    si = 0
+    parts = parse_path(path)
+    for pos, (label, index) in enumerate(parts):
+        fields = ed._fields(si)
+        if label not in fields:
+            raise KeyError("no field %r (path %s)"
+                           % (label, path))
+        _fi, ftype, doo = fields[label]
+        if index is not None:
+            si = ed.gff.list_struct_indices(doo)[index]
+            if pos == len(parts) - 1:
+                return si
+        else:
+            if pos == len(parts) - 1:
+                if ftype != 15:
+                    raise TypeError("%s is not a list" % path)
+                return list(ed.gff.list_struct_indices(doo))
+            si = doo
+    raise ValueError("empty path")
+
+
+def _scalar(ed, path):
+    _fi, ftype, doo = ed.resolve(parse_path(path))
+    return ed.gff.scalar_value(ftype, doo)
+
+
+def _list_field_values(ed, path, field):
+    values = []
+    for si in _list_members(ed, path):
+        _fi, ftype, doo = ed._fields(si)[field]
+        values.append(ed.gff.scalar_value(ftype, doo))
+    return values
+
+
+def build_wizard_rig(template, first_name="Rig",
+                     last_name="Wizard", tag="RGX_WIZ1"):
+    """Return the bytes of a fresh Wizard-1 rig .bic
+    downgraded from a genuine Wizard-2 template sheet.
+    See the module docstring for exactly what is rewound
+    and what is kept as chargen wrote it."""
+    ed = Builder(template)
+    if len(_list_members(ed, "ClassList")) != 1:
+        raise ValueError("template must be single-class")
+    if _scalar(ed, "ClassList[0].Class") != WIZARD_CLASS:
+        raise ValueError("template is not a Wizard")
+    if _scalar(ed, "ClassList[0].ClassLevel") != 2:
+        raise ValueError("template must be Wizard 2 "
+                         "(the downgrade source)")
+    if len(_list_members(ed, "LvlStatList")) != 2:
+        raise ValueError("template LvlStatList must hold "
+                         "exactly the level-1 and level-2 "
+                         "records")
+    if _scalar(ed, "Int") < 11:
+        raise ValueError("template Int cannot cast "
+                         "1st-level spells")
+    known_l1 = _list_field_values(
+        ed, "ClassList[0].KnownList1", "Spell")
+    if known_l1[:6] != WIZARD_RIG_KNOWN_L1:
+        raise ValueError(
+            "template KnownList1 head %r is not the rig "
+            "level-1 list %r (107 must be known at "
+            "level 1)" % (known_l1[:6], WIZARD_RIG_KNOWN_L1))
+    # Level-1 truth comes from the level-1 record, not
+    # from a spec table: root ranks/points rewind to it.
+    lvl1_ranks = _list_field_values(
+        ed, "LvlStatList[0].SkillList", "Rank")
+    lvl1_points = _scalar(ed, "LvlStatList[0].SkillPoints")
+    con_mod = (_scalar(ed, "Con") - 10) // 2
+    hp = 4 + con_mod  # Wizard d4, max at level 1
+
+    ed.set_name("FirstName", first_name)
+    ed.set_name("LastName", last_name)
+    if tag is not None:
+        ed.set_tag(tag)
+    ed.set_scalar("ClassList[0].ClassLevel", 1)
+    ed.set_scalar("Experience", 0)
+    ed.set_scalar("Gold", 0)
+    for label in ("CurrentHitPoints", "HitPoints",
+                  "MaxHitPoints"):
+        ed.set_scalar(label, hp)
+    ed.set_scalar("BaseAttackBonus", 0)
+    # Will base 3 (Wizard 2) -> 2 (Wizard 1); Fort/Ref
+    # bases are 0 at both levels, so they stand.
+    ed.set_scalar("WillSaveThrow",
+                  _scalar(ed, "WillSaveThrow") - 1)
+    # Played-save faction does not carry into a fresh
+    # upload; 9 is the value the other rig fixtures and
+    # the genuine chargen upload carry.
+    ed.set_scalar("FactionID", 9)
+    for i, rank in enumerate(lvl1_ranks):
+        ed.set_scalar("SkillList[%d].Rank" % i, rank)
+    ed.set_scalar("SkillPoints", lvl1_points)
+    # Structural edits last, list-indices rebuilds final:
+    # drop the level-2 record and the level-2 spell
+    # picks, empty memorized + item lists.
+    ed.truncate_list("ClassList[0].KnownList1", 6)
+    ed.truncate_list("LvlStatList", 1)
+    present = {label for _fi, label, _doo, _m
+               in ed._all_list_fields()}
+    for label in ("MemorizedList0", "MemorizedList1",
+                  "ItemList", "Equip_ItemList"):
+        if label in present:
+            ed.empty_lists(label)
+
+    # Verify against a fresh parse.
+    g2 = GFF(bytes(ed.data))
+    ed2 = Builder.__new__(Builder)
+    ed2.gff = g2
+    ed2.data = ed.data
+    checks = [
+        ("ClassList[0].Class", WIZARD_CLASS),
+        ("ClassList[0].ClassLevel", 1),
+        ("Experience", 0), ("Gold", 0),
+        ("CurrentHitPoints", hp), ("MaxHitPoints", hp),
+        ("BaseAttackBonus", 0), ("SkillPoints", lvl1_points),
+    ]
+    for path, want in checks:
+        got = _scalar(ed2, path)
+        if got != want:
+            raise AssertionError("%s reads %r, want %r"
+                                 % (path, got, want))
+    if len(_list_members(ed2, "LvlStatList")) != 1:
+        raise AssertionError("LvlStatList not truncated")
+    if _list_field_values(ed2, "ClassList[0].KnownList1",
+                          "Spell") != WIZARD_RIG_KNOWN_L1:
+        raise AssertionError("KnownList1 mismatch")
+    if _list_field_values(ed2, "SkillList", "Rank") \
+            != lvl1_ranks:
+        raise AssertionError("root SkillList not rewound")
+    for label in ("MemorizedList0", "MemorizedList1",
+                  "ItemList", "Equip_ItemList"):
+        path = ("ClassList[0]." + label
+                if label.startswith("Memorized") else label)
+        if len(_list_members(ed2, path)) != 0:
+            raise AssertionError("%s was not emptied" % label)
+    return bytes(ed.data)
+
+
 def main(argv):
     if len(argv) < 3:
         print(__doc__, file=sys.stderr)
@@ -231,14 +402,27 @@ def main(argv):
         if op in ("--first", "--last", "--class", "--tag"):
             opts[op[2:]] = argv[i + 1]
             i += 2
+        elif op == "--wizard-rig":
+            opts["wizard-rig"] = True
+            i += 1
         else:
             print("unknown option %r" % op, file=sys.stderr)
             return 2
+    with open(src, "rb") as fh:
+        template = fh.read()
+    if opts.get("wizard-rig"):
+        out = build_wizard_rig(
+            template, opts.get("first", "Rig"),
+            opts.get("last", "Wizard"),
+            tag=opts.get("tag", "RGX_WIZ1"))
+        with open(dst, "wb") as fh:
+            fh.write(out)
+        print("wrote %s (%d bytes) from %s: wizard rig, "
+              "Wizard 1, XP 0" % (dst, len(out), src))
+        return 0
     if "first" not in opts:
         print("--first is required", file=sys.stderr)
         return 2
-    with open(src, "rb") as fh:
-        template = fh.read()
     out = build_character(
         template, opts["first"], opts.get("last", ""),
         class_id=int(opts["class"], 0) if "class" in opts

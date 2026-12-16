@@ -17,6 +17,14 @@ Three operations, all layout-preserving except where noted:
       field's data offset is recomputed, and the file tail
       shrinks by the removed entries. No other section moves.
 
+  --truncate PATH=KEEP
+      Keep only the first KEEP elements of the one list field
+      PATH names (e.g. LvlStatList=1 when downgrading a
+      level-2 sheet to its level-1 record, or
+      ClassList[0].KnownList1=6). Unlike --prune this targets
+      a single list instance, not every list with that label.
+      Same list-indices rebuild mechanics as --prune.
+
   --firstname NAME
       Rename the root FirstName CExoLocString (language 0
       entry) in place; NAME must have the same byte length
@@ -136,6 +144,54 @@ class Editor:
                 out.append((fi, g.labels[label_idx], doo,
                             list(g.list_struct_indices(doo))))
         return out
+
+    def _rebuild_list_indices(self, kept):
+        """Rebuild the list-indices block (the file tail)
+        in original offset order. kept maps field_idx ->
+        element struct indices to keep; list fields absent
+        from kept keep every element. Removed element
+        structs stay in the struct table unreferenced."""
+        g = self.gff
+        lists = self._all_list_fields()
+        lists.sort(key=lambda item: item[2])
+        block = bytearray()
+        new_off = {}
+        for fi, label, doo, members in lists:
+            new_off[fi] = len(block)
+            use = kept.get(fi, members)
+            block += struct.pack("<I", len(use))
+            for si in use:
+                block += struct.pack("<I", si)
+        base = g.list_indices_off
+        if base + g.list_indices_count != len(self.data):
+            raise ValueError("list-indices block is not the file "
+                             "tail; refusing to rebuild")
+        del self.data[base:]
+        self.data += block
+        for fi, label, doo, members in lists:
+            struct.pack_into("<I", self.data, self._rec_off(fi),
+                             new_off[fi])
+        # Header: list_indices_count is u32 #11 (byte 52).
+        struct.pack_into("<I", self.data, 52, len(block))
+        self.gff = GFF(bytes(self.data))
+
+    def truncate_list(self, path_text, keep):
+        """Keep only the first `keep` elements of the one
+        list field path_text names. Returns the number of
+        elements removed."""
+        if keep < 0:
+            raise ValueError("keep must be >= 0")
+        fi, ftype, doo = self.resolve(parse_path(path_text))
+        if ftype != 15:
+            raise TypeError("%s is not a list field" % path_text)
+        members = list(self.gff.list_struct_indices(doo))
+        if keep > len(members):
+            raise ValueError("%s has %d elements, cannot keep %d"
+                             % (path_text, len(members), keep))
+        self.changes.append(("truncate", path_text,
+                             len(members), keep))
+        self._rebuild_list_indices({fi: members[:keep]})
+        return len(members) - keep
 
     def prune_lists(self, list_label, field_label, values):
         g = self.gff
@@ -325,7 +381,13 @@ class Editor:
         ed.gff = g2
         ed.data = self.data
         for kind, what, old, new in self.changes:
-            if kind == "set":
+            if kind == "truncate":
+                fi, ftype, doo = ed.resolve(parse_path(what))
+                got = len(g2.list_struct_indices(doo))
+                if got != new:
+                    raise AssertionError("%s: kept %r, read %r"
+                                         % (what, new, got))
+            elif kind == "set":
                 fi, ftype, doo = ed.resolve(parse_path(what))
                 got = g2.scalar_value(ftype, doo)
                 if got != new:
@@ -375,6 +437,12 @@ def main(argv):
             print("pruned %d element(s) from %s lists (field %s in "
                   "%s)" % (n, list_label, field_label,
                            ",".join(str(v) for v in sorted(values))))
+            i += 2
+        elif op == "--truncate":
+            path, _, val = ops[i + 1].partition("=")
+            n = ed.truncate_list(path, int(val, 0))
+            print("truncated %s to %s element(s), removed %d"
+                  % (path, val, n))
             i += 2
         elif op == "--tag":
             old = ed.set_tag(ops[i + 1])

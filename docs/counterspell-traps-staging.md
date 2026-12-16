@@ -1,7 +1,11 @@
 # Counterspell (#114) + traps (#115) staging — desk pass 2026-12-15
 
-Desk-side only: no seat driven, nothing installed or
-restarted. This lands the corrected recipes from the
+UPDATE 2026-12-16 (Lane C, deploy window):
+`rgxtrap1.bic` is BUILT per the spec below and re-parse
+verified (sha256 e08b8685..., 42,971 bytes); upload
+recipe in docs/deploy-window-staging-lane-c.md.
+Original desk staging follows. This lands the corrected
+recipes from the
 16:40 audits plus the staging artifacts a placed-seat
 session fires. Machine-readable shapes live in
 `tools/staging_specs.py` (tests:

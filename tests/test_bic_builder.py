@@ -16,7 +16,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 from gff_dump import GFF, Dumper  # noqa: E402
-from bic_builder import build_character  # noqa: E402
+from bic_builder import (  # noqa: E402
+    build_character, build_wizard_rig)
 
 
 def root_fields(g):
@@ -109,6 +110,57 @@ def main():
     assert list_len_of(g, "ItemList") == 0
     assert list_len_of(g, "Equip_ItemList") == 0
     Dumper(g).dump()
+
+
+    # Wizard rig (#114): downgrade the genuine Wizard-2
+    # sheet to a fresh Wizard 1. The level-1 record is
+    # the truth: KnownList1 head, ranks, feats.
+    with open(os.path.join(HERE, "..", "fixtures", "bic",
+                           "glimmer-20261207-0011.bic"),
+              "rb") as fh:
+        wiz_template = fh.read()
+    out = build_wizard_rig(wiz_template)
+    g = GFF(out)
+    assert name_of(g, "FirstName") == "Rig"
+    assert name_of(g, "LastName") == "Wizard"
+    assert scalar_of(g, "Experience") == 0
+    assert scalar_of(g, "Gold") == 0
+    assert scalar_of(g, "Int") == 16
+    assert scalar_of(g, "MaxHitPoints") == 5
+    assert scalar_of(g, "BaseAttackBonus") == 0
+    assert list_len_of(g, "ItemList") == 0
+    assert list_len_of(g, "Equip_ItemList") == 0
+    assert list_len_of(g, "LvlStatList") == 1
+    assert class_of(g) == 10
+    # ClassList[0] spell lists: six level-1 known with
+    # Magic Missile 107, nothing memorized.
+    ftype, doo = root_fields(g)["ClassList"]
+    first = g.list_struct_indices(doo)[0]
+    class_lists = {}
+    for fi in g.struct_field_indices(first):
+        ft, li, d = g.fields[fi]
+        if ft == 15:
+            spells = []
+            for si in g.list_struct_indices(d):
+                for fi2 in g.struct_field_indices(si):
+                    ft2, li2, d2 = g.fields[fi2]
+                    if g.labels[li2] == "Spell":
+                        spells.append(g.scalar_value(ft2, d2))
+            class_lists[g.labels[li]] = spells
+    assert class_lists["KnownList1"] == \
+        [102, 24, 107, 86, 165, 16], class_lists
+    assert class_lists["KnownList0"] == \
+        [424, 37, 439, 416, 100, 144, 151], class_lists
+    assert class_lists["MemorizedList0"] == []
+    assert class_lists["MemorizedList1"] == []
+    Dumper(g).dump()
+    # A non-wizard template is refused, not patched.
+    try:
+        build_wizard_rig(template)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("druid template accepted")
 
     print("test_bic_builder: PASS")
 
