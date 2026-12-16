@@ -240,6 +240,79 @@ def main():
             parse_object_update(bundled)] == [
         "player_update"]
 
+    # Entry masks 0x2b00 / 0x2a00 (#90 residual 2,
+    # live capture 2026-12-15, exact to the byte):
+    # 0x0200 automap BYTE-n form, 0x0100 group,
+    # 0x2000 counts, 0x0800 12 ability BYTEs, then a
+    # bundled UpdateObject. Body pins at 49 / 39.
+    rest_2b = bytes.fromhex(
+        "002b081e1e1c3c1c000000"
+        "0141240000000000007f"
+        "0000000002000000fbfffffffcffffff"
+        "0e0d0d0a100a160f0f0a1008"
+        "5505fcffffff00800000")
+    assert len(rest_2b) == 59
+    assert playerupdate_body_len(rest_2b) == 49
+    rest_2a = bytes.fromhex(
+        "002a081e1e1c3c1c000000"
+        "0000000002000000fbfffffffcffffff"
+        "0e0d0d0a100a160f0f0a1008"
+        "5505fcffffff00800000")
+    assert len(rest_2a) == 49
+    assert playerupdate_body_len(rest_2a) == 39
+    # No bundled remainder is a clean split too.
+    assert playerupdate_body_len(rest_2b[:49]) == 49
+    # A remainder that does not start with a known
+    # record byte refuses the split (the other
+    # automap/ability BOOL forms must not guess).
+    assert playerupdate_body_len(
+        rest_2b[:49] + b"\x99\x01\x02") is None
+    # Automap n out of range / truncated ability
+    # group: no guessed split.
+    assert playerupdate_body_len(
+        bytes.fromhex("002b00") + bytes(30)) is None
+    assert playerupdate_body_len(rest_2b[:45]) is None
+
+    # Bundled Delete (#90 residual 1, layout pinned
+    # 2026-12-15: 44 05 <wire oid LE>, 6 bytes): a
+    # despawn riding after a mask-0x2000
+    # PlayerUpdate decodes, and the session drops
+    # the entry the spawn Add created.
+    delete_rest = (bytes.fromhex("0020")
+                   + bytes(8)
+                   + bytes.fromhex("44052c7c0080"))
+    delete_body = (b"\x49" + bytes.fromhex("aaffffff")
+                   + delete_rest)
+    delete_msg = (bytes([0x50, 0x05, 0x01])
+                  + (6 + len(delete_body) + 1).to_bytes(
+                      4, "little")
+                  + delete_body + b"\x00")
+    recs = parse_object_update(delete_msg)
+    assert recs[0]["body_len"] == 10, recs
+    assert recs[0]["bundled_hex"] == "44052c7c0080", recs
+    assert recs[-1] == {
+        "kind": "bundled_delete", "object_id": 0x7C2C,
+        "wire_oid": 0x80007C2C, "subtype": 5}, recs
+    sd = PlayerSession()
+    sd._handle_data_payload(spawn_msg)
+    assert 0x7C2C in {o["object_id"] for o in
+                      sd.perception_snapshot()["objects"]}
+    sd._handle_data_payload(delete_msg)
+    assert 0x7C2C not in {o["object_id"] for o in
+                          sd.perception_snapshot()["objects"]}
+    # A Delete for an unknown oid creates nothing,
+    # and an insane Delete head (no high bit)
+    # decodes nothing extra.
+    sd._handle_data_payload(delete_msg)
+    assert all(o["object_id"] != 0x7C2C for o in
+               sd.perception_snapshot()["objects"])
+    insane = delete_msg.replace(
+        bytes.fromhex("44052c7c0080"),
+        bytes.fromhex("44052c7c0000"))
+    assert [r["kind"] for r in
+            parse_object_update(insane)] == [
+        "player_update"]
+
     recs = parse_object_update(ENTRY_SYNC)
     assert recs[0] == {"kind": "area_object",
                        "object_id": AREA_A}, recs
