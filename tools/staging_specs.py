@@ -49,6 +49,7 @@ items in-session, so baseline/post diffs ride the
 tool surface; the saved .bic stays the hard witness
 for gold and Identified, which no tool reads.
 """
+import math
 
 OBJECT_INVALID = 2130706432
 
@@ -177,9 +178,31 @@ def set_trap_call(kit_oid, x, y, z, property_index=0):
     is the target. Witness = feedback (18,x) + kit
     consumed (inventory read) + placed trap
     perceivable at the point (oid-set diff)."""
-    if not isinstance(kit_oid, int) \
+    # bool is an int subclass: kit_oid=True would
+    # otherwise pass as oid 1 (Glimmer wart on #157,
+    # 2026-12-16). Same for property_index and the
+    # position coords; position must also be finite
+    # numbers, property_index a non-negative index
+    # (its upper bound is the kit PropertiesList
+    # length, unknown here -- verify before firing).
+    if isinstance(kit_oid, bool) \
+            or not isinstance(kit_oid, int) \
+            or kit_oid <= 0 \
             or kit_oid == OBJECT_INVALID:
         raise ValueError("set leg needs a real kit oid")
+    if isinstance(property_index, bool) \
+            or not isinstance(property_index, int) \
+            or property_index < 0:
+        raise ValueError(
+            "set leg needs a property_index >= 0")
+    for coord in (x, y, z):
+        if isinstance(coord, bool) \
+                or not isinstance(coord, (int, float)) \
+                or (isinstance(coord, float)
+                    and not math.isfinite(coord)):
+            raise ValueError(
+                "set leg position must be finite "
+                "numbers")
     return {"action": "use_item",
             "item_id": kit_oid,
             "property_index": property_index,
@@ -541,17 +564,18 @@ LOCKFLIP_FIRE_ORDER = [
 # Predicted (18,0x0B) feedback ids from niv
 # FeedbackType enum, to watch for on the first fire.
 # 57 and 150 were observed on the wire 2026-12-16
-# (#105 comment 7776815837) and are now pinned in
-# FEEDBACK_NAMES; 4/5/46/47/48 remain predictions
-# only until observed (observed-ids-only rule).
+# (#105 comment 7776815837) and are pinned in
+# FEEDBACK_NAMES (protocol.py) -- they are NOT
+# repeated here: one home per id, or the two tables
+# drift (Glimmer wart on #158, 2026-12-16). Only
+# 4/5/46/47/48 remain predictions, until observed
+# (observed-ids-only rule).
 PICKPOCKET_PREDICTED_FEEDBACK = {
     4: "SKILL_PICKPOCKET_STOLE_ITEM",
     5: "SKILL_PICKPOCKET_STOLE_GOLD",
     46: "SKILL_PICKPOCKET_ATTEMPTING_TO_STEAL",
     47: "SKILL_PICKPOCKET_STOLE_ITEM_TARGET",
     48: "SKILL_PICKPOCKET_STOLE_GOLD_TARGET",
-    57: "SKILL_PICKPOCKET_TARGET_BROKE",
-    150: "SKILL_PICKPOCKET_ATTEMPT_DETECTED",
 }
 
 
@@ -599,8 +623,10 @@ PICKPOCKET_FIRE_ORDER = [
     "object_id: target_oid, x/y/z: target position} "
     "(pickpocket_call); capture (5,1) queue witness "
     "plus raw (18,0x0B) feedback ids/payloads -- "
-    "predicted ids 4/5/46/47/48/57/150 "
-    "(PICKPOCKET_PREDICTED_FEEDBACK), pin observed "
+    "predicted ids 4/5/46/47/48 "
+    "(PICKPOCKET_PREDICTED_FEEDBACK; 57/150 already "
+    "observed and pinned in FEEDBACK_NAMES), pin "
+    "observed "
     "ones into FEEDBACK_NAMES even on failure",
     "4. post read player_inventory {action: read, "
     "refresh: true}; pass = stolen item/gold in own "
