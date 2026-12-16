@@ -126,7 +126,11 @@ negative control (step 4, vault byte-identical
 mid-session), dated logout diff showing the known
 mutation (step 7), and reload confirmation (step 8), in
 the same PR that updates `docs/census.md` with recount
-arithmetic (36/13 -> 37/12 if no other row moves).
+arithmetic. This flip moves one row partial->works; the
+resulting census depends on any other flips landed in the
+same window (from the 36/13 floor: 36/13 -> 37/12 if this
+flip lands alone, 37/12 -> 38/11 if it is the second flip
+in the window, and so on cumulatively, order-independent).
 The census row then states the supported contract:
 logout-only persistence via `player_disconnect`, no
 mid-session export verb, reap wait before reconnect.
