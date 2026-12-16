@@ -10,6 +10,15 @@
 #   * if not, try one dm_connect, then back off RETRY_EVERY
 #     seconds before trying again.
 #
+# Staleness (#23): before the status call, check the driver
+# daemon heartbeat file. A wedged daemon would otherwise
+# stall the status call silently for its full timeout with
+# no log line and no restart. stale-check does no socket
+# I/O, so it cannot hang on the daemon it is checking.
+# Only a heartbeat that exists AND is stale (rc 3) triggers
+# a restart; a missing heartbeat (rc 4: no daemon yet, or a
+# daemon predating heartbeat support) is never killed on.
+#
 # The backoff matters: when the driver daemon on Saskia's old
 # VM setup died without a logout, the game server kept the
 # Game Master session as a ghost and refused fresh logins for
@@ -51,8 +60,26 @@ seat_in_world() {
     | grep -q "phase: in-world"
 }
 
+restart_if_stale() {
+  local out rc pid
+  out=$(python3 "$DM_REMOTE" --config "$CONFIG" stale-check 2>/dev/null)
+  rc=$?
+  if [ "$rc" -ne 3 ]; then
+    return 0
+  fi
+  log "driver daemon heartbeat STALE ($out); restarting daemon"
+  timeout 10 python3 "$DM_REMOTE" --config "$CONFIG" stop \
+    >>"$LOG" 2>&1 || true
+  pid=$(awk "{print \$1}" "$STATE_DIR/heartbeat" 2>/dev/null)
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    log "daemon pid $pid still alive after stop; killing it"
+    kill "$pid" 2>/dev/null || true
+  fi
+}
+
 log "seat supervisor starting (target port $PORT, config $CONFIG)"
 while true; do
+  restart_if_stale
   if seat_in_world; then
     sleep "$CHECK_EVERY"
     continue
