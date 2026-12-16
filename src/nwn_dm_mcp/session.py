@@ -2143,6 +2143,9 @@ class DMSession:
                              "voice_id": bark["voice_id"],
                              "tail_byte":
                                  bark["tail_byte"]}
+                    if "trailing_byte" in bark:
+                        entry["trailing_byte"] = \
+                            bark["trailing_byte"]
                 entry["received_at"] = time.time()
                 entry["raw"] = raw.hex()
                 with self._state_lock:
