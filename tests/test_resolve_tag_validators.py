@@ -10,7 +10,13 @@ has not landed. A non-string bridge_db crashed
 bare TypeError in os.path.expanduser outside the
 tool wrap. Both now refuse pre-enqueue; wait_s=0
 (real no-wait), numeric strings, and the 120 s
-clamp for large finite waits stay legal.
+clamp for large finite waits stay legal. A falsy
+non-string bridge_db ([], 0, False) also refuses
+(it once slipped the or-chain and silently fell
+through to the next DB source while ["x"]
+refused), None/"" keeps the omission chain, and
+a whitespace-only tag refuses like a missing
+one.
 
 Run: python3 tests/test_resolve_tag_validators.py
 """
@@ -45,7 +51,12 @@ def main():
                {"wait_s": "soon"},
                {"bridge_db": 123},
                {"bridge_db": ["x"]},
-               {"bridge_db": True}]
+               {"bridge_db": True},
+               {"bridge_db": []},
+               {"bridge_db": 0},
+               {"bridge_db": False},
+               {"bridge_db": {}},
+               {"tag": "   "}]
         for extra in bad:
             args = {"tag": "RGX_NOPE", **extra}
             try:
@@ -61,7 +72,8 @@ def main():
         for extra in ({}, {"wait_s": 0},
                       {"wait_s": "0"},
                       {"wait_s": 999},
-                      {"bridge_db": ""}, {"bridge_db": []}):
+                      {"bridge_db": ""},
+                      {"bridge_db": None}):
             out = server.tool_player_resolve_tag(
                 {"tag": "RGX_NOPE", **extra})
             text = out["content"][0]["text"]

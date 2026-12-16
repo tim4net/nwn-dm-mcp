@@ -1618,13 +1618,19 @@ def tool_player_level_up(args):
                 args.get("spells_removed"), "spells_removed"),
             ability_gain=ability_gain,
             familiar_type=familiar_type,
-            familiar_name=_str_arg(
+            # Names strip at the ends like every
+            # other text arg (chat/script/setvar):
+            # unstripped, " Pip " rode verbatim
+            # into the builder and a whitespace-
+            # only name was a name, not the ""
+            # omission. Internal spaces stay.
+            familiar_name=(_str_arg(
                 args, "familiar_name",
-                "player_level_up") or "",
+                "player_level_up") or "").strip(),
             companion_type=companion_type,
-            companion_name=_str_arg(
+            companion_name=(_str_arg(
                 args, "companion_name",
-                "player_level_up") or "",
+                "player_level_up") or "").strip(),
             domains=domains, school=school, timeout=timeout)
     except SessionError as e:
         raise ToolError(str(e))
@@ -4014,11 +4020,18 @@ def _tag_arg(args, key, tool):
     non-strings before enqueue. None/"" stays the
     legal omission (actor default / jump location
     fallback / caller required-check), returned as
-    None; a real tag rides verbatim (PC names with
-    spaces included - existence is the consumer
-    call, like the resref/location checks)."""
+    None - and so does a whitespace-only tag: " "
+    rode verbatim and truthy, so on dm_jump it
+    suppressed location validation while the
+    consumer resolved no such tag and never read
+    the location (Glimmer read pass, Dec 16). A
+    real tag rides verbatim (PC names with spaces
+    included - existence is the consumer call,
+    like the resref/location checks)."""
     value = args.get(key)
     if value is None or value == "":
+        return None
+    if isinstance(value, str) and not value.strip():
         return None
     if not isinstance(value, str):
         raise ToolError(
@@ -4110,8 +4123,12 @@ def tool_spawn(args):
     _check_resref_arg(args, "dm_spawn",
                       "the template to spawn")
     target_tag = args.get("target_tag")
+    # Whitespace-only refuses too (same wart as
+    # _tag_arg): " " is a non-empty string, so it
+    # became the spawned creature Tag verbatim.
     if target_tag is not None and (
-            not isinstance(target_tag, str) or not target_tag):
+            not isinstance(target_tag, str)
+            or not target_tag.strip()):
         raise ToolError("dm_spawn 'target_tag' must be a "
                         "non-empty string when given (omit it "
                         "for the consumer default tag)")
@@ -4301,7 +4318,8 @@ def tool_player_resolve_tag(args):
     is configured the static section is all there is
     and the tool says so instead of inventing an oid."""
     tag = args.get("tag") or args.get("target_tag")
-    if not tag or not isinstance(tag, str):
+    if not tag or not isinstance(tag, str) \
+            or not tag.strip():
         raise ToolError("player_resolve_tag needs 'tag' "
                         "(the object Tag to resolve)")
     nth = args.get("nth")
@@ -4317,7 +4335,15 @@ def tool_player_resolve_tag(args):
                              "player_resolve_tag",
                              default=45.0, lo=0),
                  120.0)
-    db = (args.get("bridge_db")
+    # bridge_db goes through _str_arg like every
+    # other string field: the raw or-chain let a
+    # falsy non-string ([], 0, False) slip past
+    # the isinstance check below and silently
+    # fall through to the next DB source, while
+    # ["x"] refused (Glimmer read pass, Dec 16).
+    # None/"" keeps the omission fallback chain.
+    db = (_str_arg(args, "bridge_db",
+                   "player_resolve_tag")
           or (CTX.player_world or {}).get("db")
           or CTX.bridge_db or _env("NWN_BRIDGE_DB")
           or _env("NWN_PLAYER_WORLD_DB"))

@@ -12,7 +12,10 @@ the tool wrap, or flowed into the level-up
 builder. All now refuse ToolError pre-send via
 _str_arg; missing/empty/whitespace keep the
 existing non-empty refusal, and real text is
-stripped and sent exactly as before.
+stripped and sent exactly as before. The
+familiar/companion names strip at the ends too
+(a whitespace-only name is the "" omission);
+internal spaces stay.
 
 Run: python3 tests/test_chat_text_validators.py
 """
@@ -103,7 +106,8 @@ def main():
             {"name": " RGX_FLAG ", "value": 0})
         server.tool_player_level_up(
             {"class_id": 0, "hit_die": 8,
-             "familiar_name": "Pip"})
+             "familiar_name": "  Pip Squeak  ",
+             "companion_name": "   "})
         names = [c[0] for c in dm.calls]
         assert names == ["say", "run_script",
                          "set_var_int"], dm.calls
@@ -116,7 +120,7 @@ def main():
             player.calls
         assert player.calls[2][1] == (2, "psst")
         assert player.calls[4][2][
-            "familiar_name"] == "Pip"
+            "familiar_name"] == "Pip Squeak"
         assert player.calls[4][2][
             "companion_name"] == ""
         print("test_chat_text_validators ok")
