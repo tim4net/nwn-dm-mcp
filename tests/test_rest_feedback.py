@@ -31,7 +31,8 @@ sys.path.insert(0, os.path.join(
     "src"))
 
 from nwn_dm_mcp.protocol import (  # noqa: E402
-    parse_cutscene_fade_from_black, parse_feedback_message)
+    FEEDBACK_NAMES, parse_cutscene_fade_from_black,
+    parse_feedback_message)
 
 
 def main():
@@ -86,6 +87,20 @@ def main():
     f = parse_feedback_message(bytes.fromhex("160061"))
     assert f["id"] == 22 and f["name"] is None, f
     assert f["bit_region"] == 0x61, f
+
+    # Pickpocket feedback 57/150: observed on the wire
+    # 2026-12-16 (#105 comment 7776815837, detected
+    # attempts, no transfer), so both are pinned in
+    # FEEDBACK_NAMES. Raw payloads were not recorded in
+    # that comment, so this asserts the name table only,
+    # not a fabricated body fixture. The unobserved
+    # predicted ids stay out (observed-ids-only rule).
+    assert FEEDBACK_NAMES[150] == \
+        "SKILL_PICKPOCKET_ATTEMPT_DETECTED"
+    assert FEEDBACK_NAMES[57] == \
+        "SKILL_PICKPOCKET_TARGET_BROKE"
+    for fid in (4, 5, 46, 47, 48):
+        assert fid not in FEEDBACK_NAMES, fid
 
     # (51, 4) CutsceneFadeFromBlack: speed 0.01 + bit byte.
     c = parse_cutscene_fade_from_black(
