@@ -60,6 +60,38 @@ SKILL_OPEN_LOCK = 9
 
 SPELL_MAGIC_MISSILE = 107  # spells.2da, CAST_REST_RESEARCH.md
 
+
+# Shared call-builder validators. PR #159 guarded
+# set_trap_call alone (bool kit oid passed as oid 1,
+# position/property_index unvalidated); every sibling
+# builder below had the same hole (verified on main
+# d657ea2, 2026-12-16: disable/counterspell/cast/
+# open_lock/pickpocket accepted True/0/negative oids,
+# memorize accepted spell_slot=True, positions
+# accepted nan/inf/str/None). One home for the rules
+# so the builders cannot drift apart again.
+def _require_oid(oid, what):
+    if isinstance(oid, bool) \
+            or not isinstance(oid, int) \
+            or oid <= 0 or oid == OBJECT_INVALID:
+        raise ValueError(what)
+
+
+def _require_position(x, y, z, what):
+    for coord in (x, y, z):
+        if isinstance(coord, bool) \
+                or not isinstance(coord, (int, float)) \
+                or (isinstance(coord, float)
+                    and not math.isfinite(coord)):
+            raise ValueError(what)
+
+
+def _require_index(value, what):
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or value < 0:
+        raise ValueError(what)
+
 # --- Trap rig spec (#115) ---------------------------------
 # Sibling of fixtures/bic/rgxrogue1.bic (see
 # docs/pickpocket-rogue-rig.md): same construction,
@@ -178,31 +210,16 @@ def set_trap_call(kit_oid, x, y, z, property_index=0):
     is the target. Witness = feedback (18,x) + kit
     consumed (inventory read) + placed trap
     perceivable at the point (oid-set diff)."""
-    # bool is an int subclass: kit_oid=True would
-    # otherwise pass as oid 1 (Glimmer wart on #157,
-    # 2026-12-16). Same for property_index and the
-    # position coords; position must also be finite
-    # numbers, property_index a non-negative index
-    # (its upper bound is the kit PropertiesList
-    # length, unknown here -- verify before firing).
-    if isinstance(kit_oid, bool) \
-            or not isinstance(kit_oid, int) \
-            or kit_oid <= 0 \
-            or kit_oid == OBJECT_INVALID:
-        raise ValueError("set leg needs a real kit oid")
-    if isinstance(property_index, bool) \
-            or not isinstance(property_index, int) \
-            or property_index < 0:
-        raise ValueError(
-            "set leg needs a property_index >= 0")
-    for coord in (x, y, z):
-        if isinstance(coord, bool) \
-                or not isinstance(coord, (int, float)) \
-                or (isinstance(coord, float)
-                    and not math.isfinite(coord)):
-            raise ValueError(
-                "set leg position must be finite "
-                "numbers")
+    # property_index upper bound is the kit
+    # PropertiesList length, unknown here -- verify
+    # before firing.
+    _require_oid(kit_oid, "set leg needs a real kit oid")
+    _require_index(
+        property_index,
+        "set leg needs a property_index >= 0")
+    _require_position(
+        x, y, z,
+        "set leg position must be finite numbers")
     return {"action": "use_item",
             "item_id": kit_oid,
             "property_index": property_index,
@@ -219,6 +236,11 @@ def set_trap_skill_call(x, y, z, subskill=0):
     the set leg again without changing a variable
     the filed attempt did not cover (e.g. object_id
     naming the kit oid) and recording that change."""
+    _require_position(
+        x, y, z,
+        "set skill arm position must be finite numbers")
+    _require_index(
+        subskill, "set skill arm needs a subskill >= 0")
     return {"skill": "set_trap",
             "object_id": OBJECT_INVALID,
             "subskill": subskill,
@@ -231,8 +253,10 @@ def disable_trap_call(trap_oid, x, y, z):
     placed trap. Subskill 0 (plain form); recover
     semantics are unpinned until a state witness
     (kit returned to inventory or not) pins them."""
-    if not isinstance(trap_oid, int) or trap_oid == OBJECT_INVALID:
-        raise ValueError("disable leg needs a real trap oid")
+    _require_oid(trap_oid, "disable leg needs a real trap oid")
+    _require_position(
+        x, y, z,
+        "disable leg position must be finite numbers")
     return {"skill": "disable_trap",
             "object_id": trap_oid,
             "x": x, "y": y, "z": z}
@@ -247,8 +271,7 @@ def counterspell_toggle(caster_oid):
     refused client-side; there is no clear-target
     verb. NO queue witness exists for ToggleMode;
     a silent toggle window proves nothing."""
-    if not isinstance(caster_oid, int) or caster_oid == OBJECT_INVALID:
-        raise ValueError("counterspell needs a caster oid")
+    _require_oid(caster_oid, "counterspell needs a caster oid")
     return {"mode": "counterspell", "object_id": caster_oid}
 
 
@@ -402,8 +425,8 @@ def memorize_magic_missile_call(spell_slot):
     recorded empty L1 slot index from the saved .bic
     readback (0-based within the level); memorize on
     an occupied slot is a no-op (CAST_REST_RESEARCH)."""
-    if not isinstance(spell_slot, int) or spell_slot < 0:
-        raise ValueError("needs a recorded L1 slot index")
+    _require_index(
+        spell_slot, "needs a recorded L1 slot index")
     return {"spell_id": SPELL_MAGIC_MISSILE,
             "spell_slot": spell_slot, "multi_class": 0}
 
@@ -412,9 +435,7 @@ def cast_magic_missile_call(target_oid):
     """player_cast cue args: flags=1 HAS_TARGET form.
     Default flags 0 is the self-cast form and is NOT
     the recipe cast."""
-    if not isinstance(target_oid, int) \
-            or target_oid == OBJECT_INVALID:
-        raise ValueError("cue cast needs a target oid")
+    _require_oid(target_oid, "cue cast needs a target oid")
     return {"spell_id": SPELL_MAGIC_MISSILE, "flags": 1,
             "target": target_oid, "multi_class": 0}
 
@@ -511,9 +532,10 @@ def open_lock_call(door_oid, x, y, z):
     6/07 skill 9). This is NOT player_unlock (6/0C,
     the key path whose feedback-15 refusal started
     #108); do not substitute one for the other."""
-    if not isinstance(door_oid, int) \
-            or door_oid == OBJECT_INVALID:
-        raise ValueError("pick leg needs a real door oid")
+    _require_oid(door_oid, "pick leg needs a real door oid")
+    _require_position(
+        x, y, z,
+        "pick leg position must be finite numbers")
     return {"skill": "open_lock", "object_id": door_oid,
             "x": x, "y": y, "z": z}
 
@@ -595,10 +617,11 @@ def pickpocket_call(target_oid, x, y, z):
     13). Target is a staged non-hostile creature,
     never a held tester seat; pass its perceived
     position explicitly, not the (0,0,0) default."""
-    if not isinstance(target_oid, int) \
-            or target_oid == OBJECT_INVALID:
-        raise ValueError(
-            "pickpocket leg needs a real target oid")
+    _require_oid(
+        target_oid, "pickpocket leg needs a real target oid")
+    _require_position(
+        x, y, z,
+        "pickpocket leg position must be finite numbers")
     return {"skill": "pickpocket",
             "object_id": target_oid,
             "x": x, "y": y, "z": z}

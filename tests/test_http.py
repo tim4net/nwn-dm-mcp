@@ -137,6 +137,10 @@ def main():
             "dm_goto", "dm_select", "player_follow_drive",
             "player_party_transfer", "player_door_state",
             "player_area_loaded_reanswer",
+            # QuickChat builder (PR #156); this list was
+            # not updated then, so test_http failed on
+            # main d657ea2 until 2026-12-16.
+            "player_quickchat",
         }, names
         code, resp = post(port, {
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
