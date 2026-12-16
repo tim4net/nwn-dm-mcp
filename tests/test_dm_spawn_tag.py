@@ -114,6 +114,31 @@ def main():
         res = server.tool_spawn({"resref": "a" * 16})
         assert res["isError"] is False, res
         assert len(_rows(path)) == 3, _rows(path)
+
+        # A location the consumer hard-refuses (not exactly
+        # area_tag:x:y:z with numeric coordinates, or not a
+        # string) refuses before enqueue, same doomed-row
+        # shape as the resref: the reply would promise an
+        # effective tag for a row that can never land done.
+        for bad in ("area:1:2", "area:1:2:3:4", ":1:2:3",
+                    "area:x:2:3", "area:1e3:2:3", 7, True):
+            try:
+                server.tool_spawn({
+                    "resref": "nw_goblin", "location": bad})
+            except ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"location={bad!r} did not refuse")
+        assert len(_rows(path)) == 3, _rows(path)
+
+        # Well-formed location (negative/decimal coords the
+        # consumer IsNumericString accepts) still queues.
+        res = server.tool_spawn({
+            "resref": "nw_goblin",
+            "location": "area1:-1.5:.5:5."})
+        assert res["isError"] is False, res
+        assert len(_rows(path)) == 4, _rows(path)
     finally:
         server.CTX.bridge_db = old_db
         if old_env is not None:

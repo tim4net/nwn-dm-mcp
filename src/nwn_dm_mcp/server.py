@@ -3537,10 +3537,64 @@ def _bridge_enqueue(action, fields):
         "status/result fields record the outcome.")
 
 
+def _is_numeric_string(s):
+    """Mirror of the consumer IsNumericString
+    (rgx_bridge_inc.nss): optional leading '-', digits,
+    at most one '.', at least one digit."""
+    seen_digit = False
+    seen_dot = False
+    for i, c in enumerate(s):
+        if c in "0123456789":
+            seen_digit = True
+        elif c == ".":
+            if seen_dot:
+                return False
+            seen_dot = True
+        elif c == "-" and i == 0:
+            pass
+        else:
+            return False
+    return seen_digit
+
+
+def _check_location_arg(args, tool):
+    """Refuse a location the bridge consumer hard-refuses,
+    before enqueue. ParseBridgeLocation (rgx_bridge_inc.nss)
+    requires exactly 'area_tag:x:y:z' - three ':' separators,
+    a non-empty area tag, IsNumericString coordinates - and
+    DoDmJump / DoDmSpawn refuse anything else as "bad
+    location" before touching state, so queueing one only
+    mints a row that can never land 'done' - and the
+    dm_spawn reply would still promise an effective tag
+    resolving once it does (#90). A non-string location is
+    the same doomed row with a type error deferred to the
+    consumer. Empty/omitted stays legal: spawn anchors on
+    the actor, jump falls back to target_tag. Whether the
+    area tag itself exists is the consumer's call - only
+    the format is refused here, like the resref check."""
+    location = args.get("location")
+    if not location:
+        return
+    parts = location.split(":") \
+        if isinstance(location, str) else []
+    if len(parts) != 4 or not parts[0] or not all(
+            _is_numeric_string(p) for p in parts[1:]):
+        raise ToolError(
+            f"{tool} 'location' must be 'area_tag:x:y:z' "
+            f"with numeric coordinates (the consumer "
+            f"refuses any other shape outright); "
+            f"got {location!r}")
+
+
 def tool_jump(args):
     if not args.get("target_tag") and not args.get("location"):
         raise ToolError("dm_jump needs 'target_tag' (jump to an "
                         "object) or 'location' (area_tag:x:y:z)")
+    # The consumer jumps to target_tag when one is given and
+    # never parses location, so only validate the location
+    # that will actually be consumed.
+    if not args.get("target_tag"):
+        _check_location_arg(args, "dm_jump")
     actor = args.get("actor_tag", "")
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     try:
@@ -3580,6 +3634,10 @@ def tool_jump(args):
         text += (" No landing check queued: no actor_tag given, "
                  "so there is no tag to inspect — pass actor_tag "
                  "to get one.")
+    if args.get("target_tag") and args.get("location"):
+        text += (" Note: both target_tag and location were "
+                 "given; the consumer jumps to target_tag and "
+                 "ignores location.")
     return _text(text)
 
 
@@ -3613,6 +3671,7 @@ def tool_spawn(args):
         raise ToolError("dm_spawn 'target_tag' must be a "
                         "non-empty string when given (omit it "
                         "for the consumer default tag)")
+    _check_location_arg(args, "dm_spawn")
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     try:
         row_id = _bridge_enqueue_id("spawn", {
