@@ -3361,6 +3361,7 @@ def tool_player_party_say(args):
         "party-channel send verb (tool gap closed "
         "2026-12-11, Eltharion/Tharivol witness).")
 
+
 def tool_player_quickchat(args):
     try:
         voice_id = resolve_quickchat_voice_id(
