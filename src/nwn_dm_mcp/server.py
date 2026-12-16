@@ -3762,20 +3762,35 @@ def tool_freeze(args):
     })
 
 
+def _check_nth_arg(args, tool):
+    """Refuse an inspect nth the bridge consumer hard-refuses,
+    before enqueue; returns the row param (None = first match).
+
+    nth rides in the row param. DoDmInspect validates it with
+    IsIntegerString (rgx_bridge_inc.nss), which caps the digit
+    count at 9 so StringToInt stays in int range: a 10+-digit
+    nth is refused as "bad nth" before any resolution, so
+    queueing one only mints a row that can never land 'done'
+    (#90) - and player_resolve_tag would poll that doomed row
+    for its whole wait before reporting the tag unresolved.
+    The exact consumer bound is therefore 0..999999999; an
+    in-range nth that names no object stays the consumer's
+    existence call, like the resref/location checks."""
+    nth = args.get("nth")
+    if nth is None:
+        return None
+    if not isinstance(nth, int) or isinstance(nth, bool) \
+            or nth < 0 or nth > 999999999:
+        raise ToolError(f"{tool} 'nth' must be an integer "
+                        "between 0 and 999999999 (the consumer "
+                        "refuses a longer nth outright)")
+    return str(nth)
+
+
 def tool_inspect(args):
     if not args.get("target_tag"):
         raise ToolError("dm_inspect needs 'target_tag'")
-    # nth rides in the row param (empty = first match). Garbage
-    # refuses here, before enqueue: the consumer refuses it too,
-    # but a queued garbage row would only fail a heartbeat later.
-    nth = args.get("nth")
-    param = None
-    if nth is not None:
-        if not isinstance(nth, int) or isinstance(nth, bool) \
-                or nth < 0:
-            raise ToolError("dm_inspect 'nth' must be a "
-                            "non-negative integer")
-        param = str(nth)
+    param = _check_nth_arg(args, "dm_inspect")
     return _bridge_enqueue("inspect", {
         "actor_tag": args.get("actor_tag", ""),
         "target_tag": args["target_tag"],
@@ -3842,11 +3857,7 @@ def tool_player_resolve_tag(args):
         raise ToolError("player_resolve_tag needs 'tag' "
                         "(the object Tag to resolve)")
     nth = args.get("nth")
-    if nth is not None and (not isinstance(nth, int)
-                            or isinstance(nth, bool)
-                            or nth < 0):
-        raise ToolError("player_resolve_tag 'nth' must "
-                        "be a non-negative integer")
+    nth_param = _check_nth_arg(args, "player_resolve_tag")
     try:
         wait_s = float(args.get("wait_s")
                        if args.get("wait_s") is not None
@@ -3869,8 +3880,7 @@ def tool_player_resolve_tag(args):
                 row_id = q.enqueue(
                     "inspect", actor_tag="",
                     target_tag=tag,
-                    param=(str(nth)
-                           if nth is not None else None))
+                    param=nth_param)
                 deadline = time.time() + wait_s
                 row = q.row(row_id)
                 while (row and row["status"] in
@@ -4186,7 +4196,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "target_tag": _STR, "actor_tag": _STR,
-                "nth": {"type": "integer", "minimum": 0},
+                "nth": {"type": "integer", "minimum": 0,
+                        "maximum": 999999999},
             },
             "required": ["target_tag"],
         },
@@ -5534,7 +5545,8 @@ TOOLS = [
             "type": "object",
             "properties": {
                 "tag": _STR,
-                "nth": {"type": "integer"},
+                "nth": {"type": "integer", "minimum": 0,
+                        "maximum": 999999999},
                 "wait_s": {"type": "number"},
                 "bridge_db": _STR,
             },

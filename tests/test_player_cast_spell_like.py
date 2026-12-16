@@ -248,6 +248,11 @@ def test_resolve_tag_no_bridge_static_only():
                           {"tag": "X", "nth": -1})
         expect_tool_error(server.tool_player_resolve_tag,
                           {"tag": "X", "nth": True})
+        # 10+-digit nth: consumer IsIntegerString refuses it
+        # as "bad nth" before resolution, so refuse here
+        # instead of polling a doomed inspect row (#90).
+        expect_tool_error(server.tool_player_resolve_tag,
+                          {"tag": "X", "nth": 1000000000})
     finally:
         server.CTX.player_world = orig_world
         server.CTX.bridge_db = orig_db
