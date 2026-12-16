@@ -61,7 +61,8 @@ from .bridge import (BridgeError, BridgeQueue,
 from .events import (DM_ALWAYS_CHANNELS, PLAYER_ALWAYS_CHANNELS,
                      EventSink, SeatEventConfig, config_from_env)
 from .poll import poll_server
-from .protocol import load_cdkey_token
+from .protocol import (load_cdkey_token,
+                       resolve_quickchat_voice_id)
 from .session import DMSession, PlayerSession, SessionError
 
 PROTOCOL_VERSION = "2025-03-26"
@@ -3361,6 +3362,28 @@ def tool_player_party_say(args):
         "2026-12-11, Eltharion/Tharivol witness).")
 
 
+def tool_player_quickchat(args):
+    try:
+        voice_id = resolve_quickchat_voice_id(
+            args.get("voice_id"), args.get("name"))
+    except ValueError as e:
+        raise ToolError(str(e))
+    try:
+        CTX.player.quickchat(voice_id)
+    except SessionError as e:
+        raise ToolError(str(e))
+    return _text(
+        "QuickChat queued on the player session (wire "
+        "message 22/0, voice_id %d, sent on the next "
+        "hold-loop tick). Desk-built per "
+        "docs/quickchat-builder-spec.md, NOT "
+        "live-verified: WORD == VOICE_CHAT_* index and "
+        "the trailing-byte body form are BUILDER-VERIFY "
+        "until an observer seat witnesses a bark/chat "
+        "entry (#129 Leg B). No sit claim - sit is the "
+        "player_use placeable leg." % voice_id)
+
+
 def tool_player_follow(args):
     oid = _party_object_id(args)
     try:
@@ -5422,6 +5445,31 @@ TOOLS = [
             "required": ["text"],
         },
         "handler": tool_player_party_say,
+    },
+    {
+        "name": "player_quickchat",
+        "description": "Send a QuickChat voice line on "
+                       "the player session (wire "
+                       "message 22/0). Give voice_id "
+                       "(int 0..48) or a menu name "
+                       "(hello, yes, no, laugh, cheer, "
+                       "thanks, goodbye, bored, rest, "
+                       "stop, follow, group, flee, "
+                       "attack, help, healme, hold, "
+                       "guardme). Desk-built, NOT "
+                       "live-verified: id mapping and "
+                       "body form are BUILDER-VERIFY "
+                       "pending an observer witness "
+                       "(#129 Leg B). Requires the "
+                       "player session in-world.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "voice_id": {"type": "integer"},
+                "name": _STR,
+            },
+        },
+        "handler": tool_player_quickchat,
     },
     {
         "name": "player_follow",

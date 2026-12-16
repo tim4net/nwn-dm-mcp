@@ -516,6 +516,73 @@ def build_party_chat(text: str) -> bytes:
                          struct.pack("<I", len(t)) + t + b"\x00")
 
 
+# Menu-facing QuickChat names -> candidate WORD ids
+# (docs/quickchat-builder-spec.md; WORD == VOICE_CHAT_*
+# index is BUILDER-VERIFY until Leg B witnesses an id on
+# an observer seat). Numeric ids 0..48 stay available at
+# the tool layer; only these lines carry names.
+QUICKCHAT_NAMES = {
+    "attack": 0, "healme": 4, "help": 5, "flee": 7,
+    "guardme": 9, "hold": 10, "follow": 22, "group": 24,
+    "hello": 34, "yes": 35, "no": 36, "stop": 37,
+    "rest": 38, "bored": 39, "goodbye": 40, "thanks": 41,
+    "laugh": 42, "cheer": 44,
+}
+
+QUICKCHAT_MAX_ID = 48
+
+
+def resolve_quickchat_voice_id(voice_id=None, name=None) -> int:
+    """Resolve a player_quickchat tool call to a WORD id.
+
+    Exactly one of voice_id / name, or both agreeing.
+    Ids outside 0..48 are refused: that bound is the
+    sourced VOICE_CHAT_* table, and sending an unsourced
+    id is a probe, not a tool call (spec, #129)."""
+    named = None
+    if name is not None:
+        key = str(name).strip().lower()
+        if key not in QUICKCHAT_NAMES:
+            raise ValueError(
+                "unknown quickchat name %r; known: %s"
+                % (name, ", ".join(sorted(QUICKCHAT_NAMES))))
+        named = QUICKCHAT_NAMES[key]
+    if voice_id is None:
+        if named is None:
+            raise ValueError(
+                "player_quickchat needs voice_id (0..48) "
+                "or a name")
+        return named
+    if (not isinstance(voice_id, int)
+            or isinstance(voice_id, bool)
+            or not 0 <= voice_id <= QUICKCHAT_MAX_ID):
+        raise ValueError(
+            "voice_id must be an int 0..48, got %r"
+            % (voice_id,))
+    if named is not None and named != voice_id:
+        raise ValueError(
+            "name %r is voice_id %d, not %r"
+            % (name, named, voice_id))
+    return voice_id
+
+
+def build_player_quickchat(voice_id: int) -> bytes:
+    """QuickChat (22, 0) SendPlayerToServerQuickChat:
+    WORD voice id, length-fielded build_message form +
+    trailing zero byte (family shape; BUILDER-VERIFY on
+    first live fire, #129 Leg B - if every id is silent
+    on the observer, the one allowed variant is dropping
+    the trailing byte, then re-pin from capture). The
+    WORD itself accepts 0..65535 here; the 0..48 sourced
+    bound is enforced at the tool layer
+    (resolve_quickchat_voice_id). No sit claim: no sit
+    entry exists in the voice table."""
+    return build_message(
+        0x16, 0x00,
+        struct.pack("<H", _word_field("voice_id", voice_id))
+        + b"\x00")
+
+
 # ---------------------------------------------------------------- party
 
 # Party actions ride major 14. The client builds them all in
