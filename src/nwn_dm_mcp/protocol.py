@@ -1710,24 +1710,30 @@ def parse_object_update(payload: bytes):
             # entry lingering - the parser-miss half
             # of the Dec 16 not-witnessed leg. Only
             # the pinned subtype-5 sane head decodes
-            # as a Delete (and pops). A non-5 subtype
-            # with a sane wire oid (44 09 ... placeable
-            # sync) is the same fixed 6-byte head shape
-            # but an unpinned form: skip exactly those
-            # 6 bytes and keep walking, surfacing the
-            # head bounded as an unparsed_tail record
-            # (subtype/object_id/wire_oid attached, no
-            # pop, no perception entry - the session
-            # counts/samples unparsed_tail and moves
-            # on). Tail-whole here swallowed every
-            # record after the head - a PlayerUpdate
-            # or UpdateObject riding behind a placeable
-            # sync vanished into the tail (Glimmer wart
-            # on #153, 2026-12-16). An insane wire oid
-            # or a truncated head is not a head shape
-            # at all: that still stops as a tail whole,
-            # because skipping 6 arbitrary bytes could
-            # resync the walk onto garbage.
+            # as a Delete (and pops). Subtype 9 with a
+            # sane wire oid (44 09 ... placeable sync,
+            # the only non-5 form captured) is the same
+            # fixed 6-byte head shape but an unpinned
+            # form: skip exactly those 6 bytes and keep
+            # walking, surfacing the head bounded as an
+            # unparsed_tail record (subtype/object_id/
+            # wire_oid attached, no pop, no perception
+            # entry - the session counts/samples
+            # unparsed_tail and moves on). Tail-whole
+            # here swallowed every record after the
+            # head - a PlayerUpdate or UpdateObject
+            # riding behind a placeable sync vanished
+            # into the tail (Glimmer wart on #153,
+            # 2026-12-16). The skip is subtype-9 ONLY
+            # (Glimmer wart on #156, 2026-12-16): the
+            # 6-byte length is evidenced for 9 alone,
+            # so any other non-5 subtype may carry a
+            # longer body and skipping 6 would resync
+            # the walk onto its payload. An unknown
+            # subtype, an insane wire oid, or a
+            # truncated head still stops as a tail
+            # whole, kept whole as the fixture for
+            # pinning that form from a real capture.
             deletes = _bundled_delete_records(
                 body[pos:end])
             if deletes:
@@ -1738,7 +1744,8 @@ def parse_object_update(payload: bytes):
                 subtype = body[pos + 1]
                 (wire,) = struct.unpack_from(
                     "<I", body, pos + 2)
-                if wire & 0x80000000 \
+                if subtype == 9 \
+                        and wire & 0x80000000 \
                         and wire != 0x80000000:
                     records.append({
                         "kind": "unparsed_tail",

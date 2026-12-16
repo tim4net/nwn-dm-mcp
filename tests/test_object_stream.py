@@ -515,6 +515,19 @@ def main():
     assert [r["kind"] for r in recs] == [
         "unparsed_tail", "bundled_delete",
         "update_object"], recs
+    # An unknown non-5/9 subtype with a sane wire oid
+    # is NOT skipped: the 6-byte length is evidenced
+    # for subtype 9 alone, and an unpinned form may
+    # carry a longer body (Glimmer wart on #156,
+    # 2026-12-16). Tail whole, following record not
+    # walked onto a possible payload.
+    for unknown in ("44012c7c0080", "44082c7c0080",
+                    "44ff2c7c0080"):
+        recs = parse_object_update(msg_of(
+            bytes.fromhex(unknown) + MOVE_FLAG[7:-1]))
+        assert len(recs) == 1, (unknown, recs)
+        assert recs[0]["kind"] == "unparsed_tail", recs
+        assert recs[0]["tail_len"] > 6, recs
     # An insane wire oid (high bit clear, or the bare
     # 0x80000000) is not a head shape: tail whole, the
     # following record is NOT walked onto garbage.

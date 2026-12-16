@@ -86,6 +86,31 @@ def main():
     expect_value_error(
         lambda: set_trap_call(None, 0, 0, 0),
         "set leg without kit oid")
+    # Glimmer wart on #157 (2026-12-16): bool is an
+    # int subclass, so True passed as kit oid 1;
+    # position and property_index were unvalidated.
+    expect_value_error(
+        lambda: set_trap_call(True, 0, 0, 0),
+        "set leg bool kit oid")
+    expect_value_error(
+        lambda: set_trap_call(0, 0, 0, 0),
+        "set leg zero kit oid")
+    expect_value_error(
+        lambda: set_trap_call(-1, 0, 0, 0),
+        "set leg negative kit oid")
+    for bad_pos in [(None, 0, 0), ("1", 0, 0),
+                    (True, 0, 0), (float("nan"), 0, 0),
+                    (0, float("inf"), 0),
+                    (0, 0, float("-inf"))]:
+        expect_value_error(
+            lambda p=bad_pos: set_trap_call(
+                424243, *p),
+            "set leg bad position %r" % (bad_pos,))
+    for bad_idx in (-1, True, 1.5, "0", None):
+        expect_value_error(
+            lambda i=bad_idx: set_trap_call(
+                424243, 0, 0, 0, property_index=i),
+            "set leg bad property_index %r" % (bad_idx,))
     arm = set_trap_skill_call(10.0, 20.0, 0.0)
     assert arm == {"skill": "set_trap",
                    "object_id": OBJECT_INVALID,
@@ -202,10 +227,14 @@ def main():
         "pickpocket on OBJECT_INVALID")
     # Predicted feedback ids are a watch list only;
     # success ids 4/5 named, nothing tabled as seen.
+    # 57/150 were observed 2026-12-16 and live in
+    # FEEDBACK_NAMES (protocol.py, pinned by
+    # test_rest_feedback.py); they must not be
+    # duplicated here (Glimmer wart on #158).
     assert PICKPOCKET_PREDICTED_FEEDBACK[4] == \
         "SKILL_PICKPOCKET_STOLE_ITEM"
-    assert PICKPOCKET_PREDICTED_FEEDBACK[150] == \
-        "SKILL_PICKPOCKET_ATTEMPT_DETECTED"
+    assert set(PICKPOCKET_PREDICTED_FEEDBACK) == \
+        {4, 5, 46, 47, 48}
     pp = "\n".join(PICKPOCKET_FIRE_ORDER)
     assert "pickpocket" in pp and "refresh" in pp
     assert "held tester seat" in pp
