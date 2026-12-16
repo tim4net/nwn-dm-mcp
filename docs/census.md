@@ -65,6 +65,20 @@ dissolved. (14,1) body carries no leader field and refusals are
 silent; witness contract is the kick-rights probe. Stealth retested
 same window party and non-party, no disappear witness, stays partial.
 
+**2026-12-16 Lane A+E deploy/witness window recount: 55 = 40 works /
+11 partial / 2 missing / 2 not exercised.** From 36/13/4/2: Lane A
+inventory refresh partial->works (#121) and trade missing->works
+(#112) = 38/12/3/2; Lane E cast partial->works (two-login .bic Ready
+diffs, #129 comment 7776814675), lock/unlock partial->works
+(EvilStoneDoor locked flips + pick, #108 comment 7776812894),
+pick pocket missing->partial (queue witness + feedback 150, no
+transfer, #105 comment 7776815837) = 40/11/2/2. No flips: QuickChat
+Leg B PASS 34/7 (#129 comment 7776267852) but sit unwitnessed;
+store-identify silent at Piotr, traps silent, counterspell blocked
+(wiz account login refused), mode-toggle acceptance only,
+save/export mutation drop failed. Remaining missing: counterspell,
+traps. Whisper/party-say dagger held.
+
 Works flips since Lane 5, each on live evidence (not merge alone):
 perceive post-arrival spawns missing->works (#39 CLOSED live
 2026-12-15, PR #84/#85, two witnesses; residuals in #90) and
@@ -86,7 +100,7 @@ reply 0.2s on seat 8797). (Spell-like abilities and heal-kit
 were partial at that recount; both flipped works same
 afternoon, see above.)
 
-## WORKS (36)
+## WORKS (40)
 Entry/placement (limbo fixed 2026-12-12/13) · character create/upload
 (2026-12-04) · level-up (.bic truth, 2026-12-04) · talk · shout ·
 whisper† · party say · tell by-id · hear chat channels · perception
@@ -110,29 +124,20 @@ use_item consumable (target preserved, 2026-12-15, #42 closed) ·
 heal-kit self (2026-12-15) · heal-other via use_item target
 (2026-12-15, wolf hp 14/15->15/15) · spell-like abilities
 (2026-12-15, grant+fire 102, AC 12->16, #89 closed)
-— that is 37 named; one of whisper†/party-say† may have been a
-single chat row Dec 13. †Count held at 36 pending row-identity check.
+inventory read (Lane A live refresh #121) · player trade (Lane A live swap #112) · cast (Lane E two-login, settle + memorize-fresh contract, #129) · lock/unlock (Lane E EvilStoneDoor flips + open_lock pick, #108) — 41 named; whisper†/party-say† dagger held, count 40.
 
-## PARTIAL (13)
-Cast (settle-wait only) ·
-inventory read (repository stream proven 2026-12-15; general
-surface built 2026-12-15 lane A - player_inventory action=read,
-cached R/I + refresh gui_close->gui_open full re-send; live
-refresh witness owed, no flip on build alone) ·
+## PARTIAL (11)
 sit/emotes (text-only) ·
 flee · save/export (logout only) ·
 tag->oid (authored proven live; inspect-oid regression closed 2026-12-15, pack md5 d2e4e252, row 943 oid:4d92; spawns not tag-inspectable, #90) ·
-lock/unlock (feedback-15, flip unproven) · combat modes (toggle
+combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle
 stream-witnessed) · search mode (detect toggle witnessed; UseSkill
 search silent) · knockdown/disarm (refusal-path only) · taunt
-(refusal feedback only) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
+(refusal feedback only) · pick pocket (queue witness + feedback 150 detected, no transfer yet, #105) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
 
-## MISSING (4)
-Counterspell (builder desk-pinned PR #86, no live send, #114) · player
-trade (barter builders + player_trade tool built 2026-12-15 lane A, no live send, #112) · traps set/disable (builders
-exist, no live send, #115) · pick pocket (send verb built, outcome
-witness missing, fire-ready recipe in #105)
+## MISSING (2)
+Counterspell (builder desk-pinned PR #86, no live effect witness, #114; Lane E blocked wiz account login refused) · traps set/disable (live send silent, kit unconsumed, #115)
 
 ## NOT EXERCISED by Arc 1 (2)
 †Identity not recovered from dated notes (candidates: crafting,
