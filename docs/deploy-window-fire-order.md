@@ -54,8 +54,12 @@ last, every `.bic`-witnessed leg logout-last on its seat
    test here stops the window before any seat leg fires.
    Start the `rgxwiz1` build path in parallel now (GUI chargen to
    spec or builder extension, #114) — it is not a plain bic job.
-2. **Inventory refresh #121** (one seat): pass flips census
-   36/13 -> 37/12. Establishes refreshed baselines later steps
+2. **Inventory refresh #121** (one seat): pass flips one row
+   partial->works. Census arithmetic is cumulative and
+   order-independent: from the 36/13 floor, 36/13 -> 37/12 if
+   this is the first flip in the window, 37/12 -> 38/11 if
+   another flip landed first, and so on. Establishes
+   refreshed baselines later steps
    reuse.
 3. **Trade swap #112** (two seats, reuse step-2 baselines):
    start/add/remove/move/lock/accept/close per issue recipe.
