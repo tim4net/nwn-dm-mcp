@@ -62,7 +62,17 @@ GAP = not built / not deployed.
    (tests/test_dm_jump.py). Consumer fix specified, not yet
    applied: resolve PC actors by PC iteration + GetTag match, use
    JumpToLocation/JumpToObject, keep done=issued. Blocks run #94
-   T3/L2 and the #9 regroup jump.
+   T3/L2 and the #9 regroup jump. UPDATE 2026-12-15: reconciled
+   consumer merged (PR #80) with PC-iteration actor resolution;
+   object-target jump relocated a rig PC live (row 682/683).
+   Remaining leg was duplicate PC tags (same character on rig +
+   tester seat, both RGX_PC2): first-match resolution reported
+   done while the intended PC never moved. Desk guard added
+   2026-12-15: `ActorTagAmbiguity` refuses
+   `ambiguous actor tag: <tag> (<n> PCs)` before resolution at the
+   jump, spawn-actor, and inhabitant-gate sites (contract test
+   pins). Live witness owed: duplicate-tag row refuses on the
+   deployed consumer; unique-tag jump still lands.
 
 ## Built, not yet proven live
 

@@ -224,6 +224,29 @@ void ClearBridgeDetail()
     DeleteLocalString(GetModule(), RGX_BRIDGE_DETAIL);
 }
 
+// Duplicate-PC-tag guard (#27): the same character can be in world
+// on two seats at once (rig + tester seat both carrying RGX_PC2,
+// 2026-12-15), and first-match resolution then acts on whichever PC
+// iteration reaches first - a location jump reported done while the
+// intended PC never moved. Returns the refusal reason when more
+// than one PC carries sTag, "" when the tag names at most one PC.
+// Callers refuse before resolving; acting on an ambiguous actor is
+// never better than refusing the row.
+string ActorTagAmbiguity(string sTag)
+{
+    if (sTag == "") return "";
+    int nMatches = 0;
+    object oPc = GetFirstPC();
+    while (GetIsObjectValid(oPc))
+    {
+        if (GetTag(oPc) == sTag) nMatches++;
+        oPc = GetNextPC();
+    }
+    if (nMatches > 1)
+        return "ambiguous actor tag: " + sTag + " (" + IntToString(nMatches) + " PCs)";
+    return "";
+}
+
 // Resolves the actor a DM verb drives. Empty tag -> the DM avatar
 // (first PC with GetIsDM); a given tag -> that object, whatever its
 // type (callers distinguish "no such actor" from "not a creature" for

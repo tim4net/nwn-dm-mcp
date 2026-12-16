@@ -33,6 +33,8 @@ string JumpeeLabel(object oJumpee)
 // landing is witnessed by the paired inspect row (nwn-dm-mcp #29).
 string DoDmJump(string sActorTag, string sTargetTag, string sLocation)
 {
+    string sAmbiguous = ActorTagAmbiguity(sActorTag);
+    if (sAmbiguous != "") return sAmbiguous;
     object oJumpee = ResolveDmActor(sActorTag);
     if (!GetIsObjectValid(oJumpee))
     {
@@ -75,6 +77,8 @@ string DoDmSpawn(int nRowId, string sActorTag, string sTargetTag, string sLocati
     object oActor = OBJECT_INVALID;
     if (sActorTag != "")
     {
+        string sAmbiguous = ActorTagAmbiguity(sActorTag);
+        if (sAmbiguous != "") return sAmbiguous;
         oActor = GetObjectByTag(sActorTag);
         if (!GetIsObjectValid(oActor)) return "no such actor: " + sActorTag;
     }

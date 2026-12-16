@@ -218,6 +218,7 @@ extension, out of scope for v1.
 | target is the jumpee itself | refused: `jump target is the actor` |
 | location malformed / area doesn't resolve | refused: `bad location: <location>` |
 | actor_tag doesn't resolve | refused: `no such actor: <tag>` |
+| actor_tag carried by 2+ PCs (duplicate seat) | refused: `ambiguous actor tag: <tag> (<n> PCs)` |
 | actor_tag resolves to a non-creature | refused: `jump actor is not a creature: <tag>` |
 | actor_tag empty, no DM in-world | refused: `no DM avatar in world` |
 
@@ -258,6 +259,7 @@ clearer reason than a bare create failure.
 | CreateObject returns invalid | refused: `resref not found: <resref>` |
 | location malformed / area doesn't resolve | refused: `bad location: <location>` |
 | actor_tag given, doesn't resolve | refused: `no such actor: <tag>` |
+| actor_tag carried by 2+ PCs (duplicate seat) | refused: `ambiguous actor tag: <tag> (<n> PCs)` |
 | no location and no actor to anchor at | refused: `spawn needs a location (no actor to spawn at)` |
 | tag exists, different resref | refused: `tag already exists: <tag>` |
 
