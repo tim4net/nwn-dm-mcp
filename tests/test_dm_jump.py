@@ -97,6 +97,35 @@ def main():
             raise AssertionError("expected ToolError")
         assert len(_rows(path)) == 5, _rows(path)
 
+        # A location the consumer hard-refuses (not exactly
+        # area_tag:x:y:z with numeric coordinates, or not a
+        # string) refuses before enqueue: no jump row, and
+        # no orphan landing-check inspect row either.
+        for bad in ("area:1:2", "area:1:2:3:4", ":1:2:3",
+                    "area:x:2:3", "area:1e3:2:3", 7, True):
+            try:
+                server.tool_jump({
+                    "actor_tag": "RGX_PC1", "location": bad})
+            except ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"location={bad!r} did not refuse")
+        assert len(_rows(path)) == 5, _rows(path)
+
+        # Both target_tag and location: the consumer jumps
+        # to target_tag and never parses location, so even a
+        # malformed location queues - and the reply says the
+        # location is ignored instead of implying both apply.
+        res = server.tool_jump({
+            "actor_tag": "RGX_PC1",
+            "target_tag": "RGX_MOUTHPIECE",
+            "location": "not-a-location",
+        })
+        assert res["isError"] is False, res
+        assert "ignores location" in _text(res), res
+        assert len(_rows(path)) == 7, _rows(path)
+
         # No bridge DB configured: error text, nothing queued.
         server.CTX.bridge_db = None
         res = server.tool_jump({
@@ -105,7 +134,7 @@ def main():
         })
         assert res["isError"] is True, res
         assert "No bridge DB configured" in _text(res), res
-        assert len(_rows(path)) == 5, _rows(path)
+        assert len(_rows(path)) == 7, _rows(path)
 
         print("dm_jump landing check: PASS "
               "(jump+inspect pair, no-actor single, "
