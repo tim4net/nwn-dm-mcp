@@ -86,10 +86,11 @@ def _require_position(x, y, z, what):
             raise ValueError(what)
 
 
-def _require_index(value, what):
+def _require_index(value, what, hi=None):
     if isinstance(value, bool) \
             or not isinstance(value, int) \
-            or value < 0:
+            or value < 0 \
+            or (hi is not None and value > hi):
         raise ValueError(what)
 
 # --- Trap rig spec (#115) ---------------------------------
@@ -210,13 +211,18 @@ def set_trap_call(kit_oid, x, y, z, property_index=0):
     is the target. Witness = feedback (18,x) + kit
     consumed (inventory read) + placed trap
     perceivable at the point (oid-set diff)."""
-    # property_index upper bound is the kit
-    # PropertiesList length, unknown here -- verify
-    # before firing.
+    # property_index rides a BYTE on the wire
+    # (build_input_use_item _byte_field), so >255
+    # refuses here, pre-send, instead of passing this
+    # builder and the server tool (lo=0 only, before
+    # 2026-12-16) to die in the protocol builder.
+    # The tighter bound is the kit PropertiesList
+    # length, unknown here -- verify before firing.
     _require_oid(kit_oid, "set leg needs a real kit oid")
     _require_index(
         property_index,
-        "set leg needs a property_index >= 0")
+        "set leg needs a property_index 0..255",
+        hi=255)
     _require_position(
         x, y, z,
         "set leg position must be finite numbers")

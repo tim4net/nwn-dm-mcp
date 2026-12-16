@@ -233,6 +233,13 @@ def main():
             (server.tool_player_inventory,
              {"action": "use_item", "item_id": 7,
               "subproperty": True}),
+            # dm_roster wait_s residual: bool was 1 s,
+            # nan reached time.sleep (2026-12-16).
+            (server.tool_roster, {"wait_s": True}),
+            (server.tool_roster, {"wait_s": NAN}),
+            (server.tool_roster, {"wait_s": INF}),
+            (server.tool_roster, {"wait_s": -1}),
+            (server.tool_roster, {"wait_s": "soon"}),
         ]
         for fn, args in bad:
             try:
@@ -304,6 +311,9 @@ def main():
         server.tool_player_chat(
             {"limit": "5", "since_seq": 0,
              "raw": False})
+        # wait_s=0 is a real no-wait, not the 2 s
+        # default the old `or 2.0` made it.
+        server.tool_roster({"wait_s": 0})
         names = [c[0] for c in stub.calls]
         for want in ("use_object_witnessed",
                      "examine_witnessed",

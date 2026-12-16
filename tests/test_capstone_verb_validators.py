@@ -123,6 +123,18 @@ def main():
               "property_index": True}),
             (server.tool_player_inventory,
              {"action": "use_item", "item_id": 7,
+              "property_index": -1}),
+            (server.tool_player_inventory,
+             {"action": "use_item", "item_id": 7,
+              "property_index": 1.5}),
+            # BYTE wire field: 256 passed the tool
+            # (lo=0 only) and died in the protocol
+            # builder; refuse pre-send (2026-12-16).
+            (server.tool_player_inventory,
+             {"action": "use_item", "item_id": 7,
+              "property_index": 256}),
+            (server.tool_player_inventory,
+             {"action": "use_item", "item_id": 7,
               "position": [True, 0.0, 0.0]}),
             (server.tool_player_inventory,
              {"action": "drop", "item_id": 7,
@@ -158,10 +170,23 @@ def main():
              "timeout": 10.0})
         server.tool_player_inventory(
             {"action": "gui_close"})
+        # property_index 0 (trap-kit form) and the
+        # BYTE ceiling 255 stay legal.
+        server.tool_player_inventory(
+            {"action": "use_item", "item_id": 7,
+             "property_index": 0,
+             "position": [1.0, 2.0, 0.0]})
+        server.tool_player_inventory(
+            {"action": "use_item", "item_id": 7,
+             "property_index": 255,
+             "position": [1.0, 2.0, 0.0]})
         names = [c[0] for c in stub.calls]
         assert names == ["attack", "attack", "container",
                          "pickup", "buy", "inventory",
-                         "gui"], stub.calls
+                         "gui", "use_item",
+                         "use_item"], stub.calls
+        assert stub.calls[7][1][1] == 0
+        assert stub.calls[8][1][1] == 255
         # timeout=0 stays 0, not the 6 s default.
         assert stub.calls[1][2]["timeout"] == 0
         # pickup/store defaults: INVALID container/target.

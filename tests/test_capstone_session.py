@@ -251,8 +251,24 @@ def test_parse_repo_grids_and_free_inventory_grids():
     assert snap["repo_grids"]["C"] == {8512: (0, 1)}
     cells = cap.free_inventory_grids({(0, 0), (1, 0)})
     assert (0, 0) not in cells and (1, 0) not in cells
-    # Roomy 2x3 anchor preferred over a cramped free cell.
-    assert cells[0] == (2, 0), cells
+    # Footprint shadow (2026-12-16 wart): perception
+    # shows anchors only, so (2, 0) -- the old first
+    # pick -- may be covered by a 2-wide item anchored
+    # at (1, 0). First pick clears every possible 2x3
+    # shadow; shadowed cells rank after unshadowed.
+    assert cells[0] == (3, 0), cells
+    assert (2, 0) not in cells, cells
+    one = cap.free_inventory_grids({(0, 0)}, limit=60)
+    assert one[0] == (2, 0), one
+    assert one.index((2, 0)) < one.index((1, 0)), one
+    assert one.index((2, 0)) < one.index((0, 1)), one
+    # Dense fallback: every free anchor shadowed still
+    # returns free anchors (attempt + retry beats no
+    # attempt), never an occupied anchor.
+    dense = {(x, y) for x in range(0, 10, 2)
+             for y in range(0, 6, 3)}
+    cells = cap.free_inventory_grids(dense, limit=10)
+    assert cells and not (set(cells) & dense), cells
     assert cap.free_inventory_grids(set())[0] == (0, 0)
     full = {(x, y) for x in range(10) for y in range(6)}
     assert cap.free_inventory_grids(full) == []

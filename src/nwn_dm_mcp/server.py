@@ -375,11 +375,12 @@ def tool_roster(args):
             "dm_roster needs the DM session in-world "
             "(dm_connect first): the roster rides the DM "
             "session's own wire")
-    try:
-        wait = float(args.get("wait_s") or 2.0)
-    except (TypeError, ValueError):
-        raise ToolError("wait_s must be a number of seconds")
-    wait = min(max(wait, 0.0), 10.0)
+    # _finite_arg family: bool wait_s was 1.0 s,
+    # wait_s=0 silently became the 2.0 default, and
+    # nan reached time.sleep. 0 is a real no-wait;
+    # the 10 s clamp for large finite waits stays.
+    wait = min(_finite_arg(args, "wait_s", "dm_roster",
+                           default=2.0, lo=0), 10.0)
     try:
         CTX.session.request_roster()
     except SessionError as e:
@@ -2950,9 +2951,13 @@ def tool_player_inventory(args):
             # before ("123" -> (1.0, 2.0, 3.0)).
             pos = _position_arg(args,
                                 "player_inventory")
+            # BYTE on the wire: hi=0xFF refuses 256+
+            # pre-send here instead of in the protocol
+            # builder after the tool accepted it
+            # (set_trap_call wart, 2026-12-16).
             prop = _int_arg(args, "property_index",
                             "player_inventory",
-                            default=0, lo=0)
+                            default=0, lo=0, hi=0xFF)
             sent = CTX.player.use_item(
                 item,
                 prop,

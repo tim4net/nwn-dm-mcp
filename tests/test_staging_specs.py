@@ -106,11 +106,17 @@ def main():
             lambda p=bad_pos: set_trap_call(
                 424243, *p),
             "set leg bad position %r" % (bad_pos,))
-    for bad_idx in (-1, True, 1.5, "0", None):
+    for bad_idx in (-1, True, 1.5, "0", None, 256):
         expect_value_error(
             lambda i=bad_idx: set_trap_call(
                 424243, 0, 0, 0, property_index=i),
             "set leg bad property_index %r" % (bad_idx,))
+    # BYTE bound: 255 is the last legal index, 0 the
+    # common one; 256 refused above pre-send instead
+    # of in the protocol builder (2026-12-16 wart).
+    assert set_trap_call(424243, 0, 0, 0,
+                         property_index=255)[
+        "property_index"] == 255
     arm = set_trap_skill_call(10.0, 20.0, 0.0)
     assert arm == {"skill": "set_trap",
                    "object_id": OBJECT_INVALID,
