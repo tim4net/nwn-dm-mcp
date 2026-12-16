@@ -3662,15 +3662,22 @@ def parse_examine_reply(payload: bytes):
 # while FADE_SPEED_FASTEST compiles to 0.25
 # (item_flyto_261.ncs).
 
-# Feedback ids observed in the ctrl2 census, named from
-# niv's FeedbackType enum. Keep this to observed ids only.
+# Feedback ids observed on the wire, named from niv's
+# FeedbackType enum. Keep this to observed ids only.
 # 15 observed on lock attempts 2026-12-15 (#108).
+# 57 and 150 observed on pickpocket attempts
+# 2026-12-16 (#105 comment 7776815837: 150 twice on
+# detected attempts, 57 once, no transfer); the other
+# predicted pickpocket ids (4/5/46/47/48) stay out
+# until observed.
 FEEDBACK_NAMES = {
     15: "OBJECT_SPECIAL_KEY",
     18: "REST_BEGINNING_REST",
     19: "REST_FINISHED_REST",
+    57: "SKILL_PICKPOCKET_TARGET_BROKE",
     94: "FLOATY_TEXT_STRING",
     121: "EQUIP_ONE_HANDED_WEAPON",
+    150: "SKILL_PICKPOCKET_ATTEMPT_DETECTED",
     204: "SEND_MESSAGE_TO_PC",
 }
 
