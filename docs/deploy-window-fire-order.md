@@ -1,15 +1,18 @@
-# Deploy/witness window fire order — refreshed at main 69546a4 (#107)
+# Deploy/witness window fire order — refreshed at main 7cf395e (#107)
 
 Desk refresh 2026-12-16 (Lane A). Supersedes the fire order in #107
 comments 7756701832 + 7757322328, which was written at main
 `d2d3b5b`, census 34/15/4/2. Since then: container-open and
 party-leadership flipped on live evidence (census now
 **36 works / 13 partial / 4 missing / 2 not exercised**), the
-Events pack `97d73557` is installed on the spike, and PRs #132-#138
+Events pack `97d73557` is installed on the spike, and PRs #132-#140
 landed (QuickChat spec + builder/tool, raw (5,1) frame retention,
 save/export logout-last recipe, cast contract, this fire order,
-mode-toggle acceptance witness). Deploy target is main `69546a4`
-or later. No seat driven, no
+mode-toggle acceptance witness, toggle-witness warts, and #90
+residuals 1+2: bundled Delete decode/apply + entry-mask
+0x2b00/0x2a00 body length). Deploy target is main `7cf395e`
+(PR #140 merge) or later; the earlier `69546a4` / `b074023`
+targets are superseded — do not deploy those. No seat driven, no
 fetched code run, nothing deployed by this refresh. The window
 itself remains gated on the plain-words clear to process fetched
 main on the game host; this doc only makes the order current so
@@ -35,13 +38,17 @@ last, every `.bic`-witnessed leg logout-last on its seat
    on pack `97d73557`; seats re-placed/confirmed; single driver per
    seat (overlapping drivers contaminated the Dec 15 walk probes).
    Do not start mid-restart.
-1. **Deploy once:** main at/past `69546a4` side-by-side on the game
+1. **Deploy once:** main at/past `7cf395e` side-by-side on the game
    host; swap rig seat drivers; verify `player_quickchat`,
    `player_trade`, `player_inventory`, and `player_toggle_mode`
    (timeout arg) refresh in tools/list.
    Run the authored-not-run tests first: `tests/test_quickchat.py`
    (byte-assert hello 34), `tests/test_object_stream.py`
-   (raw header/frame retention incl. mask-0x40 surface), and
+   (raw header/frame retention incl. mask-0x40 surface, plus the
+   #90 authored-not-run pins from PR #140: entry-mask 0x2b00/0x2a00
+   body/bundled split incl. unknown-remainder and truncation
+   refusals, and bundled Delete parse + session perception pop),
+   and
    `tests/test_missing_verbs.py` (mode-toggle witness incl.
    targeted target-entry watch and timeout validation). A red
    test here stops the window before any seat leg fires.
@@ -63,6 +70,20 @@ last, every `.bic`-witnessed leg logout-last on its seat
    readable via PR #134 raw retention; #17 tell-by-name capture
    while a second seat is present. Capture-first: no flip claimed
    from these alone.
+5b. **#90 residuals 1+2 live confirmation** (piggyback on the
+   step-5 seat placement; desk-merged in PR #140, merged is not
+   witnessed): (i) entry-mask split — on a fresh login / area
+   entry, confirm a PlayerUpdate with entry mask 0x2b00 or 0x2a00
+   splits body from bundled remainder (no whole-rest fallback,
+   bundled records after it still decode); (ii) bundled Delete —
+   with a spawned creature in the seat perception set, despawn or
+   kill it server-side and confirm the bundled Delete record pops
+   its oid from perception (no lingering entry, no new entry
+   created). Both legs are confirmation of desk-pinned decode,
+   not census flips; a failure here parks #90 residuals 1+2 open
+   with the raw frame attached, and does not block steps 6-12.
+   Residual 3 (spawn-tag inspectability) is unchanged and still
+   rides the step-5 capture.
 6. **Store-identify control #105** while a store can be opened
    server-side once: fresh unidentified item + gold,
    `player_store {action: identify}`, hard witness = saved `.bic`
