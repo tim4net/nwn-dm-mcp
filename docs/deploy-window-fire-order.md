@@ -1,25 +1,32 @@
-# Deploy/witness window fire order — refreshed at main 04f8d64 (#146)
+# Deploy/witness window fire order — refreshed at main 10c64cf (#149) + falsy-location wart fix
 
 Desk refresh 2026-12-16 (Lane A). Supersedes the fire order in #107
 comments 7756701832 + 7757322328, which was written at main
 `d2d3b5b`, census 34/15/4/2. Since then: container-open and
 party-leadership flipped on live evidence (census now
 **36 works / 13 partial / 4 missing / 2 not exercised**), the
-Events pack `97d73557` is installed on the spike, and PRs #132-#146
+Events pack `97d73557` is installed on the spike, and PRs #132-#149
 landed (QuickChat spec + builder/tool, raw (5,1) frame retention,
 save/export logout-last recipe, cast contract, this fire order,
 mode-toggle acceptance witness, toggle-witness warts, #90
 residuals 1+2: bundled Delete decode/apply + entry-mask
 0x2b00/0x2a00 body length, chained-Delete walk, census flip
 arithmetic made order-independent in #144, the #90 residual 3
-spawn-tag contract in #145, and the dm_spawn/dm_give
-consumer-refused resref pre-enqueue refusal in #146). Deploy
-target is main `04f8d64` (PR #146 merge) or later — in practice
-the wart-fix merge after it (toggle timeout cap +
-appearance-anchored delta, bundled Delete subtype sanity, this
-refresh), whose pins step 1 names; do not deploy a tree without
-them. The earlier `7cf395e` / `69546a4` / `b074023` targets are
-superseded — do not deploy those. No seat driven, no
+spawn-tag contract in #145, the dm_spawn/dm_give
+consumer-refused resref pre-enqueue refusal in #146, the
+toggle/Delete wart close + fire-order refresh in #147, the
+dm_jump/dm_spawn malformed-location pre-enqueue refusal in
+#148, and the dm_freeze consumer-refused duration
+pre-enqueue refusal in #149 at main `10c64cf`), plus this
+falsy-location wart fix (only None or "" is legal-empty;
+False/0/[] location refuses pre-enqueue) and this refresh.
+Deploy target is main at/past `10c64cf` (PR #149 merge) AND
+including this falsy-location wart-fix merge — i.e. that
+merge or later; step 1 states the same gate. Do not deploy
+`10c64cf` alone or any earlier tree: it lacks the
+falsy-location pins step 1 names. The earlier `04f8d64` /
+`7cf395e` / `69546a4` / `b074023` targets are superseded —
+do not deploy those. No seat driven, no
 fetched code run, nothing deployed by this refresh. The window
 itself remains gated on the plain-words clear to process fetched
 main on the game host; this doc only makes the order current so
@@ -45,7 +52,9 @@ last, every `.bic`-witnessed leg logout-last on its seat
    on pack `97d73557`; seats re-placed/confirmed; single driver per
    seat (overlapping drivers contaminated the Dec 15 walk probes).
    Do not start mid-restart.
-1. **Deploy once:** main at/past `04f8d64` side-by-side on the game
+1. **Deploy once:** main at/past `10c64cf` AND including the
+   falsy-location wart-fix merge (that merge or later; not
+   `10c64cf` alone) side-by-side on the game
    host; swap rig seat drivers; verify `player_quickchat`,
    `player_trade`, `player_inventory`, and `player_toggle_mode`
    (timeout arg, capped at 60 s) refresh in tools/list.
@@ -60,13 +69,26 @@ last, every `.bic`-witnessed leg logout-last on its seat
    `tests/test_missing_verbs.py` (mode-toggle witness incl.
    targeted target-entry watch, timeout validation incl. the
    60 s cap, and the appearance-anchored target delta),
+   `tests/test_dm_jump.py` (#148 dm_jump location pins:
+   malformed / non-string location refuses before enqueue
+   with no jump row and no orphan landing-check inspect row,
+   target_tag+location still queues with location ignored;
+   plus the falsy-location wart pins: False/0/[] refuse,
+   only None or "" is legal-empty),
    `tests/test_dm_spawn_tag.py` (#90 residual 3: dm_spawn queued
    reply names the effective tag, explicit or
    `RGX_SPAWN_<row id>`; plus the #146 resref-refusal pins:
    over-16-char / non-string resref refuses before enqueue with
-   no row queued, exactly 16 chars queues), and
+   no row queued, exactly 16 chars queues; plus the #148
+   dm_spawn location pins and the falsy-location wart pins:
+   False/0/[] location refuses before enqueue, None/"" still
+   queues), and
    `tests/test_bridge.py` (bridge row shape incl. the #146
-   dm_give resref-refusal twins). A red
+   dm_give resref-refusal twins, plus the #149 dm_freeze
+   freeze-duration pins: non-numeric / negative / non-string
+   param refuses before enqueue with no row queued, while
+   omitted/empty = indefinite, "0"/"-0" = unfreeze, and a
+   positive number = seconds still queue verbatim). A red
    test here stops the window before any seat leg fires.
    Start the `rgxwiz1` build path in parallel now (GUI chargen to
    spec or builder extension, #114) — it is not a plain bic job.

@@ -3568,12 +3568,15 @@ def _check_location_arg(args, tool):
     dm_spawn reply would still promise an effective tag
     resolving once it does (#90). A non-string location is
     the same doomed row with a type error deferred to the
-    consumer. Empty/omitted stays legal: spawn anchors on
-    the actor, jump falls back to target_tag. Whether the
-    area tag itself exists is the consumer's call - only
-    the format is refused here, like the resref check."""
+    consumer. Only None (omitted) or "" stays legal-empty:
+    spawn anchors on the actor, jump falls back to
+    target_tag. Any other falsy value (False, 0, []) is a
+    non-string location, not an omission, and refuses like
+    any other non-string. Whether the area tag itself
+    exists is the consumer's call - only the format is
+    refused here, like the resref check."""
     location = args.get("location")
-    if not location:
+    if location is None or location == "":
         return
     parts = location.split(":") \
         if isinstance(location, str) else []

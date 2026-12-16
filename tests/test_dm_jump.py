@@ -100,9 +100,12 @@ def main():
         # A location the consumer hard-refuses (not exactly
         # area_tag:x:y:z with numeric coordinates, or not a
         # string) refuses before enqueue: no jump row, and
-        # no orphan landing-check inspect row either.
+        # no orphan landing-check inspect row either. Falsy
+        # non-strings (False/0/[]) are not omission either:
+        # only None or "" is legal-empty (#90 wart).
         for bad in ("area:1:2", "area:1:2:3:4", ":1:2:3",
-                    "area:x:2:3", "area:1e3:2:3", 7, True):
+                    "area:x:2:3", "area:1e3:2:3", 7, True,
+                    False, 0, []):
             try:
                 server.tool_jump({
                     "actor_tag": "RGX_PC1", "location": bad})
