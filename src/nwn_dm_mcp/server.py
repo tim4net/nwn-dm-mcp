@@ -1888,15 +1888,14 @@ def tool_player_drive_abort(args):
 
 
 #: player_use bit forms: the two ReadBOOLs of (6, 0x0B)
-#: (close_inventory at mask 0x80, left_click at mask
-#: 0x40) in the combinations the 2026-12-06 probes
-#: proved queue AddUseObjectAction. The both-bits form
-#: 0xC0 is deliberately absent: it takes the handler's
-#: close-inventory branch and queues nothing
-#: (INTERACT.md pass 3), and no argument to the tool
-#: can produce it.
-_USE_FORMS = {"left_click": 0x40, "radial": 0x00,
-              "close_inventory": 0x80}
+#: (close_inventory read first, then left_click) encoded
+#: as fragment bytes (protocol.USE_FORM_*; #11). The
+#: both-BOOLs form 0xB8 is deliberately absent until it
+#: is live-probed, and the pre-fragment bytes
+#: (0x00 / 0x40 / 0x80 / 0xC0) cannot be produced: they
+#: read both-BOOLs-false or bail on underflow.
+_USE_FORMS = {"left_click": 0xA8, "radial": 0xA0,
+              "close_inventory": 0xB0}
 
 
 def tool_player_attack(args):
@@ -2242,13 +2241,15 @@ def tool_player_use(args):
             raw = int(raw)
         except (TypeError, ValueError):
             raise ToolError("'bit_byte' must be an integer")
-        if raw not in (0x00, 0x40, 0x80):
+        if raw not in _USE_FORMS.values():
             raise ToolError(
                 f"bit_byte 0x{raw & 0xFF:02x} is refused: "
-                "only 0x00 / 0x40 / 0x80 queue the use "
-                "action; 0xC0 (both bits set) takes the "
-                "close-inventory branch and queues "
-                "nothing (INTERACT.md pass 3)")
+                "only the fragment forms 0xa0 (radial) / "
+                "0xa8 (left_click) / 0xb0 "
+                "(close_inventory) are named use forms; "
+                "the pre-fragment bytes read "
+                "both-BOOLs-false or bail on underflow "
+                "(#11)")
         if form_given and raw != bit_byte:
             raise ToolError("'form' and 'bit_byte' "
                             "disagree; pass one or the "
@@ -4720,15 +4721,15 @@ TOOLS = [
                        "target's game object id (from "
                        "player_perception's object stream "
                        "or the roster). 'form' selects the "
-                       "bit byte: left_click (0x40, the "
+                       "bit byte: left_click (0xa8, the "
                        "plain GUI click, default), radial "
-                       "(0x00), close_inventory (0x80); "
+                       "(0xa0), close_inventory (0xb0); "
                        "'bit_byte' may name the same three "
-                       "values directly. The both-bits form "
-                       "0xC0 is refused by construction - it "
-                       "takes the handler's close-inventory "
-                       "branch and queues nothing "
-                       "(INTERACT.md pass 3). The tool "
+                       "fragment-byte values directly. "
+                       "Every other byte is refused by "
+                       "construction - the pre-fragment "
+                       "forms read both-BOOLs-false or "
+                       "bail on underflow (#11). The tool "
                        "watches briefly for the queue "
                        "witness - the (5, 1) UpdateObject "
                        "mask-0x42 record naming the target "

@@ -2228,3 +2228,40 @@ both accept -> (35, 10)/(35, 4), verify the items
 swapped in both inventories (.bic / repository read);
 a start at a busy/distant/self target should draw
 (35, 11) with the named reason as the refusal witness.
+
+
+## Use left_click fragment fix (2026-12-15, Lane B desk, #11)
+
+The gui-open fragment pass above (2026-12-11) recorded that
+UseObject bit_byte forms were NOT flipped and left true
+left-click = 0xA8 as a separate live probe. The desk half of
+that probe is now landed, because the discrimination no
+longer needs a seat: handler read order (pass 11:
+close_inventory first @0x66624e flag, left_click second,
+second==1 jumps to the CScriptEvent 0x2a path @0x66766e)
+composed with the live-proven fragment encoding
+(fragment_byte; gui_open/close and use_item, #52) pins the
+forms uniquely - radial fragment_byte([F,F]) = 0xA0,
+left_click fragment_byte([F,T]) = 0xA8, close_inventory
+fragment_byte([T,F]) = 0xB0. The old probe pattern is fully
+explained by the model: 0x00 / 0x40 / 0x80 all read
+both-BOOLs-false (count headers 0/2/4, BOOL bits at masks
+0x10/0x08 clear), so all three queued identically as radial
+Uses - every shipped player_use to date was radial
+semantics, never left_click - and 0xC0 declared count 6
+against the 5-bit cursor (3 header + 2 BOOLs), so
+MessageReadUnderflow bailed before queueing; it was never a
+close-inventory branch effect.
+
+Shipped: USE_FORM_RADIAL / USE_FORM_LEFT_CLICK /
+USE_FORM_CLOSE_INVENTORY in protocol.py (USE_BIT_* removed),
+builder/session/tool defaults now 0xA8, witnessed/tool
+layers refuse every other byte including the well-formed
+but unprobed both-BOOLs 0xB8. Tests: test_interaction and
+test_player_use_rest pin the forms and the refusals.
+
+Still owed live (free seat, scripted target): one 0xA8 Use
+witnessing the CScriptEvent 0x2a click signal that 0xA0
+does not produce, plus 0xB8 queueing. Until then #11 stays
+open for the witness; census unchanged (Use already works;
+this corrects which semantics the default form carries).
