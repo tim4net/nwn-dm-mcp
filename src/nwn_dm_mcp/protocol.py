@@ -1333,13 +1333,40 @@ def playerupdate_body_len(rest: bytes):
     OBJECTIDs, DWORD n2 + n2 OBJECTIDs (3 WriteBOOL
     per second-list entry go to the bit buffer, not
     the byte stream). Corpus 18B rest = counts 1,1.
-    Dispatch order puts 0x0100 before 0x2000."""
+    Dispatch order puts 0x0100 before 0x2000.
+
+    Entry masks 0x2b00 / 0x2a00 (#90, live capture
+    2026-12-15, exact to the byte, both forms):
+    0x0200 automap (handler 0x5ac89e) in its
+    BOOL(0,1) form is BYTE n + n bytes (n = 8 in an
+    8x8-tile area), dispatched BEFORE 0x0100;
+    0x0800 ability scores (handler 0x5ac0ed) in its
+    WriteBOOL(1) form is 12 BYTEs, dispatched AFTER
+    0x2000. The other automap/ability forms are
+    selected by BOOLs in the bit region, which this
+    function does not see, so a body using them must
+    not split on a guessed length: when either bit
+    is set, the split is accepted only if every
+    group parses in bounds AND the bundled remainder
+    is empty or starts with a known record byte
+    (Add 0x41, Delete 0x44, repository 0x47,
+    PlayerUpdate 0x49, UpdateObject 0x55). Anything
+    else returns None and rest stays whole."""
     if len(rest) < 2:
         return None
     (mask,) = struct.unpack_from("<H", rest, 0)
-    if mask & ~0x3100:
+    if mask & ~0x3B00:
         return None
     pos = 2
+    if mask & 0x0200:
+        if pos >= len(rest):
+            return None
+        n = rest[pos]
+        if not 1 <= n <= 32:
+            return None
+        pos += 1 + n
+        if pos > len(rest):
+            return None
     if mask & 0x0100:
         if pos >= len(rest):
             return None
@@ -1375,6 +1402,14 @@ def playerupdate_body_len(rest: bytes):
             pos += 4 + 4 * n
             if pos > len(rest):
                 return None
+    if mask & 0x0800:
+        pos += 12
+        if pos > len(rest):
+            return None
+    if mask & 0x0A00 and pos < len(rest) \
+            and rest[pos] not in (0x41, 0x44, 0x47,
+                                  0x49, 0x55):
+        return None
     return pos
 
 
@@ -1434,6 +1469,36 @@ def _bundled_add_records(bundled: bytes):
              "name": name}]
 
 
+def _bundled_delete_records(bundled: bytes):
+    """Decode a leading Delete record from the bytes
+    bundled after a PlayerUpdate (#90 residual 1,
+    layout pinned 2026-12-15 from retained seat
+    samples: a mask-0x2000 PlayerUpdate with bundled
+    exactly 440554550080 - Delete, subtype 5, wire
+    oid 0x80005554, nothing after the oid - and a
+    tail sample 4405fbffffff49... where the next
+    record starts at +6). Head: [0x44][subtype]
+    [wire oid u32 LE], 6 bytes total, no trailing
+    fields. Only the leading Delete is decoded and
+    bundled_hex stays whole on the player_update
+    record as the fixture, mirroring
+    _bundled_add_records. Returns [] when the
+    bundled run does not start with a sane Delete
+    head. The leading 0x44 form at a message start
+    (entry sync) is untouched: it still surfaces
+    through the area-object pair walk."""
+    if len(bundled) < 6 or bundled[0] != 0x44:
+        return []
+    subtype = bundled[1]
+    (wire,) = struct.unpack_from("<I", bundled, 2)
+    if not wire & 0x80000000 or wire == 0x80000000:
+        return []
+    return [{"kind": "bundled_delete",
+             "object_id": wire & 0x7FFFFFFF,
+             "wire_oid": wire,
+             "subtype": subtype}]
+
+
 def parse_object_update(payload: bytes):
     """Parse one server -> client game-object update
     message (P 05 01), given with its 7-byte message
@@ -1464,6 +1529,13 @@ def parse_object_update(payload: bytes):
          plain PlayerUpdate, the bundled record bytes
          otherwise; both None when the mask carries a
          group not yet decoded)
+        {"kind": "bundled_add", "object_id", "wire_oid",
+         "subtype", "position", "name"} and
+        {"kind": "bundled_delete", "object_id",
+         "wire_oid", "subtype"}  (a leading Add/Delete
+         record in the bytes bundled after a
+         PlayerUpdate whose body length pinned; #39
+         spawn Add, #90 despawn Delete)
         {"kind": "repository_items", "record_type",
          "tail_len", "tail_hex", "strings", "items"}
          (0x47 'G<tag><op>' contents records, decoded
@@ -1594,6 +1666,8 @@ def parse_object_update(payload: bytes):
                     "after_player_update": True})
             if body_len is not None:
                 records.extend(_bundled_add_records(
+                    rest[body_len:]))
+                records.extend(_bundled_delete_records(
                     rest[body_len:]))
             break
         if rtype != 0x55:

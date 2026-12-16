@@ -2308,6 +2308,16 @@ class DMSession:
                                     raw[:7].hex(),
                                 "raw_hex": raw.hex()})
                         continue
+                    if rec["kind"] == "bundled_delete":
+                        # Despawn Delete bundled after a
+                        # PlayerUpdate (#90): drop the
+                        # entry so a despawned/killed
+                        # creature does not linger in
+                        # perception. Never creates an
+                        # entry for an unknown oid.
+                        self.object_stream.pop(
+                            rec["object_id"], None)
+                        continue
                     if rec["kind"] == "player_update":
                         self.object_stream_player_update_samples\
                             .append({
