@@ -3372,7 +3372,9 @@ def parse_examine_reply(payload: bytes):
 
 # Feedback ids observed in the ctrl2 census, named from
 # niv's FeedbackType enum. Keep this to observed ids only.
+# 15 observed on lock attempts 2026-12-15 (#108).
 FEEDBACK_NAMES = {
+    15: "OBJECT_SPECIAL_KEY",
     18: "REST_BEGINNING_REST",
     19: "REST_FINISHED_REST",
     94: "FLOATY_TEXT_STRING",
