@@ -540,8 +540,10 @@ LOCKFLIP_FIRE_ORDER = [
 
 # Predicted (18,0x0B) feedback ids from niv
 # FeedbackType enum, to watch for on the first fire.
-# Predictions only: none is in FEEDBACK_NAMES until
-# observed on the wire (observed-ids-only rule).
+# 57 and 150 were observed on the wire 2026-12-16
+# (#105 comment 7776815837) and are now pinned in
+# FEEDBACK_NAMES; 4/5/46/47/48 remain predictions
+# only until observed (observed-ids-only rule).
 PICKPOCKET_PREDICTED_FEEDBACK = {
     4: "SKILL_PICKPOCKET_STOLE_ITEM",
     5: "SKILL_PICKPOCKET_STOLE_GOLD",
