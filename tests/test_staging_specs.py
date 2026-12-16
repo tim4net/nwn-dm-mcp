@@ -225,6 +225,63 @@ def main():
     expect_value_error(
         lambda: pickpocket_call(OBJECT_INVALID, 0, 0, 0),
         "pickpocket on OBJECT_INVALID")
+
+    # Sibling bool validators (carried from the 12:05
+    # CT wart pass; PR #159 guarded set_trap_call
+    # alone). On main d657ea2 every builder below
+    # accepted True as oid 1 / slot 1, zero/negative
+    # oids, and nan/inf/str/None positions.
+    oid_builders = [
+        ("disable", lambda oid: disable_trap_call(
+            oid, 0, 0, 0)),
+        ("counterspell", counterspell_toggle),
+        ("cue cast", cast_magic_missile_call),
+        ("open_lock", lambda oid: open_lock_call(
+            oid, 0, 0, 0)),
+        ("pickpocket", lambda oid: pickpocket_call(
+            oid, 0, 0, 0)),
+    ]
+    for name, build in oid_builders:
+        for bad_oid in (True, False, 0, -1, None,
+                        "777", 1.5, OBJECT_INVALID):
+            expect_value_error(
+                lambda b=build, o=bad_oid: b(o),
+                "%s bad oid %r" % (name, bad_oid))
+    pos_builders = [
+        ("disable", lambda p: disable_trap_call(
+            424242, *p)),
+        ("set skill arm", lambda p: set_trap_skill_call(
+            *p)),
+        ("open_lock", lambda p: open_lock_call(
+            21740, *p)),
+        ("pickpocket", lambda p: pickpocket_call(
+            31337, *p)),
+    ]
+    for name, build in pos_builders:
+        for bad_pos in [(None, 0, 0), ("1", 0, 0),
+                        (True, 0, 0),
+                        (float("nan"), 0, 0),
+                        (0, float("inf"), 0),
+                        (0, 0, float("-inf"))]:
+            expect_value_error(
+                lambda b=build, p=bad_pos: b(p),
+                "%s bad position %r" % (name, bad_pos))
+    for bad_slot in (True, -1, 1.5, "0", None):
+        expect_value_error(
+            lambda s=bad_slot:
+                memorize_magic_missile_call(s),
+            "memorize bad slot %r" % (bad_slot,))
+    for bad_sub in (True, -1, 1.5, "1", None):
+        expect_value_error(
+            lambda s=bad_sub: set_trap_skill_call(
+                0, 0, 0, subskill=s),
+            "set skill arm bad subskill %r" % (bad_sub,))
+    # Valid forms still build (subskill 1 was the
+    # filed falsification variant).
+    assert set_trap_skill_call(
+        1.0, 2.0, 0.0, subskill=1)["subskill"] == 1
+    assert memorize_magic_missile_call(0)[
+        "spell_slot"] == 0
     # Predicted feedback ids are a watch list only;
     # success ids 4/5 named, nothing tabled as seen.
     # 57/150 were observed 2026-12-16 and live in
