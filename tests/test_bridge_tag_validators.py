@@ -13,7 +13,12 @@ actor_tag did not. All now refuse ToolError before
 enqueue via _tag_arg; None/"" keeps the omission
 semantics (actor default, jump location fallback,
 required-tag refusal), and real tags - PC names
-with spaces included - queue verbatim.
+with spaces included - queue verbatim. A
+whitespace-only tag is the same omission (it
+once rode verbatim and truthy, suppressing
+dm_jump location validation), except dm_spawn
+target_tag, whose contract refuses empty when
+given - whitespace refuses there too.
 
 Run: python3 tests/test_bridge_tag_validators.py
 """
@@ -119,6 +124,35 @@ def main():
                 {"target_tag": empty})
         expect_tool_error(server.tool_jump, {})
 
+        # Whitespace-only target_tag is omission:
+        # required-tag verbs refuse, dm_jump alone
+        # refuses, and dm_jump with a location
+        # validates that location again (a bad one
+        # refuses instead of riding suppressed).
+        for blank in (" ", "   ", "\t"):
+            expect_tool_error(
+                server.tool_give,
+                {"resref": "nw_it_medkit001",
+                 "target_tag": blank})
+            expect_tool_error(
+                server.tool_freeze,
+                {"target_tag": blank})
+            expect_tool_error(
+                server.tool_inspect,
+                {"target_tag": blank})
+            expect_tool_error(
+                server.tool_jump,
+                {"target_tag": blank})
+            expect_tool_error(
+                server.tool_jump,
+                {"target_tag": blank,
+                 "location": "not-a-location"})
+            expect_tool_error(
+                server.tool_spawn,
+                {"resref": "nw_goblin",
+                 "target_tag": blank})
+        assert rows(path) == [], rows(path)
+
         # Legal shapes queue verbatim: PC name with a
         # space, explicit actor, omitted/empty actor
         # (consumer default ""), jump by location.
@@ -134,6 +168,13 @@ def main():
             {"location": "area1:1:2:3",
              "actor_tag": None})
         server.tool_spawn({"resref": "nw_goblin"})
+        # Whitespace target + real location jumps
+        # by location; whitespace actor is the ""
+        # consumer default.
+        server.tool_jump(
+            {"target_tag": "  ",
+             "location": "area1:1:2:3",
+             "actor_tag": " "})
         got = rows(path)
         assert got == [
             ("give", "dm_avatar", "Zaf Rendar"),
@@ -141,6 +182,7 @@ def main():
             ("inspect", "", "door_01"),
             ("jump", "", None),
             ("spawn", "", None),
+            ("jump", "", None),
         ], got
         print("test_bridge_tag_validators ok")
     finally:
