@@ -20,8 +20,15 @@ recipe errors found in the 2026-12-15 audits:
   Trap 4 but Set Trap 0; the trap rig spec below is
   its sibling with Set Trap 4.
 
-Census note: nothing here flips docs/census.md. Both
-rows stay MISSING (34/14/5/2) until live evidence.
+Census note: nothing here flips docs/census.md. Rows
+stay as counted (34/15/4/2) until live evidence.
+
+2026-12-15 19:05 CT lane B adds: the second-wizard
+rig spec that unblocks counterspell Option 1 (#114:
+only wizard in-world was Glimmer's held seat; Druid
+rig/tester seats cannot memorize/cast spell 107),
+and the lockflip ranked-seat check (#108 arm B:
+rgxrogue1 already carries Open Lock 4 ranks).
 """
 
 OBJECT_INVALID = 2130706432
@@ -29,6 +36,9 @@ OBJECT_INVALID = 2130706432
 SKILL_DISABLE_TRAP = 2
 SKILL_SET_TRAP = 15
 SKILL_PICKPOCKET = 13
+SKILL_OPEN_LOCK = 9
+
+SPELL_MAGIC_MISSILE = 107  # spells.2da, CAST_REST_RESEARCH.md
 
 # --- Trap rig spec (#115) ---------------------------------
 # Sibling of fixtures/bic/rgxrogue1.bic (see
@@ -196,9 +206,257 @@ COUNTERSPELL_OPTION1 = [
 COUNTERSPELL_CUE_SCRIPT = "module-scripts/rgx_cs_cue.nss"
 
 
+# --- Second-wizard rig spec (#114 Option 1) ---------------
+# Sheet-checked 2026-12-15 against the fixtures on main:
+# Lueur (fixtures/bic/glimmer-20261207-0011.bic) is
+# Wizard 2 (class 10), Int 16, KnownList1 includes 107,
+# MemorizedList1 [(24, Ready=1)] -- a genuine GUI sheet.
+# The Druid template family (legalplayer1, Int 10)
+# CANNOT be class-patched into this rig: Int 10 cannot
+# cast 1st-level spells (needs Int >= 11), and its
+# ClassList has no School/KnownList/MemorizedList
+# fields for gff_edit to patch (gff_edit sets scalars,
+# prunes/empties lists, renames; it cannot add fields).
+# bic_builder also refuses the Wizard-2 Lueur fixture
+# (single-class level-1 templates only), and a fresh
+# upload must be level 1 with XP/gold/items 0
+# (CharacterFail 9176/9175/9174). Build path is
+# therefore genuine GUI chargen Wizard 1 to this spec
+# (the route that closed creation, tediagine
+# 2026-12-04), or a future builder extension that
+# synthesizes the spell lists. The .bic build/upload
+# itself is gated on Tim's plain words; this spec is
+# the desk staging that makes that one step fireable.
+#
+# Abilities mirror Lueur's proven array (30-point buy:
+# 10/13/12/16/11/14). Wizard 1 suffices for BOTH legs:
+# Magic Missile is 1st level, and the counter at this
+# level is the same spell (Dispel Magic is 3rd).
+# L1 slots/day: base 1 + Int-16 bonus 1 = 2.
+# Known L1: 3 + Int mod 3 = 6, all from Lueur's list.
+# Skill allowance (2 + Int mod 3) x 4 = 20; spec spends
+# 12 on the three wizard class skills, banks 8 (banking
+# is legal: Lueur's sheet banks SkillPoints 3).
+WIZARD_RIG = {
+    "fixture": "fixtures/bic/rgxwiz1.bic",
+    "first_name": "Rig",
+    "last_name": "Wizard",
+    "tag": "RGX_WIZ1",
+    "class_id": 10,  # Wizard
+    "level": 1,
+    "school": 0,  # generalist, as Lueur
+    "xp": 0,
+    "gold": 0,
+    "items": 0,
+    "hp": (5, 5),  # d4 + CON 1
+    "abilities": {"str": 10, "dex": 13, "con": 12,
+                  "int": 16, "wis": 11, "cha": 14},
+    "ranks": {
+        1: 4,   # Concentration
+        7: 4,   # Lore
+        16: 4,  # Spellcraft
+    },
+    "skill_points_left": 8,
+    "known_l0": [424, 37, 439, 416, 100, 144, 151],
+    "known_l1": [102, 24, SPELL_MAGIC_MISSILE,
+                 86, 165, 16],
+    "l1_slots_per_day": 2,
+    # Memorized target state before the toggle: 107
+    # memorized Ready=1 in a recorded L1 slot. Fresh
+    # chargen memorized state is whatever the GUI
+    # writes; the fire order memorizes + rests +
+    # verifies Ready rather than assuming it.
+    "memorized_l1_target": SPELL_MAGIC_MISSILE,
+}
+
+
+def validate_wizard_rig(spec=WIZARD_RIG):
+    """Raise ValueError if the spec is not a legal
+    Wizard-1 sheet shape that can memorize/cast 107."""
+    if spec["class_id"] != 10 or spec["level"] < 1:
+        raise ValueError("wizard rig must be Wizard 1+")
+    intel = spec["abilities"]["int"]
+    if intel < 11:
+        raise ValueError(
+            "Int %d cannot cast 1st-level spells" % intel)
+    if SPELL_MAGIC_MISSILE not in spec["known_l1"]:
+        raise ValueError("107 must be in KnownList1")
+    if len(spec["known_l1"]) != 3 + (intel - 10) // 2:
+        raise ValueError(
+            "known L1 count must be 3 + Int mod")
+    if spec["l1_slots_per_day"] < 1:
+        raise ValueError("needs at least one L1 slot")
+    if any(r > 4 for r in spec["ranks"].values()):
+        raise ValueError("level-1 max rank is 4")
+    allowance = (2 + (intel - 10) // 2) * 4
+    spent = sum(spec["ranks"].values())
+    if spent + spec["skill_points_left"] != allowance:
+        raise ValueError(
+            "ranks %d + banked %d != allowance %d"
+            % (spent, spec["skill_points_left"], allowance))
+    if spec["xp"] != 0 or spec["gold"] != 0 \
+            or spec["items"] != 0:
+        raise ValueError("fresh-upload rules: XP/gold/items 0")
+    return True
+
+
+def memorize_magic_missile_call(spell_slot):
+    """player_memorize args for 107. spell_slot is the
+    recorded empty L1 slot index from the saved .bic
+    readback (0-based within the level); memorize on
+    an occupied slot is a no-op (CAST_REST_RESEARCH)."""
+    if not isinstance(spell_slot, int) or spell_slot < 0:
+        raise ValueError("needs a recorded L1 slot index")
+    return {"spell_id": SPELL_MAGIC_MISSILE,
+            "spell_slot": spell_slot, "multi_class": 0}
+
+
+def cast_magic_missile_call(target_oid):
+    """player_cast cue args: flags=1 HAS_TARGET form.
+    Default flags 0 is the self-cast form and is NOT
+    the recipe cast."""
+    if not isinstance(target_oid, int) \
+            or target_oid == OBJECT_INVALID:
+        raise ValueError("cue cast needs a target oid")
+    return {"spell_id": SPELL_MAGIC_MISSILE, "flags": 1,
+            "target": target_oid, "multi_class": 0}
+
+
+# Exact Option 1 fire order, Glimmer seat (counter) +
+# wizard rig seat (caster). Corrected recipe of
+# 2026-12-15 (issue #114 comments): memorize BEFORE
+# rest, verify Ready=1, cue flags=1 target=counter.
+# Glimmer's is a held tester seat: her seat use must
+# be agreed for the window; the rig seat is the new
+# upload. No DM faction-flip tool exists on main, so
+# the hostile leg is player_attack from the caster
+# seat BEFORE the toggle, only if the non-hostile
+# cast draws no counter (pinned negative first).
+COUNTERSPELL_FIRE_ORDER = [
+    "0. seats in range, same area; record both oids "
+    "from perception/roster and baseline saved-.bic "
+    "MemorizedList1 (spell, Ready) on BOTH seats",
+    "1. each seat lacking 107 Ready=1: unequip "
+    "right-hand weapon (rest refused while armed), "
+    "player_memorize {spell_id: 107, spell_slot: "
+    "<recorded empty L1 slot>, multi_class: 0}, then "
+    "player_rest {}; verify Ready=1 by logout .bic "
+    "readback (wire-memorized lands Ready=0, flips on "
+    "logout save); skip seats already Ready=1",
+    "2. counter seat (Glimmer): player_toggle_mode "
+    "{mode: counterspell, object_id: rig_oid} "
+    "(counterspell_toggle; NO queue witness, silent "
+    "window proves nothing)",
+    "3. cue, caster seat (rig): player_cast "
+    "{spell_id: 107, flags: 1, target: glimmer_oid, "
+    "multi_class: 0} (cast_magic_missile_call)",
+    "4. witness raw on counter, caster, and DM "
+    "surfaces: (18,x) feedback/combat chat naming "
+    "the counter attempt, caster slot consumed, "
+    "counter slot spent (logout .bic readback is "
+    "the hard witness), damage taken or not",
+    "5. if no counter triggered (non-hostile cast): "
+    "record pinned negative, toggle off (step 6), "
+    "caster player_attack {object_id: glimmer_oid}, "
+    "re-toggle (step 2), re-cue (step 3)",
+    "6. toggle off: resend player_toggle_mode "
+    "{mode: counterspell, object_id: rig_oid} "
+    "(full form; bare toggle is refused)",
+    "7. failure legs: caster out of range; caster "
+    "casts a spell not memorized on counter seat "
+    "(expect no counter); toggle on a non-caster oid",
+]
+
+
+# --- Lockflip ranked seat (#108 arm B) --------------------
+# Checked 2026-12-15 by parsing the fixture on main:
+# rgxrogue1.bic (RGX_ROGUE1, Rogue 1, Dex 13) already
+# carries Open Lock (skill 9) 4 ranks, total +5.
+# No spec extension or point rebalance is needed; the
+# ranked seat exists as a fixture. TRAP_RIG carries
+# the same 9:4. What was missing was only this check
+# plus the exact arm-B fire shape below. Upload of
+# either fixture to a rig account remains gated the
+# same way as the wizard rig.
+ROGUE_RIG = {
+    "fixture": "fixtures/bic/rgxrogue1.bic",
+    "tag": "RGX_ROGUE1",
+    "class_id": 8,  # Rogue
+    "level": 1,
+    "dex": 13,
+    "ranks": {2: 4, 5: 4, 6: 4, 8: 4, 9: 4,
+              13: 4, 14: 4, 21: 4},
+}
+
+
+def validate_rogue_rig(spec=ROGUE_RIG):
+    """Raise ValueError if the rogue rig cannot fire
+    the lockflip pick leg (Open Lock trained-only)."""
+    if spec["ranks"].get(SKILL_OPEN_LOCK, 0) < 1:
+        raise ValueError(
+            "lockflip pick leg needs Open Lock ranks "
+            "(trained-only; 0 ranks cannot attempt)")
+    if sum(spec["ranks"].values()) != 32:
+        raise ValueError("Rogue-1 allowance is 32")
+    return True
+
+
+def open_lock_total(spec=ROGUE_RIG):
+    """Open Lock check total: ranks + Dex mod. Take-20
+    out of combat caps the pickable DC at 20 + total
+    (rgxrogue1: +5, DC <= 25)."""
+    return spec["ranks"][SKILL_OPEN_LOCK] \
+        + (spec["dex"] - 10) // 2
+
+
+def open_lock_call(door_oid, x, y, z):
+    """player_use_skill args for the pick leg (arm B,
+    6/07 skill 9). This is NOT player_unlock (6/0C,
+    the key path whose feedback-15 refusal started
+    #108); do not substitute one for the other."""
+    if not isinstance(door_oid, int) \
+            or door_oid == OBJECT_INVALID:
+        raise ValueError("pick leg needs a real door oid")
+    return {"skill": "open_lock", "object_id": door_oid,
+            "x": x, "y": y, "z": z}
+
+
+LOCKFLIP_FIRE_ORDER = [
+    "0. read door lock fields first (bridge inspect / "
+    "module extract): Lockable, Locked, KeyRequired, "
+    "KeyTag, OpenLockDC, LockDC; confirm rig saved "
+    ".bic SkillList[9].Rank = 4 (total +5, take-20 "
+    "ceiling DC 25); if KeyRequired=1 or DC > 25, "
+    "pick a different door -- arm B cannot flip it",
+    "1. arm A control, once: player_unlock door; "
+    "expect feedback 15, locked stays 1 (key path, "
+    "no key); do not retry, it is deterministic",
+    "2. arm B pick: player_use_skill {skill: "
+    "open_lock, object_id: door_oid, x/y/z: door "
+    "position} (open_lock_call), in range; witness "
+    "queue + skill feedback + locked 1->0 by bridge "
+    "inspect before/after",
+    "3. arm C key path: dm_give key item matching "
+    "KeyTag (or staged Lockable=1 KeyRequired=0 "
+    "OpenLockDC=5 LockDC=5 fixture), close door, "
+    "player_lock, inspect locked 0->1, player_unlock, "
+    "inspect 1->0; restore door to found state",
+    "4. pass bar: one witnessed locked 1->0 AND "
+    "0->1 flip via player verbs (not DM state "
+    "change), feedback ids pinned; census flips "
+    "only on that evidence",
+]
+
+
 if __name__ == "__main__":
     validate_trap_rig()
+    validate_wizard_rig()
+    validate_rogue_rig()
     print("trap rig spec ok:", TRAP_RIG["fixture"],
           "ranks", TRAP_RIG["ranks"])
+    print("wizard rig spec ok:", WIZARD_RIG["fixture"],
+          "known L1", WIZARD_RIG["known_l1"])
+    print("rogue rig spec ok:", ROGUE_RIG["fixture"],
+          "open lock total", open_lock_total())
     print("set leg:", set_trap_call(0.0, 0.0, 0.0))
     print("counterspell:", counterspell_toggle(12345))

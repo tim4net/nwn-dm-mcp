@@ -12,10 +12,14 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 
 from staging_specs import (  # noqa: E402
     OBJECT_INVALID, TRAP_RIG, TRAP_ITEM,
-    COUNTERSPELL_CUE_SCRIPT,
+    COUNTERSPELL_CUE_SCRIPT, COUNTERSPELL_FIRE_ORDER,
+    WIZARD_RIG, ROGUE_RIG, LOCKFLIP_FIRE_ORDER,
+    SPELL_MAGIC_MISSILE, SKILL_OPEN_LOCK,
     validate_trap_rig, trap_rig_build_commands,
     set_trap_call, disable_trap_call,
-    counterspell_toggle,
+    counterspell_toggle, validate_wizard_rig,
+    memorize_magic_missile_call, cast_magic_missile_call,
+    validate_rogue_rig, open_lock_total, open_lock_call,
 )
 
 
@@ -90,6 +94,69 @@ def main():
     assert "ActionCastSpellAtObject" in body
     assert "RGX_CS_SPELL" in body
     assert "RGX_CS_TARGET" in body
+
+    # Second-wizard rig (#114): legal Wizard-1 shape
+    # that can memorize/cast Magic Missile 107.
+    assert validate_wizard_rig() is True
+    assert WIZARD_RIG["class_id"] == 10
+    assert WIZARD_RIG["abilities"]["int"] == 16
+    assert SPELL_MAGIC_MISSILE == 107
+    assert 107 in WIZARD_RIG["known_l1"]
+    assert len(WIZARD_RIG["known_l1"]) == 6  # 3 + Int mod
+    assert WIZARD_RIG["l1_slots_per_day"] == 2
+    assert WIZARD_RIG["tag"] == "RGX_WIZ1"
+    # The Druid-template shape (Int 10) must fail: it
+    # cannot cast 1st-level spells at all.
+    druidish = dict(WIZARD_RIG)
+    druidish["abilities"] = dict(WIZARD_RIG["abilities"],
+                                 int=10)
+    expect_value_error(lambda: validate_wizard_rig(druidish),
+                       "Int 10 wizard rig")
+    noknown = dict(WIZARD_RIG)
+    noknown["known_l1"] = [102, 24, 86, 165, 16, 66]
+    expect_value_error(lambda: validate_wizard_rig(noknown),
+                       "107 not known")
+
+    # Exact memorize/cast call shapes (corrected recipe:
+    # spell_id + recorded slot; cue flags=1 + target).
+    m = memorize_magic_missile_call(1)
+    assert m == {"spell_id": 107, "spell_slot": 1,
+                 "multi_class": 0}
+    expect_value_error(lambda: memorize_magic_missile_call(None),
+                       "memorize without slot")
+    c = cast_magic_missile_call(888)
+    assert c == {"spell_id": 107, "flags": 1,
+                 "target": 888, "multi_class": 0}
+    expect_value_error(
+        lambda: cast_magic_missile_call(OBJECT_INVALID),
+        "cue cast on OBJECT_INVALID")
+    fire = "\n".join(COUNTERSPELL_FIRE_ORDER)
+    assert "player_memorize" in fire and "107" in fire
+    assert "flags: 1" in fire and "Ready=1" in fire
+    # Memorize precedes rest in the fire order.
+    assert fire.index("player_memorize") < \
+        fire.index("player_rest")
+
+    # Lockflip ranked seat (#108): rgxrogue1 already
+    # carries Open Lock 4 ranks; total +5 with Dex 13.
+    assert validate_rogue_rig() is True
+    assert ROGUE_RIG["ranks"][SKILL_OPEN_LOCK] == 4
+    assert open_lock_total() == 5
+    assert TRAP_RIG["ranks"][SKILL_OPEN_LOCK] == 4
+    unranked = dict(ROGUE_RIG)
+    unranked["ranks"] = {2: 4, 5: 4, 6: 4, 8: 4,
+                         13: 4, 14: 4, 21: 4, 0: 4}
+    expect_value_error(lambda: validate_rogue_rig(unranked),
+                       "no Open Lock ranks")
+    pick = open_lock_call(21740, 1.0, 2.0, 0.0)
+    assert pick == {"skill": "open_lock",
+                    "object_id": 21740,
+                    "x": 1.0, "y": 2.0, "z": 0.0}
+    expect_value_error(
+        lambda: open_lock_call(OBJECT_INVALID, 0, 0, 0),
+        "pick on OBJECT_INVALID")
+    lock = "\n".join(LOCKFLIP_FIRE_ORDER)
+    assert "open_lock" in lock and "feedback 15" in lock
 
     print("test_staging_specs: ok")
 
