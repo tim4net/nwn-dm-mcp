@@ -434,7 +434,14 @@ def tool_roster(args):
 
 
 def tool_say(args):
-    text = (args.get("text") or "").strip()
+    # Chat text family: (args.get("text") or "")
+    # .strip() crashed bare AttributeError on a
+    # truthy non-string (123, ["x"], True) outside
+    # the tool wrap; _str_arg refuses it pre-send.
+    # Missing/empty/whitespace keep the non-empty
+    # refusal below.
+    text = (_str_arg(args, "text", "dm_say")
+            or "").strip()
     if not text:
         raise ToolError("dm_say needs a non-empty 'text'")
     try:
@@ -453,7 +460,8 @@ def tool_say(args):
 
 
 def tool_dm_runscript(args):
-    script = (args.get("script") or "").strip()
+    script = (_str_arg(args, "script",
+                       "dm_runscript") or "").strip()
     if not script:
         raise ToolError("dm_runscript needs a non-empty 'script' "
                         "(a module script resref, e.g. "
@@ -477,7 +485,8 @@ def tool_dm_runscript(args):
 
 
 def tool_dm_setvar(args):
-    name = (args.get("name") or "").strip()
+    name = (_str_arg(args, "name", "dm_setvar")
+            or "").strip()
     if not name:
         raise ToolError("dm_setvar needs a non-empty 'name' "
                         "(the local variable name)")
@@ -1452,7 +1461,8 @@ def tool_player_status(args):
 
 
 def tool_player_say(args):
-    text = (args.get("text") or "").strip()
+    text = (_str_arg(args, "text", "player_say")
+            or "").strip()
     if not text:
         raise ToolError("player_say needs a non-empty 'text'")
     try:
@@ -1472,7 +1482,8 @@ def tool_player_say(args):
 
 
 def tool_player_shout(args):
-    text = (args.get("text") or "").strip()
+    text = (_str_arg(args, "text", "player_shout")
+            or "").strip()
     if not text:
         raise ToolError("player_shout needs a non-empty 'text'")
     try:
@@ -1488,7 +1499,8 @@ def tool_player_shout(args):
 
 
 def tool_player_tell(args):
-    text = (args.get("text") or "").strip()
+    text = (_str_arg(args, "text", "player_tell")
+            or "").strip()
     if not text:
         raise ToolError("player_tell needs a non-empty 'text'")
     player_id = args.get("player_id")
@@ -1606,9 +1618,13 @@ def tool_player_level_up(args):
                 args.get("spells_removed"), "spells_removed"),
             ability_gain=ability_gain,
             familiar_type=familiar_type,
-            familiar_name=args.get("familiar_name") or "",
+            familiar_name=_str_arg(
+                args, "familiar_name",
+                "player_level_up") or "",
             companion_type=companion_type,
-            companion_name=args.get("companion_name") or "",
+            companion_name=_str_arg(
+                args, "companion_name",
+                "player_level_up") or "",
             domains=domains, school=school, timeout=timeout)
     except SessionError as e:
         raise ToolError(str(e))
@@ -3784,7 +3800,9 @@ def tool_player_party_kick(args):
 
 
 def tool_player_party_say(args):
-    text = (args.get("text") or "").strip()
+    text = (_str_arg(args, "text",
+                     "player_party_say")
+            or "").strip()
     if not text:
         raise ToolError(
             "player_party_say needs a non-empty 'text'")
