@@ -448,11 +448,10 @@ def tool_dm_runscript(args):
         raise ToolError("dm_runscript needs a non-empty 'script' "
                         "(a module script resref, e.g. "
                         "rgx_a1_clrarc)")
-    try:
-        target = int(args.get("target") or 0)
-    except (TypeError, ValueError):
-        raise ToolError("dm_runscript 'target' must be an integer "
-                        "object id (default 0, the module object)")
+    # 0 (module object) stays legal here; bool/float
+    # and over-32-bit do not (True ran on oid 1).
+    target = _int_arg(args, "target", "dm_runscript",
+                      default=0, lo=0, hi=0xFFFFFFFF)
     try:
         CTX.session.run_script(script, target)
     except SessionError as e:
@@ -472,13 +471,11 @@ def tool_dm_setvar(args):
     if not name:
         raise ToolError("dm_setvar needs a non-empty 'name' "
                         "(the local variable name)")
-    try:
-        target = int(args.get("target") or 0)
-        value = int(args.get("value") or 0)
-    except (TypeError, ValueError):
-        raise ToolError("dm_setvar 'target' and 'value' must be "
-                        "integers (target defaults to 0, the "
-                        "module object)")
+    target = _int_arg(args, "target", "dm_setvar",
+                      default=0, lo=0, hi=0xFFFFFFFF)
+    value = _int_arg(args, "value", "dm_setvar",
+                     default=0, lo=-0x80000000,
+                     hi=0x7FFFFFFF)
     try:
         CTX.session.set_var_int(target, name, value)
     except SessionError as e:
@@ -493,13 +490,9 @@ def tool_dm_setvar(args):
 
 
 def _dm_target_oid(args, tool):
-    try:
-        target = int(args.get("target"))
-    except (TypeError, ValueError):
-        raise ToolError(f"{tool} needs 'target' as an integer "
-                        f"object id (from dm_roster / "
-                        f"dm_perception)")
-    return target
+    # heal/kill/goto/select: same coerced-oid trap
+    # as the player tail verbs (True healed oid 1).
+    return _tail_oid(args, tool, key="target")
 
 
 def tool_dm_heal(args):
@@ -560,18 +553,14 @@ def tool_dm_select(args):
 
 def _tool_chat(session, label, args):
     st = session.status()
-    try:
-        limit = int(args.get("limit") or 20)
-    except (TypeError, ValueError):
-        raise ToolError("limit must be a number of messages")
+    limit = _int_arg(args, "limit", label,
+                     default=20, lo=-0x80000000,
+                     hi=0x7FFFFFFF)
     limit = min(max(limit, 1), 200)
-    since_seq = args.get("since_seq")
-    if since_seq is not None:
-        try:
-            since_seq = int(since_seq)
-        except (TypeError, ValueError):
-            raise ToolError("since_seq must be a number")
-    show_raw = bool(args.get("raw"))
+    since_seq = _int_arg(args, "since_seq", label,
+                         lo=-0x80000000,
+                         hi=0x7FFFFFFF)
+    show_raw = _bool_arg(args, "raw", label, False)
     names = {e["object_id"]: e["name"]
              for e in session.roster_snapshot()}
     entries = session.chat_snapshot(limit=limit,
@@ -1482,7 +1471,9 @@ def tool_player_tell(args):
     if not text:
         raise ToolError("player_tell needs a non-empty 'text'")
     player_id = args.get("player_id")
-    if not isinstance(player_id, int) or player_id < 0:
+    if isinstance(player_id, bool) \
+            or not isinstance(player_id, int) \
+            or player_id < 0:
         raise ToolError(
             "player_tell needs a non-negative integer "
             "'player_id' - the target connection's server "
@@ -1510,11 +1501,10 @@ def _int_map(raw, what):
                         "numbers to numbers")
     out = {}
     for k, v in raw.items():
-        try:
-            out[int(k)] = int(v)
-        except (TypeError, ValueError):
-            raise ToolError(f"{what} keys and values must be "
-                            f"numbers (got {k!r}: {v!r})")
+        # skill_changes: DWORD-mask row 0..31, signed
+        # CHAR rank change; True was row/rank 1.
+        out[_int_value(k, what + " key", 0, 31)] = \
+            _int_value(v, what + " value", -128, 127)
     return out
 
 
@@ -1527,66 +1517,76 @@ def _int_list_map(raw, what):
                         "spell levels to lists of ids")
     out = {}
     for k, v in raw.items():
-        try:
-            out[int(k)] = [int(x) for x in v]
-        except (TypeError, ValueError):
-            raise ToolError(f"{what} keys must be numbers and "
-                            f"values lists of numbers "
-                            f"(got {k!r}: {v!r})")
+        # spell levels 0..9, DWORD spell ids; a string
+        # value iterated per character ("12" -> [1, 2]).
+        if not isinstance(v, (list, tuple)):
+            raise ToolError(
+                f"{what} values must be lists of "
+                f"numbers (got {k!r}: {v!r})")
+        out[_int_value(k, what + " key", 0, 9)] = [
+            _int_value(x, what + " value", 0,
+                       0xFFFFFFFF) for x in v]
     return out
 
 
 def tool_player_level_up(args):
-    try:
-        class_id = int(args.get("class_id"))
-        hit_die = int(args.get("hit_die"))
-    except (TypeError, ValueError):
-        raise ToolError("player_level_up needs integer "
-                        "'class_id' and 'hit_die'")
-    ability_gain = args.get("ability_gain")
-    if ability_gain is not None:
-        try:
-            ability_gain = int(ability_gain)
-        except (TypeError, ValueError):
-            raise ToolError("'ability_gain' must be an "
-                            "ability index or null (null = no "
-                            "ability increase due; the byte "
-                            "is then omitted, as the server "
-                            "only reads it when one is due)")
+    # BYTE fields throughout (builder layout): a
+    # bool/float class/hit-die/domain/school took a
+    # different level-up choice silently, and a
+    # string domains/feats iterated per character.
+    class_id = _require_int(args, "class_id",
+                            "player_level_up", 0, 0xFF)
+    hit_die = _require_int(args, "hit_die",
+                           "player_level_up", 0, 0xFF)
+    ability_gain = _int_arg(args, "ability_gain",
+                            "player_level_up",
+                            lo=0, hi=0xFF)
     domains = args.get("domains")
     if domains is not None:
-        try:
-            domains = [int(d) for d in domains]
-        except (TypeError, ValueError):
+        if not isinstance(domains, (list, tuple)) \
+                or len(domains) != 2:
             raise ToolError("'domains' must be [domain1, "
                             "domain2] or null")
-        if len(domains) != 2:
-            raise ToolError("'domains' must have exactly two "
-                            "entries or be null")
-    school = args.get("school")
-    if school is not None:
-        try:
-            school = int(school)
-        except (TypeError, ValueError):
-            raise ToolError("'school' must be an integer or "
-                            "null")
-    timeout = float(args.get("timeout") or 20.0)
+        domains = [_int_value(d, "'domains' entry",
+                              0, 0xFF)
+                   for d in domains]
+    school = _int_arg(args, "school",
+                      "player_level_up", lo=0, hi=0xFF)
+    feats_raw = args.get("feats")
+    if feats_raw is None:
+        feats = []
+    elif not isinstance(feats_raw, (list, tuple)):
+        raise ToolError("'feats' must be a list of "
+                        "feat ids or null")
+    else:
+        feats = [_int_value(f, "'feats' entry", 0,
+                            0xFFFF) for f in feats_raw]
+    skill_points = _int_arg(
+        args, "skill_points_remaining",
+        "player_level_up", default=0, lo=0, hi=0xFFFF)
+    familiar_type = _int_arg(
+        args, "familiar_type", "player_level_up",
+        default=0, lo=-0x80000000, hi=0x7FFFFFFF)
+    companion_type = _int_arg(
+        args, "companion_type", "player_level_up",
+        default=0, lo=-0x80000000, hi=0x7FFFFFFF)
+    timeout = _tail_timeout(args, "player_level_up",
+                            default=20.0, hi=None)
     try:
         res = CTX.player.level_up(
             class_id, hit_die,
             skill_changes=_int_map(args.get("skill_changes"),
                                    "skill_changes"),
-            skill_points_remaining=int(
-                args.get("skill_points_remaining") or 0),
-            feats=[int(f) for f in (args.get("feats") or [])],
+            skill_points_remaining=skill_points,
+            feats=feats,
             spells_added=_int_list_map(
                 args.get("spells_added"), "spells_added"),
             spells_removed=_int_list_map(
                 args.get("spells_removed"), "spells_removed"),
             ability_gain=ability_gain,
-            familiar_type=int(args.get("familiar_type") or 0),
+            familiar_type=familiar_type,
             familiar_name=args.get("familiar_name") or "",
-            companion_type=int(args.get("companion_type") or 0),
+            companion_type=companion_type,
             companion_name=args.get("companion_name") or "",
             domains=domains, school=school, timeout=timeout)
     except SessionError as e:
@@ -1765,16 +1765,17 @@ def _player_move_bridge(cfg, x, y, z, timeout):
 
 
 def tool_player_move(args):
-    try:
-        x = float(args.get("x"))
-        y = float(args.get("y"))
-        z = float(args.get("z") or 0.0)
-    except (TypeError, ValueError):
+    x = _finite_arg(args, "x", "player_move")
+    y = _finite_arg(args, "y", "player_move")
+    if x is None or y is None:
         raise ToolError("player_move needs numeric 'x' and "
                         "'y' (and optional 'z')")
+    z = _finite_arg(args, "z", "player_move",
+                    default=0.0)
     cfg = CTX.player_world
     if cfg is not None and cfg.get("bridge_tag"):
-        timeout = float(args.get("timeout") or 150.0)
+        timeout = _tail_timeout(args, "player_move",
+                                default=150.0, hi=None)
         try:
             res = _player_move_bridge(cfg, x, y, z, timeout)
         except sqlite3.Error as e:
@@ -1792,7 +1793,8 @@ def tool_player_move(args):
             "server-side: the wire WalkTo is accepted but "
             "never answered for a protocol seat "
             "(PLAYER.md, Movement).")
-    timeout = float(args.get("timeout") or 30.0)
+    timeout = _tail_timeout(args, "player_move",
+                            default=30.0, hi=None)
     try:
         res = CTX.player.move_to(x, y, z, timeout=timeout)
     except SessionError as e:
@@ -1811,23 +1813,27 @@ def tool_player_move(args):
 
 
 def tool_player_drive(args):
-    try:
-        x = float(args.get("x"))
-        y = float(args.get("y"))
-    except (TypeError, ValueError):
+    x = _finite_arg(args, "x", "player_drive")
+    y = _finite_arg(args, "y", "player_drive")
+    if x is None or y is None:
         raise ToolError("player_drive needs numeric 'x' "
                         "and 'y'")
     kwargs = {}
-    for name in ("area_oid", "word", "byte1", "byte2"):
+    if args.get("area_oid") is not None:
+        kwargs["area_oid"] = _tail_oid(
+            args, "player_drive", key="area_oid")
+    # session drive_to ranges: word 0..0xFFF heading
+    # override, byte1/byte2 BYTEs; bool word passed
+    # its isinstance(int) check as heading 1.
+    for name, hi in (("word", 0xFFF),
+                     ("byte1", 0xFF), ("byte2", 0xFF)):
         if args.get(name) is not None:
-            try:
-                kwargs[name] = int(args[name])
-            except (TypeError, ValueError):
-                raise ToolError(
-                    f"player_drive '{name}' must be an "
-                    "integer")
+            kwargs[name] = _int_arg(
+                args, name, "player_drive",
+                lo=0, hi=hi)
     if args.get("timeout") is not None:
-        kwargs["timeout"] = float(args["timeout"])
+        kwargs["timeout"] = _tail_timeout(
+            args, "player_drive", hi=None)
     try:
         res = CTX.player.drive_to(x, y, **kwargs)
     except SessionError as e:
@@ -1848,22 +1854,20 @@ def tool_player_drive(args):
 
 
 def tool_player_follow_drive(args):
-    try:
-        object_id = int(args.get("object_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_follow_drive needs integer "
-                        "'object_id' (the roster/object "
-                        "stream id to follow)")
+    object_id = _tail_oid(args,
+                          "player_follow_drive")
     kwargs = {}
     if args.get("area_oid") is not None:
-        try:
-            kwargs["area_oid"] = int(args["area_oid"])
-        except (TypeError, ValueError):
-            raise ToolError("player_follow_drive area_oid "
-                            "must be an integer")
-    for key in ("timeout", "stop_radius"):
-        if args.get(key) is not None:
-            kwargs[key] = float(args[key])
+        kwargs["area_oid"] = _tail_oid(
+            args, "player_follow_drive",
+            key="area_oid")
+    if args.get("timeout") is not None:
+        kwargs["timeout"] = _tail_timeout(
+            args, "player_follow_drive", hi=None)
+    if args.get("stop_radius") is not None:
+        kwargs["stop_radius"] = _finite_arg(
+            args, "stop_radius",
+            "player_follow_drive", lo=0)
     try:
         res = CTX.player.follow_drive(object_id, **kwargs)
     except SessionError as e:
@@ -1933,6 +1937,119 @@ def _int_arg(args, key, tool, default=None, lo=None,
     return out
 
 
+def _require_int(args, key, tool, lo, hi):
+    # _int_arg for a required field: missing is a
+    # refusal, not a None that int()s downstream.
+    out = _int_arg(args, key, tool, lo=lo, hi=hi)
+    if out is None:
+        raise ToolError(
+            f"{tool} '{key}' must be an integer "
+            f"{lo}..{hi}, got None")
+    return out
+
+
+def _int_value(value, what, lo, hi):
+    # One list/map entry (feats, domains, skill/spell
+    # maps): same bool/float refusal as _int_arg, so
+    # True is not feat/domain/skill 1 and 1.9 does
+    # not truncate to a different entry.
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{what} must be an integer {lo}..{hi}, "
+            f"got {value!r}")
+    try:
+        out = int(value)
+    except (TypeError, ValueError):
+        raise ToolError(
+            f"{what} must be an integer {lo}..{hi}, "
+            f"got {value!r}")
+    if not lo <= out <= hi:
+        raise ToolError(
+            f"{what} must be an integer {lo}..{hi}, "
+            f"got {value!r}")
+    return out
+
+
+def _bool_arg(args, key, tool, default):
+    # bool("false") is True: a string/number flag
+    # silently sent the opposite trade/chat state.
+    # Only a real JSON boolean (or omission) passes.
+    if key not in args:
+        return default
+    value = args.get(key)
+    if not isinstance(value, bool):
+        raise ToolError(
+            f"{tool} '{key}' must be a boolean, "
+            f"got {value!r}")
+    return value
+
+
+def _finite_arg(args, key, tool, default=None,
+                lo=None):
+    # Coordinates / radii / long waits: bool is 1.0 m,
+    # nan/inf is a point no area contains (or a wait
+    # that never ends), garbage raised bare float()
+    # outside the tool wrap. Numeric strings stay.
+    raw = args.get(key)
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ToolError(
+            f"{tool} '{key}' must be a finite "
+            f"number, got {raw!r}")
+    try:
+        out = float(raw)
+    except (TypeError, ValueError):
+        raise ToolError(
+            f"{tool} '{key}' must be a finite "
+            f"number, got {raw!r}")
+    if out != out or out in (float("inf"),
+                             float("-inf")) \
+            or (lo is not None and out < lo):
+        raise ToolError(
+            f"{tool} '{key}' must be a finite "
+            f"number"
+            + (f" >= {lo:g}" if lo is not None else "")
+            + f", got {raw!r}")
+    return out
+
+
+def _position_arg(args, tool):
+    # Cast ground point: a string position iterated
+    # per character ("123" became (1.0, 2.0, 3.0)),
+    # bool/nan/inf packed straight onto the wire.
+    raw = args.get("position")
+    if raw is None:
+        return None
+    if not isinstance(raw, (list, tuple)) \
+            or len(raw) != 3:
+        raise ToolError(
+            f"{tool} 'position' must be [x, y, z] "
+            f"numbers, got {raw!r}")
+    pos = []
+    for v in raw:
+        if isinstance(v, bool):
+            raise ToolError(
+                f"{tool} 'position' must be "
+                f"[x, y, z] finite numbers, "
+                f"got {raw!r}")
+        try:
+            coord = float(v)
+        except (TypeError, ValueError):
+            raise ToolError(
+                f"{tool} 'position' must be "
+                f"[x, y, z] finite numbers, "
+                f"got {raw!r}")
+        if coord != coord or coord in (
+                float("inf"), float("-inf")):
+            raise ToolError(
+                f"{tool} 'position' must be "
+                f"[x, y, z] finite numbers, "
+                f"got {raw!r}")
+        pos.append(coord)
+    return tuple(pos)
+
+
 def tool_player_attack(args):
     oid = _tail_oid(args, "player_attack")
     timeout = _tail_timeout(args, "player_attack")
@@ -1989,7 +2106,7 @@ _FEAT_NAMES = {
 }
 
 
-def _tail_oid(args, tool):
+def _tail_oid(args, tool, key="object_id"):
     # Tail verbs (#129: taunt/knockdown/disarm/modes/
     # search/stealth via use_skill/use_feat/toggle,
     # plus lock/unlock) read a flat witness as the
@@ -2001,22 +2118,22 @@ def _tail_oid(args, tool):
     # before anything is sent; a numeric string stays
     # accepted (unambiguous), OBJECT_INVALID
     # 2130706432 stays legal for ground forms.
-    value = args.get("object_id")
+    value = args.get(key)
     if isinstance(value, (bool, float)):
         raise ToolError(
-            f"{tool} needs integer 'object_id', "
+            f"{tool} needs integer '{key}', "
             f"got {value!r} - a bool/float oid would "
             "silently target a different object")
     try:
         oid = int(value)
     except (TypeError, ValueError):
         raise ToolError(f"{tool} needs integer "
-                        "'object_id' - the target game "
-                        "object id (player_perception "
+                        f"'{key}' - the target game "
+                        "object id (perception "
                         "stream/roster, or DM inspect)")
     if oid <= 0 or oid > 0xFFFFFFFF:
         raise ToolError(
-            f"{tool} 'object_id' must be a positive "
+            f"{tool} '{key}' must be a positive "
             f"32-bit object id, got {value!r} - "
             "0/negative/over-range oids mask to a "
             "different object on the wire")
@@ -2049,7 +2166,7 @@ def _tail_sub_id(args, key, hi, tool):
     return sub
 
 
-def _tail_timeout(args, tool, default=6.0):
+def _tail_timeout(args, tool, default=6.0, hi=60):
     # timeout=0 is a real request (check once), not
     # the 6 s default the old `or 6.0` made it; a
     # nan timeout never reaches its deadline in
@@ -2060,25 +2177,30 @@ def _tail_timeout(args, tool, default=6.0):
     # capstone-feeding attack/container/pickup/
     # store/inventory verbs, whose flat witness
     # reads the same way (#107).
+    # hi=None for the long locomotion/level-up
+    # waits, whose legitimate runs pass the 60 s
+    # witness cap; finite/>= 0 still always.
+    cap = f" and <= {hi:g}" if hi is not None else ""
     raw = args.get("timeout")
     if raw is None:
         return default
     if isinstance(raw, bool):
         raise ToolError(
             f"{tool} timeout must be a finite number "
-            f"of seconds >= 0 and <= 60, got {raw!r}")
+            f"of seconds >= 0{cap}, got {raw!r}")
     try:
         timeout = float(raw)
     except (TypeError, ValueError):
         raise ToolError(
             f"{tool} timeout must be a finite number "
-            f"of seconds >= 0 and <= 60, got {raw!r}")
-    if timeout < 0 or timeout > 60 \
+            f"of seconds >= 0{cap}, got {raw!r}")
+    if timeout < 0 \
+            or (hi is not None and timeout > hi) \
             or timeout != timeout \
             or timeout == float("inf"):
         raise ToolError(
             f"{tool} timeout must be a finite number "
-            f"of seconds >= 0 and <= 60, got {raw!r}")
+            f"of seconds >= 0{cap}, got {raw!r}")
     return timeout
 
 
@@ -2319,17 +2441,18 @@ def tool_player_use_feat(args):
 
 def tool_player_trade(args):
     action = args.get("action")
-    timeout = float(args.get("timeout") or 6.0)
+    timeout = _tail_timeout(args, "player_trade")
     player = CTX.player
     try:
         if action == "start":
             oid = _tail_oid(args, "player_trade")
-            initiator = args.get("initiator_id")
+            initiator = (
+                _tail_oid(args, "player_trade",
+                          key="initiator_id")
+                if args.get("initiator_id") is not None
+                else 0x7F000000)
             res = player.barter_start_witnessed(
-                oid,
-                int(initiator) if initiator is not None
-                else 0x7F000000,
-                timeout=timeout)
+                oid, initiator, timeout=timeout)
             verdict = res["witness"]
             if verdict and verdict["minor"] == 11:
                 parsed = verdict["parsed"] or {}
@@ -2359,8 +2482,10 @@ def tool_player_trade(args):
                 "barter range.")
         if action in ("add", "remove", "move"):
             oid = _tail_oid(args, "player_trade")
-            x = int(args.get("x") or 0)
-            y = int(args.get("y") or 0)
+            x = _int_arg(args, "x", "player_trade",
+                         default=0, lo=0, hi=0xFF)
+            y = _int_arg(args, "y", "player_trade",
+                         default=0, lo=0, hi=0xFF)
             getattr(player, f"barter_{action}_item")(
                 oid, x, y)
             minor = {"add": "05", "remove": "06",
@@ -2374,9 +2499,10 @@ def tool_player_trade(args):
                 "stream - confirm via inventory after "
                 "lock + accept on both sides.")
         if action == "lock":
-            locked = args.get("locked", True)
+            locked = _bool_arg(args, "locked",
+                               "player_trade", True)
             res = player.barter_lock_witnessed(
-                bool(locked), timeout=timeout)
+                locked, timeout=timeout)
             return _text(
                 f"Trade list {'lock' if locked else 'unlock'} "
                 f"sent (wire 35/07); (35/8) lock reply "
@@ -2385,11 +2511,12 @@ def tool_player_trade(args):
                    if res["witnessed"] else
                    f"not seen within {timeout:g} s."))
         if action == "accept":
-            accepted = args.get("accepted", True)
+            accepted = _bool_arg(args, "accepted",
+                                 "player_trade", True)
             res = player.barter_accept_witnessed(
-                bool(accepted), timeout=timeout)
+                accepted, timeout=timeout)
             return _text(
-                f"Trade accept={bool(accepted)} sent "
+                f"Trade accept={accepted} sent "
                 f"(wire 35/09); reply "
                 + (f"(35/{res['witness']['minor']}) "
                    f"witnessed within "
@@ -2413,7 +2540,8 @@ def tool_player_trade(args):
                    f"not seen within {timeout:g} s."))
         if action == "window":
             player.barter_window(
-                bool(args.get("open", True)))
+                _bool_arg(args, "open",
+                          "player_trade", True))
             return _text(
                 "Trade window notice sent (wire 35/0C).")
     except (SessionError, ValueError) as e:
@@ -2425,26 +2553,20 @@ def tool_player_trade(args):
 
 
 def tool_player_use(args):
-    try:
-        oid = int(args.get("object_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_use needs integer "
-                        "'object_id' - the target's game "
-                        "object id (from player_perception's "
-                        "object stream or the roster)")
+    oid = _tail_oid(args, "player_use")
     form_given = args.get("form") is not None
     form = args.get("form") or "left_click"
-    if form not in _USE_FORMS:
+    if not isinstance(form, str) \
+            or form not in _USE_FORMS:
         raise ToolError("'form' must be one of left_click "
                         "/ radial / close_inventory "
                         f"(got {form!r})")
     bit_byte = _USE_FORMS[form]
     raw = args.get("bit_byte")
     if raw is not None:
-        try:
-            raw = int(raw)
-        except (TypeError, ValueError):
-            raise ToolError("'bit_byte' must be an integer")
+        # float 168.0 int()ed to the left_click form.
+        raw = _int_arg(args, "bit_byte", "player_use",
+                       lo=-0x80000000, hi=0x7FFFFFFF)
         if raw not in _USE_FORMS.values():
             raise ToolError(
                 f"bit_byte 0x{raw & 0xFF:02x} is refused: "
@@ -2461,7 +2583,8 @@ def tool_player_use(args):
         bit_byte = raw
     label = form if (raw is None or form_given) else {
         v: k for k, v in _USE_FORMS.items()}[bit_byte]
-    timeout = float(args.get("timeout") or 4.0)
+    timeout = _tail_timeout(args, "player_use",
+                            default=4.0)
     try:
         res = CTX.player.use_object_witnessed(
             oid, bit_byte, timeout=timeout)
@@ -2715,7 +2838,9 @@ def tool_player_inventory(args):
     try:
         if action == "read":
             res = CTX.player.inventory_read(
-                refresh=bool(args.get("refresh")),
+                refresh=_bool_arg(
+                    args, "refresh",
+                    "player_inventory", False),
                 timeout=timeout)
             if not res["seen"]:
                 return _text(
@@ -2781,7 +2906,9 @@ def tool_player_inventory(args):
                                  default=0, lo=0)
                 CTX.player.gui_inventory(
                     panel=panel,
-                    flag=bool(args.get("flag")))
+                    flag=_bool_arg(
+                        args, "flag",
+                        "player_inventory", False))
                 return _text(
                     "GuiInventory panel sent (wire 13/2, "
                     f"panel {panel}; "
@@ -2819,32 +2946,19 @@ def tool_player_inventory(args):
                 "script effect.")
         if action == "use_item":
             target = args.get("target_id")
-            pos = args.get("position")
-            if pos is not None:
-                try:
-                    if any(isinstance(v, bool)
-                           for v in pos):
-                        raise ValueError
-                    pos = tuple(float(v) for v in pos)
-                    if len(pos) != 3 or any(
-                            v != v or v in (
-                                float("inf"),
-                                float("-inf"))
-                            for v in pos):
-                        raise ValueError
-                except (TypeError, ValueError):
-                    raise ToolError(
-                        "use_item 'position' must be "
-                        "[x, y, z] numbers (own feet); "
-                        "omit it to default to the seat's "
-                        "own perceived position")
+            # string position iterated per character
+            # before ("123" -> (1.0, 2.0, 3.0)).
+            pos = _position_arg(args,
+                                "player_inventory")
             prop = _int_arg(args, "property_index",
                             "player_inventory",
                             default=0, lo=0)
             sent = CTX.player.use_item(
                 item,
                 prop,
-                args.get("subproperty"),
+                _int_arg(args, "subproperty",
+                         "player_inventory",
+                         lo=0, hi=0xFF),
                 None if target is None else
                 _loot_oid(args, "target_id",
                           "player_inventory"),
@@ -2937,14 +3051,9 @@ def tool_player_inventory(args):
 
 
 def tool_player_examine(args):
-    try:
-        oid = int(args.get("object_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_examine needs integer "
-                        "'object_id' - the target's game "
-                        "object id (from player_perception's "
-                        "object stream or the roster)")
-    timeout = float(args.get("timeout") or 4.0)
+    oid = _tail_oid(args, "player_examine")
+    timeout = _tail_timeout(args, "player_examine",
+                            default=4.0)
     try:
         res = CTX.player.examine_witnessed(
             oid, timeout=timeout)
@@ -3034,15 +3143,8 @@ def _dialog_frame_lines(f):
 
 
 def tool_player_dialog(args):
-    try:
-        oid = int(args.get("object_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_dialog needs integer "
-                        "'object_id' - the target creature's "
-                        "game object id (from "
-                        "player_perception's object stream, "
-                        "the roster, or a bridge inspect)")
-    timeout = float(args.get("timeout") or 6.0)
+    oid = _tail_oid(args, "player_dialog")
+    timeout = _tail_timeout(args, "player_dialog")
     try:
         res = CTX.player.dialog_witnessed(
             oid, timeout=timeout)
@@ -3083,24 +3185,19 @@ def tool_player_dialog(args):
 
 
 def tool_player_dialog_reply(args):
-    try:
-        oid = int(args.get("object_id"))
-        reply_index = int(args.get("reply_index"))
-        entry_index = int(args.get("entry_index"))
-    except (TypeError, ValueError):
-        raise ToolError(
-            "player_dialog_reply needs integer "
-            "'object_id' (the conversation target), "
-            "'reply_index' (the reply's index in the "
-            "entry's FULL RepliesList - the (20,2) "
-            "frame's per-reply x, NOT its visible "
-            "position; pass 18) and "
-            "'entry_index' (the entry the reply "
-            "belongs to)")
-    if reply_index < 0 or entry_index < 0:
-        raise ToolError(
-            "player_dialog_reply indices must be >= 0")
-    timeout = float(args.get("timeout") or 6.0)
+    # reply/entry are DWORDs: True chose reply 1,
+    # 1.9 truncated, over-32-bit masked - each
+    # advances to a wrong entry instead of failing
+    # (pass 18), the worst silent shape here.
+    oid = _tail_oid(args, "player_dialog_reply")
+    reply_index = _require_int(
+        args, "reply_index", "player_dialog_reply",
+        0, 0xFFFFFFFF)
+    entry_index = _require_int(
+        args, "entry_index", "player_dialog_reply",
+        0, 0xFFFFFFFF)
+    timeout = _tail_timeout(args,
+                            "player_dialog_reply")
     try:
         res = CTX.player.dialog_reply_witnessed(
             oid, reply_index, entry_index,
@@ -3152,6 +3249,11 @@ def tool_player_dialog_reply(args):
 
 
 def tool_player_rest(args):
+    # timeout was parsed AFTER the send: nan parked
+    # the watch, garbage raised with rest already
+    # queued. Validate first, like every verb here.
+    timeout = _tail_timeout(args, "player_rest",
+                            default=3.0)
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
               ["server_texts"]}
@@ -3159,7 +3261,6 @@ def tool_player_rest(args):
         CTX.player.rest()
     except SessionError as e:
         raise ToolError(str(e))
-    timeout = float(args.get("timeout") or 3.0)
     t0 = time.time()
     seen = None
     while time.time() - t0 < timeout:
@@ -3192,19 +3293,10 @@ def tool_player_rest(args):
 
 
 def tool_player_door_state(args):
-    try:
-        oid = int(args.get("object_id"))
-        animation = int(args.get("animation"))
-    except (TypeError, ValueError):
-        raise ToolError("player_door_state needs integer "
-                        "'object_id' (the door's game "
-                        "object id) and integer "
-                        "'animation' (the WORD selector; "
-                        "the open/close enum is "
-                        "probe-settled, INTERACT.md)")
-    if not 0 <= animation <= 0xFFFF:
-        raise ToolError("'animation' must fit a WORD "
-                        "(0..65535)")
+    oid = _tail_oid(args, "player_door_state")
+    animation = _require_int(
+        args, "animation", "player_door_state",
+        0, 0xFFFF)
     try:
         CTX.player.change_door_state(oid, animation)
     except SessionError as e:
@@ -3223,6 +3315,9 @@ def tool_player_door_state(args):
 
 
 def tool_player_area_loaded_reanswer(args):
+    timeout = _tail_timeout(
+        args, "player_area_loaded_reanswer",
+        default=10.0)
     snap = CTX.player.perception_snapshot()["stream"]
     ticks_before = snap["ticks_54_2"]
     answers_before = getattr(
@@ -3231,7 +3326,6 @@ def tool_player_area_loaded_reanswer(args):
         CTX.player.area_loaded_reanswer()
     except SessionError as e:
         raise ToolError(str(e))
-    timeout = float(args.get("timeout") or 10.0)
     t0 = time.time()
     ticks_after = ticks_before
     while time.time() - t0 < timeout:
@@ -3275,40 +3369,36 @@ def tool_player_area_loaded_reanswer(args):
 
 
 def tool_player_cast(args):
-    try:
-        spell_id = int(args.get("spell_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_cast needs integer "
-                        "'spell_id' - the spell's rules id "
-                        "(Mage Armor is 102)")
-    try:
-        multi_class = int(args.get("multi_class") or 0)
-        domain_level = int(args.get("domain_level") or 0)
-        meta_type = int(args.get("meta_type") or 0)
-        flags = int(args.get("flags") or 0)
-        spell_target_type = int(
-            args.get("spell_target_type") or 0)
-    except (TypeError, ValueError):
-        raise ToolError("player_cast numeric arguments must "
-                        "be integers: multi_class, "
-                        "domain_level, meta_type, flags, "
-                        "spell_target_type")
-    target = args.get("target")
-    if target is not None:
-        try:
-            target = int(target)
-        except (TypeError, ValueError):
-            raise ToolError("player_cast 'target' must be an "
-                            "integer object id")
-    position = args.get("position")
-    if position is not None:
-        try:
-            position = tuple(float(v) for v in position)
-            if len(position) != 3:
-                raise ValueError
-        except (TypeError, ValueError):
-            raise ToolError("player_cast 'position' must be "
-                            "[x, y, z] numbers")
+    # DWORD spell, BYTE class/domain/meta/flags,
+    # WORD target-type (builder layout): True cast
+    # spell 1 / set flags bit 0, 1.9 truncated,
+    # over-range masked or raised bare in the
+    # builder after the snapshot. Refuse pre-send;
+    # spell 0 and OBJECT_INVALID target stay legal.
+    spell_id = _require_int(args, "spell_id",
+                            "player_cast",
+                            0, 0xFFFFFFFF)
+    multi_class = _int_arg(args, "multi_class",
+                           "player_cast", default=0,
+                           lo=0, hi=0xFF)
+    domain_level = _int_arg(args, "domain_level",
+                            "player_cast", default=0,
+                            lo=0, hi=0xFF)
+    meta_type = _int_arg(args, "meta_type",
+                         "player_cast", default=0,
+                         lo=0, hi=0xFF)
+    flags = _int_arg(args, "flags", "player_cast",
+                     default=0, lo=0, hi=0xFF)
+    spell_target_type = _int_arg(
+        args, "spell_target_type", "player_cast",
+        default=0, lo=0, hi=0xFFFF)
+    target = None
+    if args.get("target") is not None:
+        target = _tail_oid(args, "player_cast",
+                           key="target")
+    position = _position_arg(args, "player_cast")
+    timeout = _tail_timeout(args, "player_cast",
+                            default=4.0)
     if flags & 0x01 and target is None:
         raise ToolError("player_cast flags HAS_TARGET (0x1) "
                         "needs 'target' - the target's "
@@ -3329,7 +3419,6 @@ def tool_player_cast(args):
         raise ToolError(str(e))
     waited = (settle or {}).get("waited_s") or 0.0
     age = (settle or {}).get("age_s")
-    timeout = float(args.get("timeout") or 4.0)
     t0 = time.time()
     seen = None
     while time.time() - t0 < timeout:
@@ -3372,37 +3461,25 @@ def tool_player_cast(args):
 
 
 def tool_player_cast_spell_like(args):
-    try:
-        spell_id = int(args.get("spell_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_cast_spell_like needs "
-                        "integer 'spell_id' - the spell's "
-                        "rules id")
-    try:
-        caster_level = int(args.get("caster_level") or 0)
-        flags = int(args.get("flags") or 0)
-    except (TypeError, ValueError):
-        raise ToolError("player_cast_spell_like numeric "
-                        "arguments must be integers: "
-                        "caster_level, flags")
-    target = args.get("target")
-    if target is not None:
-        try:
-            target = int(target)
-        except (TypeError, ValueError):
-            raise ToolError("player_cast_spell_like "
-                            "'target' must be an integer "
-                            "object id")
-    position = args.get("position")
-    if position is not None:
-        try:
-            position = tuple(float(v) for v in position)
-            if len(position) != 3:
-                raise ValueError
-        except (TypeError, ValueError):
-            raise ToolError("player_cast_spell_like "
-                            "'position' must be [x, y, z] "
-                            "numbers")
+    spell_id = _require_int(
+        args, "spell_id", "player_cast_spell_like",
+        0, 0xFFFFFFFF)
+    caster_level = _int_arg(
+        args, "caster_level",
+        "player_cast_spell_like", default=0,
+        lo=0, hi=0xFF)
+    flags = _int_arg(args, "flags",
+                     "player_cast_spell_like",
+                     default=0, lo=0, hi=0xFF)
+    target = None
+    if args.get("target") is not None:
+        target = _tail_oid(
+            args, "player_cast_spell_like",
+            key="target")
+    position = _position_arg(
+        args, "player_cast_spell_like")
+    timeout = _tail_timeout(
+        args, "player_cast_spell_like", default=4.0)
     if flags & 0x01 and target is None:
         raise ToolError("player_cast_spell_like flags "
                         "HAS_TARGET (0x1) needs 'target' - "
@@ -3424,7 +3501,6 @@ def tool_player_cast_spell_like(args):
         raise ToolError(str(e))
     waited = (settle or {}).get("waited_s") or 0.0
     age = (settle or {}).get("age_s")
-    timeout = float(args.get("timeout") or 4.0)
     t0 = time.time()
     seen = None
     while time.time() - t0 < timeout:
@@ -3470,27 +3546,23 @@ def tool_player_cast_spell_like(args):
 
 
 def tool_player_memorize(args):
-    try:
-        spell_id = int(args.get("spell_id"))
-    except (TypeError, ValueError):
-        raise ToolError("player_memorize needs integer "
-                        "'spell_id' - the spell's rules id "
-                        "(Mage Armor is 102)")
-    try:
-        spell_slot = int(args.get("spell_slot"))
-    except (TypeError, ValueError):
-        raise ToolError("player_memorize needs integer "
-                        "'spell_slot' - the spellbook slot "
-                        "index (0-based within the spell's "
-                        "level)")
-    try:
-        multi_class = int(args.get("multi_class") or 0)
-        domain_level = int(args.get("domain_level") or 0)
-        meta_type = int(args.get("meta_type") or 0)
-    except (TypeError, ValueError):
-        raise ToolError("player_memorize numeric arguments "
-                        "must be integers: multi_class, "
-                        "domain_level, meta_type")
+    spell_id = _require_int(args, "spell_id",
+                            "player_memorize",
+                            0, 0xFFFFFFFF)
+    spell_slot = _require_int(args, "spell_slot",
+                              "player_memorize",
+                              0, 0xFF)
+    multi_class = _int_arg(args, "multi_class",
+                           "player_memorize",
+                           default=0, lo=0, hi=0xFF)
+    domain_level = _int_arg(args, "domain_level",
+                            "player_memorize",
+                            default=0, lo=0, hi=0xFF)
+    meta_type = _int_arg(args, "meta_type",
+                         "player_memorize",
+                         default=0, lo=0, hi=0xFF)
+    timeout = _tail_timeout(args, "player_memorize",
+                            default=4.0)
     before = {t["text"] for t in
               CTX.player.perception_snapshot()
               ["server_texts"]}
@@ -3502,7 +3574,6 @@ def tool_player_memorize(args):
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
-    timeout = float(args.get("timeout") or 4.0)
     t0 = time.time()
     seen = None
     while time.time() - t0 < timeout:
@@ -3537,17 +3608,12 @@ def tool_player_memorize(args):
     return _text("\n".join(lines))
 
 
-def _party_object_id(args):
-    try:
-        return int(args.get("object_id"))
-    except (TypeError, ValueError):
-        raise ToolError("needs 'object_id': the other "
-                        "character's game object id (from "
-                        "the roster)")
+def _party_object_id(args, tool):
+    return _tail_oid(args, tool)
 
 
 def tool_player_invite(args):
-    oid = _party_object_id(args)
+    oid = _party_object_id(args, "player_invite")
     try:
         CTX.player.party_invite(oid)
     except SessionError as e:
@@ -3564,7 +3630,7 @@ def tool_player_invite(args):
 
 
 def tool_player_accept(args):
-    oid = _party_object_id(args)
+    oid = _party_object_id(args, "player_accept")
     try:
         CTX.player.party_accept(oid)
     except SessionError as e:
@@ -3576,12 +3642,14 @@ def tool_player_accept(args):
 
 
 def tool_player_party_list(args):
+    timeout = _tail_timeout(args,
+                            "player_party_list",
+                            default=4.0)
     before = len(CTX.player.party_snapshot())
     try:
         CTX.player.party_list()
     except SessionError as e:
         raise ToolError(str(e))
-    timeout = float(args.get("timeout") or 4.0)
     t0 = time.time()
     while time.time() - t0 < timeout:
         if len(CTX.player.party_snapshot()) > before:
@@ -3606,7 +3674,8 @@ def tool_player_party_list(args):
 
 
 def _tool_party_remove(args, verb):
-    oid = _party_object_id(args)
+    oid = _party_object_id(
+        args, f"player_party_{verb}")
     try:
         CTX.player.party_remove(oid)
     except SessionError as e:
@@ -3673,7 +3742,7 @@ def tool_player_quickchat(args):
 
 
 def tool_player_follow(args):
-    oid = _party_object_id(args)
+    oid = _party_object_id(args, "player_follow")
     try:
         CTX.player.follow(oid)
     except SessionError as e:
@@ -3687,15 +3756,15 @@ def tool_player_follow(args):
 
 
 def tool_player_unmemorize(args):
-    try:
-        spell_level = int(args.get("spell_level"))
-        spell_slot = int(args.get("spell_slot"))
-        multi_class = int(args.get("multi_class") or 0)
-    except (TypeError, ValueError):
-        raise ToolError(
-            "player_unmemorize needs integer 'spell_level' "
-            "and 'spell_slot' (0-based within the level); "
-            "'multi_class' defaults to 0")
+    spell_level = _require_int(
+        args, "spell_level", "player_unmemorize",
+        0, 0xFF)
+    spell_slot = _require_int(
+        args, "spell_slot", "player_unmemorize",
+        0, 0xFF)
+    multi_class = _int_arg(
+        args, "multi_class", "player_unmemorize",
+        default=0, lo=0, hi=0xFF)
     try:
         CTX.player.unmemorize_spell(
             spell_level, spell_slot, multi_class)
@@ -3723,7 +3792,8 @@ def tool_player_respawn(args):
 
 
 def tool_player_party_transfer(args):
-    oid = _party_object_id(args)
+    oid = _party_object_id(
+        args, "player_party_transfer")
     try:
         CTX.player.party_transfer(oid)
     except SessionError as e:
