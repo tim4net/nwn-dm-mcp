@@ -120,8 +120,11 @@ def main():
         # string) refuses before enqueue, same doomed-row
         # shape as the resref: the reply would promise an
         # effective tag for a row that can never land done.
+        # Falsy non-strings (False/0/[]) are not omission:
+        # only None or "" is legal-empty (#90 wart).
         for bad in ("area:1:2", "area:1:2:3:4", ":1:2:3",
-                    "area:x:2:3", "area:1e3:2:3", 7, True):
+                    "area:x:2:3", "area:1e3:2:3", 7, True,
+                    False, 0, []):
             try:
                 server.tool_spawn({
                     "resref": "nw_goblin", "location": bad})
@@ -139,6 +142,14 @@ def main():
             "location": "area1:-1.5:.5:5."})
         assert res["isError"] is False, res
         assert len(_rows(path)) == 4, _rows(path)
+
+        # Legal-empty location (None or "") still queues:
+        # the falsy refusal above must not eat omission.
+        for empty in (None, ""):
+            res = server.tool_spawn({
+                "resref": "nw_goblin", "location": empty})
+            assert res["isError"] is False, (empty, res)
+        assert len(_rows(path)) == 6, _rows(path)
     finally:
         server.CTX.bridge_db = old_db
         if old_env is not None:
