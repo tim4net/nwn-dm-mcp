@@ -2043,9 +2043,10 @@ def tool_player_toggle_mode(args):
     if oid is not None:
         oid = _tail_oid(args, "player_toggle_mode")
     # timeout=0 is a real request (check once, no
-    # wait), not a missing value; a non-numeric or
-    # negative timeout is a ToolError, never a bare
-    # float() raise outside the wrap below.
+    # wait), not a missing value; a non-numeric,
+    # negative, or over-cap (60 s, matching the
+    # session cap) timeout is a ToolError, never a
+    # bare float() raise outside the wrap below.
     raw_timeout = args.get("timeout")
     if raw_timeout is None:
         timeout = 6.0
@@ -2057,14 +2058,16 @@ def tool_player_toggle_mode(args):
         except (TypeError, ValueError):
             raise ToolError(
                 "player_toggle_mode timeout must be a "
-                "number of seconds >= 0 (0 checks once "
-                "without waiting)")
-        if timeout < 0 or timeout != timeout \
+                "number of seconds >= 0 and <= 60 (0 "
+                "checks once without waiting)")
+        if timeout < 0 or timeout > 60 \
+                or timeout != timeout \
                 or timeout == float("inf"):
             raise ToolError(
                 "player_toggle_mode timeout must be a "
-                "finite number of seconds >= 0 (0 "
-                "checks once without waiting)")
+                "finite number of seconds >= 0 and "
+                "<= 60 (0 checks once without "
+                "waiting)")
     try:
         res = CTX.player.toggle_mode_witnessed(
             mode, oid, timeout=timeout)
@@ -4650,8 +4653,9 @@ TOOLS = [
                        "object_id entry for counterspell; "
                        "flat stream is the feat/skill-"
                        "gated refusal pattern). Optional "
-                       "timeout seconds (default 6; 0 "
-                       "checks once without waiting). "
+                       "timeout seconds (default 6, max "
+                       "60; 0 checks once without "
+                       "waiting). "
                        "Acceptance is not mode-state or "
                        "effect proof.",
         "inputSchema": {

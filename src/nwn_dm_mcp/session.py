@@ -3900,25 +3900,39 @@ class PlayerSession(DMSession):
         proof the send was dropped.
 
         timeout is seconds to watch; 0 checks once
-        without waiting. Non-numeric, negative, bool,
-        or non-finite timeouts raise ValueError before
-        anything is sent."""
+        without waiting, capped at 60 (acceptance
+        showed within ~1.5 s live; a finite-but-huge
+        timeout would otherwise park this loop and
+        the calling tool for its full span).
+        Non-numeric, negative, bool, non-finite, or
+        over-cap timeouts raise ValueError before
+        anything is sent.
+
+        target_updates_delta is a true window delta:
+        against the baseline count when the entry was
+        known at baseline, and appearance-anchored
+        when it was not - 1 for the appearance itself
+        plus refreshes after first sight, never the
+        entry lifetime update total."""
         if isinstance(timeout, bool):
             raise ValueError(
                 "timeout must be a number of seconds "
-                ">= 0 (0 checks once without waiting)")
+                ">= 0 and <= 60 (0 checks once without "
+                "waiting)")
         try:
             timeout = float(timeout)
         except (TypeError, ValueError):
             raise ValueError(
                 "timeout must be a number of seconds "
-                ">= 0 (0 checks once without waiting)")
-        if timeout < 0 or timeout != timeout \
+                ">= 0 and <= 60 (0 checks once without "
+                "waiting)")
+        if timeout < 0 or timeout > 60 \
+                or timeout != timeout \
                 or timeout == float("inf"):
             raise ValueError(
                 "timeout must be a finite number of "
-                "seconds >= 0 (0 checks once without "
-                "waiting)")
+                "seconds >= 0 and <= 60 (0 checks once "
+                "without waiting)")
         self._check_in_world("toggle a mode")
         own = self._own_object_id()
         targeted = (object_id is not None
@@ -3962,6 +3976,7 @@ class PlayerSession(DMSession):
         t0 = time.time()
         self.toggle_mode(mode, object_id)
         deadline = t0 + timeout
+        appearance_base = None
         while True:
             stream_now, target_now = snapshot()
             stream_delta = stream_now - base_stream
@@ -3971,7 +3986,14 @@ class PlayerSession(DMSession):
             elif base_target is None \
                     and target_now is not None \
                     and target is not None:
-                target_delta = target_now
+                # Entry appeared mid-window: anchor on
+                # first sight so the delta is 1 for the
+                # appearance plus later refreshes, not
+                # the entry lifetime update total.
+                if appearance_base is None:
+                    appearance_base = target_now
+                target_delta = 1 + max(
+                    0, target_now - appearance_base)
             else:
                 target_delta = None
             basis = None

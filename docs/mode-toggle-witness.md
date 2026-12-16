@@ -57,6 +57,10 @@ timeout=6.0)`; `player_toggle_mode` uses it (new optional
   the result carries an explicit `witness_limit`: only
   its appearance/refresh can witness, and a flat read
   does not distinguish refusal from an unwatched target.
+  `target_updates_delta` is a true window delta:
+  appearance-anchored (1 for the appearance plus refreshes
+  after first sight) when the entry was absent at
+  baseline, never its lifetime update total.
 - **Witnessed (basis `stream_only`)**: own oid unknown
   (self toggle), so a stream delta is the weaker
   fallback; the basis names it.
@@ -64,11 +68,11 @@ timeout=6.0)`; `player_toggle_mode` uses it (new optional
   the silent feat/skill-gate refusal (power_attack /
   expertise pattern); not proof the send was dropped at
   the wire gate.
-- **Timeout**: seconds to watch, default 6; `timeout=0`
-  checks once without waiting. Non-numeric, negative,
-  bool, or non-finite timeouts are refused (ToolError at
-  the tool layer, ValueError in session) before anything
-  is sent.
+- **Timeout**: seconds to watch, default 6, capped at
+  60; `timeout=0` checks once without waiting.
+  Non-numeric, negative, bool, non-finite, or over-cap
+  timeouts are refused (ToolError at the tool layer,
+  ValueError in session) before anything is sent.
 - Acceptance is **not** mode-state proof (state is unparsed;
   no mode-state parser exists) and **not** effect proof. It
   separates "server took the toggle" from "server silently

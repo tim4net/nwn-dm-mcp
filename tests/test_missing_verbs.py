@@ -211,6 +211,31 @@ def main():
             raise AssertionError(
                 f"bad timeout {bad_timeout!r} accepted")
     assert s._raw_queue.empty()
+    # Finite-but-huge timeouts refuse too: the cap is
+    # 60 s, so an over-cap watch cannot park the loop
+    # (and the calling tool) for its full span.
+    for bad_timeout in (60.1, 1e9):
+        try:
+            s.toggle_mode_witnessed(
+                MODE_STEALTH, timeout=bad_timeout)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                f"over-cap timeout {bad_timeout!r} "
+                "accepted")
+    assert s._raw_queue.empty()
+    # Exactly at the cap is accepted (witness returns
+    # as soon as the entry refreshes, no 60 s wait).
+    def accept_at_cap():
+        s.object_stream_messages += 1
+        s.object_stream[OID]["updates"] += 1
+    threading.Timer(0.05, accept_at_cap).start()
+    res = s.toggle_mode_witnessed(MODE_STEALTH,
+                                  timeout=60)
+    assert res["witnessed"] is True, res
+    assert res["own_updates_delta"] == 1, res
+    s._raw_queue.get_nowait()
     # Targeted toggle (counterspell on another caster)
     # watches the TARGET entry, not the own entry:
     # an own-entry refresh alone is contamination.
@@ -255,6 +280,22 @@ def main():
     assert res["target_entry_known"] is False, res
     assert res["witness_limit"] \
         and "absent" in res["witness_limit"], res
+    s._raw_queue.get_nowait()
+    # Target entry appears mid-window carrying a
+    # lifetime update total: the reported delta is
+    # appearance-anchored (1 for the appearance),
+    # never that total.
+    def target_appears():
+        s.object_stream_messages += 1
+        s.object_stream[ABSENT] = {
+            "object_id": ABSENT, "updates": 7}
+    threading.Timer(0.05, target_appears).start()
+    res = s.toggle_mode_witnessed(
+        MODE_COUNTERSPELL, ABSENT, timeout=1.0)
+    assert res["witnessed"] is True, res
+    assert res["basis"] == "target_entry", res
+    assert res["target_entry_known"] is False, res
+    assert res["target_updates_delta"] == 1, res
     s._raw_queue.get_nowait()
 
     print("test_missing_verbs: ok")
