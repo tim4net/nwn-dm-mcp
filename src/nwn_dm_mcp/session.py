@@ -3848,6 +3848,76 @@ class PlayerSession(DMSession):
         self._raw_queue.put(
             build_input_toggle_mode(mode, object_id))
 
+    def toggle_mode_witnessed(self, mode: int,
+                              object_id: int = None,
+                              timeout: float = 6.0) -> dict:
+        """Toggle a mode and watch for the acceptance
+        witness the live legs actually showed (#129
+        comment 7760225980, INTERACT.md lane-4 pass): an
+        accepted toggle (detect/stealth/parry on+off)
+        drew a (5, 1) object-stream update refreshing
+        the toggling creature own entry within ~1.5 s,
+        while a feat-gated refusal (power_attack /
+        expertise on a character without the feats)
+        left the stream flat. There is no queue record
+        and mode state itself is still unparsed, so
+        this witness is acceptance-consistent, never
+        mode-state or effect proof; the census flip
+        still needs the mode effect (combat delta,
+        perception change, detection) per
+        docs/mode-toggle-witness.md.
+
+        Basis: when the own oid is known, only an own
+        entry refresh counts - a bare stream delta can
+        be another creature moving (contamination) and
+        is reported separately, not witnessed. When
+        the own oid is unknown, a stream delta is the
+        weaker fallback and basis says so. A flat
+        result is consistent with the silent
+        feat/skill-gate refusal; it is not proof the
+        send was dropped."""
+        self._check_in_world("toggle a mode")
+        own = self._own_object_id()
+
+        def snapshot():
+            with self._state_lock:
+                entry = (self.object_stream.get(own)
+                         if own is not None else None)
+                return (self.object_stream_messages,
+                        entry.get("updates")
+                        if entry else None)
+
+        base_stream, base_own = snapshot()
+        t0 = time.time()
+        self.toggle_mode(mode, object_id)
+        deadline = t0 + max(0.0, timeout)
+        while True:
+            stream_now, own_now = snapshot()
+            stream_delta = stream_now - base_stream
+            if base_own is not None and own_now is not None:
+                own_delta = own_now - base_own
+            elif base_own is None and own_now is not None \
+                    and own is not None:
+                own_delta = own_now
+            else:
+                own_delta = None
+            basis = None
+            if own is not None:
+                if own_delta:
+                    basis = "own_entry"
+            elif stream_delta > 0:
+                basis = "stream_only"
+            if basis is not None or time.time() >= deadline:
+                return {
+                    "witnessed": basis is not None,
+                    "basis": basis,
+                    "stream_delta": stream_delta,
+                    "own_updates_delta": own_delta,
+                    "own_object_id": own,
+                    "elapsed_s": round(
+                        time.time() - t0, 1)}
+            time.sleep(0.1)
+
     def use_skill(self, skill_id: int, object_id: int,
                   subskill: int = 0,
                   position=(0.0, 0.0, 0.0)):
