@@ -105,7 +105,11 @@ def main():
                     {"resref": "nw_it_medkit001", "target_tag": "Lueur",
                      "stack": "3"},
                     {"resref": "nw_it_medkit001", "target_tag": "Lueur",
-                     "stack": 101}):
+                     "stack": 101},
+                    # Consumer hard-refuses resref >16 chars;
+                    # refuse before enqueue, like the stack bound.
+                    {"resref": "a" * 17, "target_tag": "Lueur"},
+                    {"resref": 7, "target_tag": "Lueur"}):
             try:
                 tool_give(bad)
             except ToolError:

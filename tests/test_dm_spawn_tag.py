@@ -96,6 +96,24 @@ def main():
         else:
             raise AssertionError("missing resref did not refuse")
         assert len(_rows(path)) == 2, _rows(path)
+
+        # A resref the consumer hard-refuses (over 16
+        # chars, or not a string) refuses before enqueue:
+        # queueing it would mint a row that can never land
+        # 'done', while the reply promises an effective tag
+        # resolving once it does. Exactly 16 chars queues.
+        for bad in ("a" * 17, 7, True, ["nw_goblin"]):
+            try:
+                server.tool_spawn({"resref": bad})
+            except ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"resref={bad!r} did not refuse")
+        assert len(_rows(path)) == 2, _rows(path)
+        res = server.tool_spawn({"resref": "a" * 16})
+        assert res["isError"] is False, res
+        assert len(_rows(path)) == 3, _rows(path)
     finally:
         server.CTX.bridge_db = old_db
         if old_env is not None:

@@ -3580,10 +3580,30 @@ def tool_jump(args):
     return _text(text)
 
 
+def _check_resref_arg(args, tool, what):
+    """Refuse a resref the bridge consumer hard-refuses,
+    before enqueue. DoDmSpawn / DoDmGive both refuse an
+    empty resref and any resref over 16 chars ("bad
+    resref") before touching state, so queueing one only
+    mints a row that can never land 'done' - and the
+    dm_spawn reply would still promise an effective tag
+    resolving once it does (#90). A non-string resref is
+    the same doomed row with a type error deferred to
+    the consumer. Refuse here instead, like the dm_give
+    stack bound and the dm_spawn target_tag check."""
+    resref = args.get("resref")
+    if not resref:
+        raise ToolError(f"{tool} needs 'resref' ({what})")
+    if not isinstance(resref, str) or len(resref) > 16:
+        raise ToolError(
+            f"{tool} 'resref' must be a string of at most "
+            f"16 characters (the consumer refuses longer "
+            f"resrefs outright); got {resref!r}")
+
+
 def tool_spawn(args):
-    if not args.get("resref"):
-        raise ToolError("dm_spawn needs 'resref' (the template to "
-                        "spawn)")
+    _check_resref_arg(args, "dm_spawn",
+                      "the template to spawn")
     target_tag = args.get("target_tag")
     if target_tag is not None and (
             not isinstance(target_tag, str) or not target_tag):
@@ -3626,9 +3646,9 @@ def tool_spawn(args):
 
 
 def tool_give(args):
-    if not args.get("resref"):
-        raise ToolError("dm_give needs 'resref' (the item template "
-                        "to create on the recipient)")
+    _check_resref_arg(
+        args, "dm_give",
+        "the item template to create on the recipient")
     if not args.get("target_tag"):
         raise ToolError("dm_give needs 'target_tag' (recipient "
                         "creature tag, or PC name - PCs do not "
