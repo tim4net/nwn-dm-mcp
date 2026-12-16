@@ -595,14 +595,19 @@ def parse_quickchat_bark(body: bytes):
     35/36/42 values seen sit inside the sourced
     VOICE_CHAT_* 0..48 table. The tail byte (0x61 /
     0x63 in the captures, fragment/bit-region shaped)
-    is retained, not decoded. Returns None for any
+    is retained, not decoded. An 8-byte variant with
+    one further trailing byte (the family trailing-byte
+    shape the send side carries) also decodes, that byte
+    retained undecoded as trailing_byte - before this
+    it landed unparsed-raw in the ring (Glimmer wart on
+    PR #153, 2026-12-16). Returns None for any
     other shape - the caller still records the raw
     frame, so a bark form this does not pin stays
     visible instead of vanishing. Whether a player
     (22, 0) send draws this broadcast naming the
     sender is the Leg B live witness; until then the
     send form stays BUILDER-VERIFY."""
-    if len(body) != 7:
+    if len(body) not in (7, 8):
         return None
     (wire,) = struct.unpack_from("<I", body, 0)
     (voice_id,) = struct.unpack_from("<H", body, 4)
@@ -610,10 +615,13 @@ def parse_quickchat_bark(body: bytes):
         return None
     if voice_id > QUICKCHAT_MAX_ID:
         return None
-    return {"speaker_id": wire & 0x7FFFFFFF,
+    bark = {"speaker_id": wire & 0x7FFFFFFF,
             "wire_oid": wire,
             "voice_id": voice_id,
             "tail_byte": body[6]}
+    if len(body) == 8:
+        bark["trailing_byte"] = body[7]
+    return bark
 
 
 # ---------------------------------------------------------------- party
