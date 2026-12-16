@@ -10,6 +10,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 
+from gff_edit import Editor, parse_path  # noqa: E402
 from staging_specs import (  # noqa: E402
     OBJECT_INVALID, TRAP_RIG, TRAP_ITEM,
     COUNTERSPELL_CUE_SCRIPT, COUNTERSPELL_FIRE_ORDER,
@@ -197,6 +198,61 @@ def main():
     assert "action: identify" in store
     assert "no client open verb" in store
     assert "Identified 0->1" in store
+
+
+    # Built rig fixtures re-parse to their specs
+    # (2026-12-16 Lane C): rgxrogue1, rgxtrap1, rgxwiz1
+    # all exist on disk and carry the pinned fields.
+    def fixture(spec):
+        path = os.path.join(HERE, "..", spec["fixture"])
+        assert os.path.isfile(path), path
+        with open(path, "rb") as fh:
+            return Editor(fh.read())
+
+    def scalar(ed, path):
+        _fi, ft, doo = ed.resolve(parse_path(path))
+        return ed.gff.scalar_value(ft, doo)
+
+    def ranks(ed, path):
+        _fi, _ft, doo = ed.resolve(parse_path(path))
+        out = {}
+        for i, si in enumerate(
+                ed.gff.list_struct_indices(doo)):
+            _f, ft, d = ed._fields(si)["Rank"]
+            rank = ed.gff.scalar_value(ft, d)
+            if rank:
+                out[i] = rank
+        return out
+
+    def feats(ed):
+        _fi, _ft, doo = ed.resolve(parse_path("FeatList"))
+        return [ed.gff.scalar_value(
+                    *ed._fields(si)["Feat"][1:])
+                for si in ed.gff.list_struct_indices(doo)]
+
+    for spec in (ROGUE_RIG, TRAP_RIG):
+        ed = fixture(spec)
+        assert scalar(ed, "ClassList[0].Class") == 8
+        assert scalar(ed, "ClassList[0].ClassLevel") == 1
+        assert ranks(ed, "SkillList") == spec["ranks"]
+        assert ranks(ed, "LvlStatList[0].SkillList") == \
+            spec["ranks"]
+        assert scalar(ed, "Experience") == 0
+        assert scalar(ed, "Gold") == 0
+        assert scalar(ed, "SkillPoints") == 0
+        assert feats(ed) == [0, 3]
+    ed = fixture(WIZARD_RIG)
+    assert scalar(ed, "ClassList[0].Class") == 10
+    assert scalar(ed, "ClassList[0].ClassLevel") == 1
+    assert scalar(ed, "ClassList[0].School") == 0
+    assert scalar(ed, "Int") == 16
+    assert ranks(ed, "SkillList") == WIZARD_RIG["ranks"]
+    assert ranks(ed, "LvlStatList[0].SkillList") == \
+        WIZARD_RIG["ranks"]
+    assert feats(ed) == WIZARD_RIG["feats"]
+    assert scalar(ed, "Experience") == 0
+    assert scalar(ed, "Gold") == 0
+    assert scalar(ed, "MaxHitPoints") == 5
 
     print("test_staging_specs: ok")
 

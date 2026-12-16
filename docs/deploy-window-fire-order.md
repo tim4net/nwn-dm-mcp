@@ -178,6 +178,11 @@ last, every `.bic`-witnessed leg logout-last on its seat
    window-global.
 10. **Bic batch build + upload** (one gated batch, re-parse verify
     each): `rgxrogue1.bic` (#105/#108), `rgxtrap1.bic` (#115).
+    BUILT 2026-12-16 Lane C, all three rigs incl.
+    `rgxwiz1.bic` (#114, builder-extension downgrade);
+    upload recipe + readiness/flip map in
+    docs/deploy-window-staging-lane-c.md. Upload is a
+    seat-account cycle for the seat lane.
 11. **Feat/hostile legs in old order:** pickpocket #105 leg 2 on
     rgxrogue1 (raw feedback ids vs predicted watch list; none
     enters FEEDBACK_NAMES unobserved); lockflip #108 arms B/C on
@@ -190,9 +195,12 @@ last, every `.bic`-witnessed leg logout-last on its seat
     off). Counterspell still needs rgxwiz1 uploaded plus an
     agreed counter-seat window.
 11b. **Mode-toggle effect legs #129** (staging-gated piggyback,
-    docs/mode-toggle-witness.md flip bars; only if a feat/ranks
-    seat is staged before the window, abort conditions in #129
-    comment 7765139578): per mode, acceptance witness on via
+    docs/mode-toggle-witness.md flip bars; feat/ranks seat
+    staging LANDED with the step-10 rig batch for
+    stealth/search/parry — rogue/trap Hide/MS/Search 4,
+    parry ungated; power_attack/expertise feats still on
+    no seat. Abort conditions in #129 comment
+    7765139578): per mode, acceptance witness on via
     `player_toggle_mode` (watched entry = toggle target), then
     the effect, then toggle off with acceptance witness again
     and effect reverts; capture raw (5,1) frames in the same

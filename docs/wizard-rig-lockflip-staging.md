@@ -1,13 +1,16 @@
 # Second-wizard rig (#114) + lockflip ranked seat (#108) — desk staging 2026-12-15 19:05 CT
 
-Desk-side only: no seat driven, nothing built, uploaded,
-installed, or restarted. Machine-readable specs, validators,
-and exact fire orders live in `tools/staging_specs.py`
-(`WIZARD_RIG`, `COUNTERSPELL_FIRE_ORDER`, `ROGUE_RIG`,
-`LOCKFLIP_FIRE_ORDER`; tests `tests/test_staging_specs.py`).
-Census unchanged 34/15/4/2; both rows flip only on live
-evidence. The `.bic` build/upload step for either rig is
-gated on Tim's plain words, same class as `rgxtrap1.bic`.
+UPDATE 2026-12-16 (Lane C, deploy window): `rgxwiz1.bic`
+is BUILT via the builder-extension path
+(`tools/bic_builder.py --wizard-rig`, Wizard-2 sheet
+downgraded to Wizard 1) and re-parse verified; upload
+recipe and readiness table are in
+docs/deploy-window-staging-lane-c.md. The spec below is
+the 2026-12-15 draft; two corrections landed with the
+build (race human, genuine level-1 skill allocation
+{1:4, 7:4, 12:2, 14:2, 16:4} SkillPoints 0, memorized
+lists empty) — `tools/staging_specs.py` WIZARD_RIG is
+current. Original desk staging follows.
 
 ## Why counterspell Option 1 was blocked
 
@@ -43,7 +46,7 @@ spell lists. Wizard 1 suffices for both legs: Magic Missile
 is 1st level and the counter at this level is the same spell
 (Dispel Magic is 3rd).
 
-## Wizard rig spec: `fixtures/bic/rgxwiz1.bic` (to build)
+## Wizard rig spec: `fixtures/bic/rgxwiz1.bic` (built 2026-12-16)
 
 "Rig Wizard", Tag `RGX_WIZ1`, Wizard 1, school 0
 (generalist), XP/gold/items 0, HP 5/5 (d4 + CON 1).
