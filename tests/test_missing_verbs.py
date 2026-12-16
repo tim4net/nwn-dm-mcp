@@ -21,6 +21,7 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     SKILL_TAUNT, build_input_lock_object,
     build_input_toggle_mode, build_input_unlock_object,
     build_input_use_feat, build_input_use_skill)
+from nwn_dm_mcp import server  # noqa: E402
 from nwn_dm_mcp.session import PlayerSession  # noqa: E402
 
 OID = 0x11223344
@@ -297,6 +298,151 @@ def main():
     assert res["target_entry_known"] is False, res
     assert res["target_updates_delta"] == 1, res
     s._raw_queue.get_nowait()
+
+    # Tail-verb tool validators (#129): a coerced
+    # oid/id/sub-id/position/timeout used to send a
+    # different verb at a different object (True is
+    # oid 1 / skill 1 / stealth mode 1, 1.9 truncates
+    # to 1, 0/negative oids mask in the builders,
+    # nan timeout never reaches its witness deadline)
+    # and the flat witness then misread as the
+    # silent gated-refusal pattern. Every bad shape
+    # refuses as ToolError before the session is
+    # touched; valid forms pass through exact.
+    class StubTailPlayer:
+        def __init__(self):
+            self.calls = []
+
+        def _flat(self, name, *a, **kw):
+            self.calls.append((name, a, kw))
+            return {"witnessed": False, "witness": None,
+                    "elapsed_s": 0.0}
+
+        def use_skill_witnessed(self, *a, **kw):
+            return self._flat("use_skill", *a, **kw)
+
+        def use_feat_witnessed(self, *a, **kw):
+            return self._flat("use_feat", *a, **kw)
+
+        def unlock_object_witnessed(self, *a, **kw):
+            return self._flat("unlock", *a, **kw)
+
+        def lock_object_witnessed(self, *a, **kw):
+            return self._flat("lock", *a, **kw)
+
+        def toggle_mode_witnessed(self, *a, **kw):
+            self.calls.append(("toggle", a, kw))
+            return {"witnessed": False, "basis": None,
+                    "stream_delta": 0,
+                    "target_updates_delta": 0,
+                    "witness_limit": None}
+
+    stub = StubTailPlayer()
+    old_player = server.CTX.player
+    server.CTX.player = stub
+    try:
+        bad_calls = [
+            # oid coercion / masking shapes
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": True}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": 1.9}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": 0}),
+            lambda: server.tool_player_use_feat(
+                {"feat": "knockdown", "object_id": -1}),
+            lambda: server.tool_player_use_feat(
+                {"feat": "knockdown",
+                 "object_id": 0x100000000}),
+            lambda: server.tool_player_unlock(
+                {"object_id": False}),
+            lambda: server.tool_player_lock(
+                {"object_id": "door"}),
+            # verb id coercion (True is id 1)
+            lambda: server.tool_player_use_skill(
+                {"skill": True, "object_id": OID}),
+            lambda: server.tool_player_use_feat(
+                {"feat": 23.0, "object_id": OID}),
+            lambda: server.tool_player_toggle_mode(
+                {"mode": True}),
+            lambda: server.tool_player_toggle_mode(
+                {"mode": 1.9}),
+            # sub-id coercion / range / garbage
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": OID,
+                 "subskill": True}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": OID,
+                 "subskill": 256}),
+            lambda: server.tool_player_use_feat(
+                {"feat": "disarm", "object_id": OID,
+                 "subfeat": "x"}),
+            # position bool/nan/inf/garbage
+            lambda: server.tool_player_use_skill(
+                {"skill": "search",
+                 "object_id": OBJECT_INVALID,
+                 "x": True}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "search",
+                 "object_id": OBJECT_INVALID,
+                 "y": float("nan")}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "search",
+                 "object_id": OBJECT_INVALID,
+                 "z": float("inf")}),
+            # timeout bool/nan/inf/negative/over-cap/
+            # garbage (nan hung the witness loop)
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": OID,
+                 "timeout": float("nan")}),
+            lambda: server.tool_player_use_feat(
+                {"feat": "knockdown", "object_id": OID,
+                 "timeout": float("inf")}),
+            lambda: server.tool_player_unlock(
+                {"object_id": OID, "timeout": -1}),
+            lambda: server.tool_player_lock(
+                {"object_id": OID, "timeout": 61}),
+            lambda: server.tool_player_use_skill(
+                {"skill": "taunt", "object_id": OID,
+                 "timeout": "soon"}),
+            lambda: server.tool_player_use_feat(
+                {"feat": "knockdown", "object_id": OID,
+                 "timeout": True}),
+        ]
+        for call in bad_calls:
+            try:
+                call()
+            except server.ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    "bad tail-verb args accepted")
+        assert stub.calls == [], stub.calls
+        # Valid forms pass through exact, timeout=0
+        # stays 0 (not the 6 s default).
+        server.tool_player_use_skill(
+            {"skill": "taunt", "object_id": OID,
+             "x": 1.5, "y": 2, "timeout": 0})
+        assert stub.calls[-1] == (
+            "use_skill", (18, OID, 0, (1.5, 2.0, 0.0)),
+            {"timeout": 0.0}), stub.calls[-1]
+        server.tool_player_use_skill(
+            {"skill": "search",
+             "object_id": OBJECT_INVALID})
+        assert stub.calls[-1][1][1] == OBJECT_INVALID
+        server.tool_player_use_feat(
+            {"feat": "knockdown", "object_id": OID})
+        assert stub.calls[-1] == (
+            "use_feat", (23, OID, 0), {"timeout": 6.0}), \
+            stub.calls[-1]
+        server.tool_player_toggle_mode(
+            {"mode": "stealth"})
+        assert stub.calls[-1][1][0] == 1
+        server.tool_player_toggle_mode(
+            {"mode": "counterspell", "object_id": OID})
+        assert stub.calls[-1][1] == (5, OID)
+    finally:
+        server.CTX.player = old_player
 
     print("test_missing_verbs: ok")
 
