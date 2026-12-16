@@ -1615,8 +1615,10 @@ def parse_object_update(payload: bytes):
          "after_player_update" when the records rode
          after a 0x49 PlayerUpdate in the same message)
         {"kind": "unparsed_tail", "record_type", "tail_len",
-         "tail_hex", "strings"}  (walk stopped early;
-         tail_hex is the FULL tail, uncapped - the
+         "tail_hex", "strings"}  (walk stopped early, or
+         one bounded 6-byte 0x44 head skipped - see the
+         standalone-0x44 walk below; tail_hex is the
+         FULL tail, uncapped - the
          2026-12-10 store-open repository tail was 1366
          bytes and the old 128-byte cap destroyed the
          very fixture needed to decode it; strings are
@@ -1707,16 +1709,52 @@ def parse_object_update(payload: bytes):
             # standalone position left the perception
             # entry lingering - the parser-miss half
             # of the Dec 16 not-witnessed leg. Only
-            # the pinned subtype-5 sane head decodes;
-            # anything else stops as a tail whole.
+            # the pinned subtype-5 sane head decodes
+            # as a Delete (and pops). A non-5 subtype
+            # with a sane wire oid (44 09 ... placeable
+            # sync) is the same fixed 6-byte head shape
+            # but an unpinned form: skip exactly those
+            # 6 bytes and keep walking, surfacing the
+            # head bounded as an unparsed_tail record
+            # (subtype/object_id/wire_oid attached, no
+            # pop, no perception entry - the session
+            # counts/samples unparsed_tail and moves
+            # on). Tail-whole here swallowed every
+            # record after the head - a PlayerUpdate
+            # or UpdateObject riding behind a placeable
+            # sync vanished into the tail (Glimmer wart
+            # on #153, 2026-12-16). An insane wire oid
+            # or a truncated head is not a head shape
+            # at all: that still stops as a tail whole,
+            # because skipping 6 arbitrary bytes could
+            # resync the walk onto garbage.
             deletes = _bundled_delete_records(
                 body[pos:end])
-            if not deletes:
-                records.append(tail(pos))
-                break
-            records.extend(deletes)
-            pos += 6 * len(deletes)
-            continue
+            if deletes:
+                records.extend(deletes)
+                pos += 6 * len(deletes)
+                continue
+            if pos + 6 <= end:
+                subtype = body[pos + 1]
+                (wire,) = struct.unpack_from(
+                    "<I", body, pos + 2)
+                if wire & 0x80000000 \
+                        and wire != 0x80000000:
+                    records.append({
+                        "kind": "unparsed_tail",
+                        "record_type": 0x44,
+                        "tail_len": 6,
+                        "tail_hex":
+                            body[pos:pos + 6].hex(),
+                        "strings": [],
+                        "subtype": subtype,
+                        "object_id":
+                            wire & 0x7FFFFFFF,
+                        "wire_oid": wire})
+                    pos += 6
+                    continue
+            records.append(tail(pos))
+            break
         if rtype == 0x49:
             # PlayerUpdate: subject oid only; the body is
             # variable and undecoded. It is NOT always

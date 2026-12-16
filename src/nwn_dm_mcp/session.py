@@ -1148,8 +1148,15 @@ class DMSession:
         # a bounded ring, newest last: what this session has
         # heard. This is the receiving half of chat - the
         # witness that another seat's sent chat was delivered
-        # (AUTH.md SS7).
+        # (AUTH.md SS7). QuickChat barks (22, 0) get their
+        # OWN ring, same cap: ambient NPC barks arrive on a
+        # ~10 s cadence, and sharing the chat ring let bark
+        # noise (parsed or unparsed) evict real chat text
+        # (Glimmer wart on #153, 2026-12-16). chat_snapshot
+        # merges the two rings by seq, so the witness
+        # surface is unchanged; only eviction is separate.
         self.chat_log = deque(maxlen=200)
+        self.bark_log = deque(maxlen=200)
         self._chat_seq = 0
         # Server text messages (18, 0x0b): module/server
         # texts pushed to the seat (on-enter notices,
@@ -1303,6 +1310,7 @@ class DMSession:
         self.roster = {}
         self.party_messages = []
         self.chat_log = deque(maxlen=200)
+        self.bark_log = deque(maxlen=200)
         self._chat_seq = 0
         self.server_messages = deque(maxlen=50)
         self.object_stream = {}
@@ -2113,12 +2121,18 @@ class DMSession:
         and chat_snapshot serves the ring in any state.
 
         QuickChat barks ride (22, 0), not major 9 (#129
-        Leg B re-pin, 2026-12-16): they land in the same
-        ring as channel "quickchat" with speaker_id +
-        voice_id and no text, so an observer seat can
-        witness a voice line through player_chat. A
-        (22, 0) body the bark parser does not pin is
-        still recorded raw, never dropped."""
+        Leg B re-pin, 2026-12-16): they land as channel
+        "quickchat" with speaker_id + voice_id and no
+        text, so an observer seat can witness a voice
+        line through player_chat. A (22, 0) body the
+        bark parser does not pin is still recorded raw,
+        never dropped. Barks (parsed and unparsed alike)
+        go to bark_log, NOT chat_log: ambient NPC barks
+        on a ~10 s cadence must not evict real chat from
+        its 200-entry ring, and real chat must not evict
+        the bark witness either - separate caps, one
+        merged snapshot (Glimmer wart on #153,
+        2026-12-16)."""
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
@@ -2151,7 +2165,7 @@ class DMSession:
                 with self._state_lock:
                     self._chat_seq += 1
                     entry["seq"] = self._chat_seq
-                    self.chat_log.append(entry)
+                    self.bark_log.append(entry)
                 self._emit(qualify_chat(
                     self.event_config, entry),
                     ts=entry["received_at"])
@@ -2187,12 +2201,16 @@ class DMSession:
         and seq (this session's monotonic hearing order).
         With since_seq, only entries heard after that seq
         are returned - the polling form of the witness.
-        The ring is bounded (200); older messages are gone,
-        not archived. Works in any session state: what was
-        heard stays readable after a disconnect."""
+        The rings are bounded separately (200 chat + 200
+        QuickChat barks, merged here by seq); older
+        messages are gone, not archived. Works in any
+        session state: what was heard stays readable
+        after a disconnect."""
         now = time.time()
         with self._state_lock:
             entries = [dict(e) for e in self.chat_log]
+            entries += [dict(e) for e in self.bark_log]
+        entries.sort(key=lambda e: e.get("seq", 0))
         if since_seq is not None:
             entries = [e for e in entries
                        if e.get("seq", 0) > since_seq]
@@ -2976,7 +2994,8 @@ class DMSession:
                        else {})),
                 "frames_out": self.frames_out,
                 "chats_sent": self.chats_sent,
-                "chats_heard": len(self.chat_log),
+                "chats_heard": len(self.chat_log)
+                + len(self.bark_log),
                 "last_error": self.last_error,
             }
         st["connected_for_s"] = (

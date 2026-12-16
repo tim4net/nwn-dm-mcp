@@ -433,12 +433,21 @@ def main():
 
     # Placeable sync 44 09 a7190080: same 6-byte head
     # shape, subtype 9 - not a pinned Delete form, so
-    # it stops as a tail whole and pops nothing (the
-    # old area_object 0x19a70944 was the head misread).
+    # it pops nothing (the old area_object 0x19a70944
+    # was the head misread). It surfaces bounded to
+    # its 6 head bytes with subtype/oid attached, and
+    # the walk CONTINUES past it (Glimmer wart on
+    # #153, 2026-12-16: tail-whole swallowed every
+    # record after a non-5 head).
     recs = parse_object_update(PLACEABLE_SYNC)
+    assert len(recs) == 1, recs
     assert recs[0]["kind"] == "unparsed_tail", recs
     assert recs[0]["record_type"] == 0x44, recs
+    assert recs[0]["tail_len"] == 6, recs
     assert recs[0]["tail_hex"] == "4409a7190080", recs
+    assert recs[0]["subtype"] == 9, recs
+    assert recs[0]["object_id"] == 0x19A7, recs
+    assert recs[0]["wire_oid"] == 0x800019A7, recs
 
     # Standalone Delete positions captured 2026-12-15
     # (#90 comment 7758112906): before a PlayerUpdate
@@ -471,13 +480,57 @@ def main():
     recs = parse_object_update(upd)
     assert [r["kind"] for r in recs] == [
         "bundled_delete", "update_object"], recs
-    # A standalone wrong-subtype head pops nothing and
-    # surfaces whole as a tail.
+    # A standalone wrong-subtype head with a sane wire
+    # oid pops nothing, surfaces bounded to its 6 head
+    # bytes, and the record after it still walks - the
+    # tail-whole form swallowed the UpdateObject here.
     bad = msg_of(bytes.fromhex("44092c7c0080")
                  + MOVE_FLAG[7:-1])
     recs = parse_object_update(bad)
-    assert recs[0]["kind"] == "unparsed_tail", recs
+    assert [r["kind"] for r in recs] == [
+        "unparsed_tail", "update_object"], recs
     assert recs[0]["record_type"] == 0x44, recs
+    assert recs[0]["tail_len"] == 6, recs
+    assert recs[0]["tail_hex"] == "44092c7c0080", recs
+    assert recs[0]["subtype"] == 9, recs
+    assert recs[0]["object_id"] == 0x7C2C, recs
+    assert recs[1]["object_id"] == MOVER, recs
+    # Session side: the skipped head neither pops the
+    # named entry nor creates one for an unknown oid.
+    sb = PlayerSession()
+    sb._handle_data_payload(spawn_msg)
+    sb._handle_data_payload(
+        msg_of(bytes.fromhex("44092c7c0080")))
+    assert 0x7C2C in {o["object_id"] for o in
+                      sb.perception_snapshot()["objects"]}
+    sb._handle_data_payload(PLACEABLE_SYNC)
+    assert 0x19A7 not in {o["object_id"] for o in
+                          sb.perception_snapshot()["objects"]}
+    # A non-5 head in front of a real Delete: skip the
+    # head, the Delete still decodes and pops.
+    mixed = msg_of(bytes.fromhex("4409a7190080")
+                   + bytes.fromhex("44052c7c0080")
+                   + MOVE_FLAG[7:-1])
+    recs = parse_object_update(mixed)
+    assert [r["kind"] for r in recs] == [
+        "unparsed_tail", "bundled_delete",
+        "update_object"], recs
+    # An insane wire oid (high bit clear, or the bare
+    # 0x80000000) is not a head shape: tail whole, the
+    # following record is NOT walked onto garbage.
+    for insane in ("44092c7c0000", "440900000080",
+                   "44052c7c0000"):
+        recs = parse_object_update(msg_of(
+            bytes.fromhex(insane) + MOVE_FLAG[7:-1]))
+        assert len(recs) == 1, (insane, recs)
+        assert recs[0]["kind"] == "unparsed_tail", recs
+        assert recs[0]["tail_len"] > 6, recs
+    # A truncated head at the message end tails whole.
+    recs = parse_object_update(
+        msg_of(bytes.fromhex("44092c")))
+    assert len(recs) == 1, recs
+    assert recs[0]["kind"] == "unparsed_tail", recs
+    assert recs[0]["tail_hex"] == "44092c", recs
 
     recs = parse_object_update(WALK_START_EAST)
     assert recs[0]["position"] == (50.96, 36.99), recs
