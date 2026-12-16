@@ -1904,17 +1904,38 @@ _USE_FORMS = {"left_click": 0xA8, "radial": 0xA0,
               "close_inventory": 0xB0}
 
 
-def tool_player_attack(args):
+def _int_arg(args, key, tool, default=None, lo=None,
+             hi=None):
+    # Grid/slot/index ints on the capstone-feeding
+    # verbs: bare int() turned True into cell/slot 1
+    # and truncated 1.9, so a poisoned send read back
+    # as the silent occupied-cell/refusal pattern
+    # (#107). Refuse bool/float pre-send; a numeric
+    # string stays accepted (unambiguous).
+    value = args.get(key)
+    if value is None:
+        return default
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{tool} '{key}' must be an integer, "
+            f"got {value!r}")
     try:
-        oid = int(args.get("object_id"))
+        out = int(value)
     except (TypeError, ValueError):
-        raise ToolError("player_attack needs integer "
-                        "'object_id' - the target's game "
-                        "object id (from player_perception's "
-                        "object stream, the roster, or a "
-                        "DM-side inspect for a target the "
-                        "seat never streamed)")
-    timeout = float(args.get("timeout") or 6.0)
+        raise ToolError(
+            f"{tool} '{key}' must be an integer, "
+            f"got {value!r}")
+    if (lo is not None and out < lo) or \
+            (hi is not None and out > hi):
+        raise ToolError(
+            f"{tool} '{key}' must be an integer "
+            f"{lo}..{hi}, got {value!r}")
+    return out
+
+
+def tool_player_attack(args):
+    oid = _tail_oid(args, "player_attack")
+    timeout = _tail_timeout(args, "player_attack")
     try:
         res = CTX.player.attack_witnessed(
             oid, timeout=timeout)
@@ -2028,17 +2049,20 @@ def _tail_sub_id(args, key, hi, tool):
     return sub
 
 
-def _tail_timeout(args, tool):
+def _tail_timeout(args, tool, default=6.0):
     # timeout=0 is a real request (check once), not
     # the 6 s default the old `or 6.0` made it; a
     # nan timeout never reaches its deadline in
     # _queue_witnessed (time >= nan is False) and
     # inf/huge parks the tool - the toggle-mode cap
     # (#139/#147) applied to the queue-witnessed
-    # tail verbs.
+    # tail verbs, and (default per handler) to the
+    # capstone-feeding attack/container/pickup/
+    # store/inventory verbs, whose flat witness
+    # reads the same way (#107).
     raw = args.get("timeout")
     if raw is None:
-        return 6.0
+        return default
     if isinstance(raw, bool):
         raise ToolError(
             f"{tool} timeout must be a finite number "
@@ -2479,13 +2503,34 @@ def tool_player_use(args):
 
 
 def _loot_oid(args, key, tool):
+    # Same coercion trap as _tail_oid (#129/#162),
+    # on the capstone loot/store legs (#107):
+    # int(True) targeted oid 1, int(1.9) truncated,
+    # 0/negative/over-32-bit masked to a different
+    # object - each read back as the silent
+    # container/store refusal pattern. Refuse
+    # pre-send; numeric string and OBJECT_INVALID
+    # 2130706432 stay legal.
+    value = args.get(key)
+    if isinstance(value, (bool, float)):
+        raise ToolError(
+            f"{tool} needs integer '{key}', got "
+            f"{value!r} - a bool/float oid would "
+            "silently target a different object")
     try:
-        return int(args.get(key))
+        oid = int(value)
     except (TypeError, ValueError):
         raise ToolError(f"{tool} needs integer '{key}' - "
                         "the game object id (from "
                         "player_perception's object stream, "
                         "bridge inspect, or the roster)")
+    if oid <= 0 or oid > 0xFFFFFFFF:
+        raise ToolError(
+            f"{tool} '{key}' must be a positive "
+            f"32-bit object id, got {value!r} - "
+            "0/negative/over-range oids mask to a "
+            "different object on the wire")
+    return oid
 
 
 def tool_player_container(args):
@@ -2494,7 +2539,8 @@ def tool_player_container(args):
     if action not in ("open", "close", "next", "previous"):
         raise ToolError("'action' must be open / close / "
                         f"next / previous (got {action!r})")
-    timeout = float(args.get("timeout") or 4.0)
+    timeout = _tail_timeout(args, "player_container",
+                            default=4.0)
     try:
         if action in ("next", "previous"):
             CTX.player.container_page(action == "next")
@@ -2533,11 +2579,15 @@ def tool_player_container(args):
 
 def tool_player_pickup(args):
     item = _loot_oid(args, "item_id", "player_pickup")
-    container = args.get("container_id")
-    container = 0x7F000000 if container is None else int(container)
-    x = int(args.get("x") or 0)
-    y = int(args.get("y") or 0)
-    timeout = float(args.get("timeout") or 8.0)
+    container = _loot_oid(
+        {"container_id": args.get("container_id")
+         if args.get("container_id") is not None
+         else 0x7F000000},
+        "container_id", "player_pickup")
+    x = _int_arg(args, "x", "player_pickup", default=0)
+    y = _int_arg(args, "y", "player_pickup", default=0)
+    timeout = _tail_timeout(args, "player_pickup",
+                            default=8.0)
     try:
         res = CTX.player.pickup_witnessed(
             item, container, x, y, timeout=timeout)
@@ -2585,14 +2635,17 @@ def tool_player_store(args):
         raise ToolError("'action' must be buy / sell / "
                         "close / identify / panel (got "
                         f"{action!r})")
-    timeout = float(args.get("timeout") or 4.0)
+    timeout = _tail_timeout(args, "player_store",
+                            default=4.0)
     try:
         if action == "close":
             CTX.player.store_close()
             return _text("Store close sent (wire 7/6).")
         if action == "panel":
-            minor = int(args.get("minor") or 4)
-            value = int(args.get("value") or 0)
+            minor = _int_arg(args, "minor",
+                             "player_store", default=4)
+            value = _int_arg(args, "value",
+                             "player_store", default=0)
             CTX.player.store_panel(minor, value)
             return _text(
                 f"Store panel selector sent (wire "
@@ -2606,11 +2659,15 @@ def tool_player_store(args):
                 f"0x{item:08x}). No direct reply is "
                 "pinned; witness gold/item state.")
         if action == "buy":
-            x = int(args.get("x") or 0)
-            y = int(args.get("y") or 0)
-            target = args.get("target_id")
-            target = (0x7F000000 if target is None
-                      else int(target))
+            x = _int_arg(args, "x", "player_store",
+                         default=0)
+            y = _int_arg(args, "y", "player_store",
+                         default=0)
+            target = _loot_oid(
+                {"target_id": args.get("target_id")
+                 if args.get("target_id") is not None
+                 else 0x7F000000},
+                "target_id", "player_store")
             res = CTX.player.store_buy_witnessed(
                 item, x, y, target, timeout=timeout)
             wire = f"7/1, grid {x},{y}, target 0x{target:08x}"
@@ -2653,7 +2710,8 @@ def tool_player_inventory(args):
         raise ToolError("'action' must be " +
                         " / ".join(actions) +
                         f" (got {action!r})")
-    timeout = float(args.get("timeout") or 4.0)
+    timeout = _tail_timeout(args, "player_inventory",
+                            default=4.0)
     try:
         if action == "read":
             res = CTX.player.inventory_read(
@@ -2712,16 +2770,21 @@ def tool_player_inventory(args):
                 "full re-send when freshness matters.")
             return _text("\n".join(lines))
         if action in ("gui_open", "gui_close", "gui_panel"):
-            owner = args.get("owner_id")
-            owner = (0x7F000000 if owner is None
-                     else int(owner))
+            owner = _loot_oid(
+                {"owner_id": args.get("owner_id")
+                 if args.get("owner_id") is not None
+                 else 0x7F000000},
+                "owner_id", "player_inventory")
             if action == "gui_panel":
+                panel = _int_arg(args, "panel",
+                                 "player_inventory",
+                                 default=0, lo=0)
                 CTX.player.gui_inventory(
-                    panel=int(args.get("panel") or 0),
+                    panel=panel,
                     flag=bool(args.get("flag")))
                 return _text(
                     "GuiInventory panel sent (wire 13/2, "
-                    f"panel {int(args.get('panel') or 0)}; "
+                    f"panel {panel}; "
                     "census #42, desk-pinned). Contents "
                     "ride the decoded (5, 1) repository "
                     "stream - action=read lists them.")
@@ -2738,7 +2801,9 @@ def tool_player_inventory(args):
         if action == "toggle":
             swap = args.get("swap_id")
             CTX.player.inventory_toggle(
-                item, None if swap is None else int(swap))
+                item, None if swap is None else
+                _loot_oid(args, "swap_id",
+                          "player_inventory"))
             return _text(
                 f"Equip/unequip toggle sent (wire 12/11, "
                 f"item 0x{item:08x}; census #42, "
@@ -2757,8 +2822,15 @@ def tool_player_inventory(args):
             pos = args.get("position")
             if pos is not None:
                 try:
+                    if any(isinstance(v, bool)
+                           for v in pos):
+                        raise ValueError
                     pos = tuple(float(v) for v in pos)
-                    if len(pos) != 3:
+                    if len(pos) != 3 or any(
+                            v != v or v in (
+                                float("inf"),
+                                float("-inf"))
+                            for v in pos):
                         raise ValueError
                 except (TypeError, ValueError):
                     raise ToolError(
@@ -2766,11 +2838,16 @@ def tool_player_inventory(args):
                         "[x, y, z] numbers (own feet); "
                         "omit it to default to the seat's "
                         "own perceived position")
+            prop = _int_arg(args, "property_index",
+                            "player_inventory",
+                            default=0, lo=0)
             sent = CTX.player.use_item(
                 item,
-                int(args.get("property_index") or 0),
+                prop,
                 args.get("subproperty"),
-                None if target is None else int(target),
+                None if target is None else
+                _loot_oid(args, "target_id",
+                          "player_inventory"),
                 pos) or {}
             where = ""
             if sent.get("position") is not None:
@@ -2797,7 +2874,7 @@ def tool_player_inventory(args):
             return _text(
                 f"UseItem sent (wire 6/9, item "
                 f"0x{item:08x}, property "
-                f"{int(args.get('property_index') or 0)}; "
+                f"{prop}; "
                 "census #42). Targetless use always "
                 "sends position: omitting it defaulted "
                 "the handler Vector to (0, 0, 0) and "
@@ -2810,10 +2887,19 @@ def tool_player_inventory(args):
         for key in ("slot", "x", "y", "z", "creature_id",
                     "repository_id"):
             if args.get(key) is not None:
-                kw[key] = (float(args[key])
-                           if action == "drop"
-                           and key in ("x", "y", "z")
-                           else int(args[key]))
+                if action == "drop" and \
+                        key in ("x", "y", "z"):
+                    kw[key] = _tail_position(
+                        {key: args[key]},
+                        "player_inventory")[
+                            ("x", "y", "z").index(key)]
+                elif key in ("creature_id",
+                             "repository_id"):
+                    kw[key] = _loot_oid(
+                        args, key, "player_inventory")
+                else:
+                    kw[key] = _int_arg(
+                        args, key, "player_inventory")
         if action == "repository_move" \
                 and "repository_id" not in kw:
             raise ToolError(
