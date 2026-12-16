@@ -189,6 +189,74 @@ def main():
     assert res["basis"] == "stream_only", res
     s._raw_queue.get_nowait()
 
+    # Wart fixes: timeout validation + targeted watch.
+    # timeout=0 checks once without waiting (it must
+    # not silently become the 6 s default).
+    s._pinned_own_oid = OID
+    res = s.toggle_mode_witnessed(MODE_STEALTH,
+                                  timeout=0)
+    assert res["witnessed"] is False, res
+    assert res["elapsed_s"] < 1, res
+    s._raw_queue.get_nowait()
+    # Non-numeric / negative / bool / infinite timeouts
+    # raise ValueError before anything is sent.
+    for bad_timeout in ("soon", -1, True, float("inf"),
+                        float("nan")):
+        try:
+            s.toggle_mode_witnessed(
+                MODE_STEALTH, timeout=bad_timeout)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                f"bad timeout {bad_timeout!r} accepted")
+    assert s._raw_queue.empty()
+    # Targeted toggle (counterspell on another caster)
+    # watches the TARGET entry, not the own entry:
+    # an own-entry refresh alone is contamination.
+    OTHER = 0x55667788
+    s.object_stream[OTHER] = {"object_id": OTHER,
+                              "updates": 7}
+    s.object_stream_messages = 20
+
+    def own_moves():
+        s.object_stream_messages = 21
+        s.object_stream[OID]["updates"] += 1
+    threading.Timer(0.05, own_moves).start()
+    res = s.toggle_mode_witnessed(
+        MODE_COUNTERSPELL, OTHER, timeout=0.3)
+    assert res["witnessed"] is False, res
+    assert res["basis"] is None, res
+    assert res["target_object_id"] == OTHER, res
+    assert res["target_updates_delta"] == 0, res
+    assert res["target_entry_known"] is True, res
+    assert res["witness_limit"] is None, res
+    assert res["own_updates_delta"] is None, res
+    assert s._raw_queue.get_nowait() == \
+        build_input_toggle_mode(MODE_COUNTERSPELL,
+                                OTHER)
+
+    def target_moves():
+        s.object_stream_messages = 22
+        s.object_stream[OTHER]["updates"] = 8
+    threading.Timer(0.05, target_moves).start()
+    res = s.toggle_mode_witnessed(
+        MODE_COUNTERSPELL, OTHER, timeout=1.0)
+    assert res["witnessed"] is True, res
+    assert res["basis"] == "target_entry", res
+    assert res["target_updates_delta"] == 1, res
+    s._raw_queue.get_nowait()
+    # Target absent from the stream at baseline: flat
+    # is explicitly unwitnessable, not a refusal read.
+    ABSENT = 0x01020304
+    res = s.toggle_mode_witnessed(
+        MODE_COUNTERSPELL, ABSENT, timeout=0.2)
+    assert res["witnessed"] is False, res
+    assert res["target_entry_known"] is False, res
+    assert res["witness_limit"] \
+        and "absent" in res["witness_limit"], res
+    s._raw_queue.get_nowait()
+
     print("test_missing_verbs: ok")
 
 

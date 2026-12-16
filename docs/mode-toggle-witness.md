@@ -41,15 +41,34 @@ timeout=6.0)`; `player_toggle_mode` uses it (new optional
 
 - Baseline before send: (5, 1) message count and the own
   object-stream entry update count.
-- **Witnessed (basis `own_entry`)**: the own entry refreshes
-  within the timeout. A bare stream delta with no own-entry
-  refresh is contamination (another creature moving) and is
-  reported as stream delta, not witnessed.
-- **Witnessed (basis `stream_only`)**: own oid unknown, so a
-  stream delta is the weaker fallback; the basis names it.
-- **Not witnessed**: flat own entry. Consistent with the
-  silent feat/skill-gate refusal (power_attack/expertise
-  pattern); not proof the send was dropped at the wire gate.
+- **Witnessed (basis `own_entry`)**: self toggle, the own
+  entry refreshes within the timeout. A bare stream delta
+  with no own-entry refresh is contamination (another
+  creature moving) and is reported as stream delta, not
+  witnessed.
+- **Witnessed (basis `target_entry`)**: targeted toggle
+  (counterspell on another caster), the `object_id` entry
+  refreshes. The watched entry is always the toggle
+  target, never the own entry for a targeted toggle - an
+  own-entry refresh during a targeted toggle is
+  contamination, and `own_updates_delta` is None in that
+  case so it cannot be misread as the watched entry. If
+  the target entry is absent from the stream at baseline,
+  the result carries an explicit `witness_limit`: only
+  its appearance/refresh can witness, and a flat read
+  does not distinguish refusal from an unwatched target.
+- **Witnessed (basis `stream_only`)**: own oid unknown
+  (self toggle), so a stream delta is the weaker
+  fallback; the basis names it.
+- **Not witnessed**: flat watched entry. Consistent with
+  the silent feat/skill-gate refusal (power_attack /
+  expertise pattern); not proof the send was dropped at
+  the wire gate.
+- **Timeout**: seconds to watch, default 6; `timeout=0`
+  checks once without waiting. Non-numeric, negative,
+  bool, or non-finite timeouts are refused (ToolError at
+  the tool layer, ValueError in session) before anything
+  is sent.
 - Acceptance is **not** mode-state proof (state is unparsed;
   no mode-state parser exists) and **not** effect proof. It
   separates "server took the toggle" from "server silently
@@ -58,9 +77,12 @@ timeout=6.0)`; `player_toggle_mode` uses it (new optional
 
 Tests: `tests/test_missing_verbs.py` pins silence,
 contamination (stream moves, own entry does not), own-entry
-acceptance, and the stream-only fallback. Authored, not run
-in the landing session (fetched-code execution gate); run
-with the deploy-window test gate.
+acceptance, the stream-only fallback, timeout=0 /
+bad-timeout refusal, targeted target-entry witnessing
+(own refresh alone does not witness), and the
+absent-target witness limit. Authored, not run in the
+landing sessions (fetched-code execution gate); run with
+the deploy-window test gate.
 
 ## Flip bars (effect witnesses still owed, staging-gated)
 

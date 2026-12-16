@@ -1,13 +1,15 @@
-# Deploy/witness window fire order — refreshed at main 25021dd (#107)
+# Deploy/witness window fire order — refreshed at main 69546a4 (#107)
 
 Desk refresh 2026-12-16 (Lane A). Supersedes the fire order in #107
 comments 7756701832 + 7757322328, which was written at main
 `d2d3b5b`, census 34/15/4/2. Since then: container-open and
 party-leadership flipped on live evidence (census now
 **36 works / 13 partial / 4 missing / 2 not exercised**), the
-Events pack `97d73557` is installed on the spike, and PRs #132-#136
+Events pack `97d73557` is installed on the spike, and PRs #132-#138
 landed (QuickChat spec + builder/tool, raw (5,1) frame retention,
-save/export logout-last recipe, cast contract). No seat driven, no
+save/export logout-last recipe, cast contract, this fire order,
+mode-toggle acceptance witness). Deploy target is main `69546a4`
+or later. No seat driven, no
 fetched code run, nothing deployed by this refresh. The window
 itself remains gated on the plain-words clear to process fetched
 main on the game host; this doc only makes the order current so
@@ -33,12 +35,15 @@ last, every `.bic`-witnessed leg logout-last on its seat
    on pack `97d73557`; seats re-placed/confirmed; single driver per
    seat (overlapping drivers contaminated the Dec 15 walk probes).
    Do not start mid-restart.
-1. **Deploy once:** main at/past `25021dd` side-by-side on the game
+1. **Deploy once:** main at/past `69546a4` side-by-side on the game
    host; swap rig seat drivers; verify `player_quickchat`,
-   `player_trade`, and `player_inventory` refresh in tools/list.
+   `player_trade`, `player_inventory`, and `player_toggle_mode`
+   (timeout arg) refresh in tools/list.
    Run the authored-not-run tests first: `tests/test_quickchat.py`
-   (byte-assert hello 34) and `tests/test_object_stream.py`
-   (raw header/frame retention incl. mask-0x40 surface). A red
+   (byte-assert hello 34), `tests/test_object_stream.py`
+   (raw header/frame retention incl. mask-0x40 surface), and
+   `tests/test_missing_verbs.py` (mode-toggle witness incl.
+   targeted target-entry watch and timeout validation). A red
    test here stops the window before any seat leg fires.
    Start the `rgxwiz1` build path in parallel now (GUI chargen to
    spec or builder extension, #114) — it is not a plain bic job.
@@ -94,24 +99,41 @@ last, every `.bic`-witnessed leg logout-last on its seat
     cast flags=1, non-hostile negative, pre-toggle leg, toggle
     off). Counterspell still needs rgxwiz1 uploaded plus an
     agreed counter-seat window.
+11b. **Mode-toggle effect legs #129** (staging-gated piggyback,
+    docs/mode-toggle-witness.md flip bars; only if a feat/ranks
+    seat is staged before the window, abort conditions in #129
+    comment 7765139578): per mode, acceptance witness on via
+    `player_toggle_mode` (watched entry = toggle target), then
+    the effect, then toggle off with acceptance witness again
+    and effect reverts; capture raw (5,1) frames in the same
+    window. Combat modes: parry/expertise AC or attack delta
+    in (18,x) combat-chat vs a valid hostile, power_attack
+    damage delta. Search: detect on with a staged detectable
+    in range (detection feedback / perception appearance),
+    then UseSkill search (14) detect-off at the same staging
+    to settle the no-op question. Stealth: Hide/Move Silently
+    seat plus perceiver seat, lose/reacquire is the witness.
+    Acceptance alone flips nothing; one row flips per effect
+    witness at the step-12 recount.
 12. **Quirk witnesses + recount:** #11 left_click 0xA8 and #27
     duplicate-tag guard live witnesses on the deployed tree, then
     one census recount flipping only rows with live evidence from
-    steps 2-11. The whisper/party-say dagger row-identity stays
+    steps 2-11b. The whisper/party-say dagger row-identity stays
     held at the counted total until separately resolved.
 
 ## Not in this window unless staging lands first
 
-Combat modes, stealth, search, knockdown/disarm, taunt, and flee
-(#129) each need a feat/ranks seat and/or a provably valid hostile
-target; held seats have none of the required feats/ranks and no
-vault character carries knockdown/disarm (assessed 2026-12-16,
-#129 comment 7765139578, with abort conditions). They piggyback
-only if that staging is done before the window; they do not block
-steps 0-12.
+Combat modes, stealth, and search run as step 11b only if
+feat/ranks staging lands before the window; knockdown/disarm,
+taunt, and flee (#129) likewise need a feat/ranks seat and/or a
+provably valid hostile target. Held seats have none of the
+required feats/ranks and no vault character carries
+knockdown/disarm (assessed 2026-12-16, #129 comment 7765139578,
+with abort conditions). None of these block steps 0-12.
 
 ## Remaining gates
 
 Plain-words clear (steps 1-12); rgxwiz1 build path + counter-seat
-window (step 11 counterspell). Everything else above is staged
-and recipe-pinned on its issue or doc.
+window (step 11 counterspell); feat/ranks seat staging (step
+11b). Everything else above is staged and recipe-pinned on its
+issue or doc.

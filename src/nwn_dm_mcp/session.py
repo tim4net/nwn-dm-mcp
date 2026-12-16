@@ -3856,7 +3856,7 @@ class PlayerSession(DMSession):
         comment 7760225980, INTERACT.md lane-4 pass): an
         accepted toggle (detect/stealth/parry on+off)
         drew a (5, 1) object-stream update refreshing
-        the toggling creature own entry within ~1.5 s,
+        the toggling creature entry within ~1.5 s,
         while a feat-gated refusal (power_attack /
         expertise on a character without the feats)
         left the stream flat. There is no queue record
@@ -3867,52 +3867,127 @@ class PlayerSession(DMSession):
         perception change, detection) per
         docs/mode-toggle-witness.md.
 
-        Basis: when the own oid is known, only an own
-        entry refresh counts - a bare stream delta can
-        be another creature moving (contamination) and
-        is reported separately, not witnessed. When
-        the own oid is unknown, a stream delta is the
-        weaker fallback and basis says so. A flat
-        result is consistent with the silent
-        feat/skill-gate refusal; it is not proof the
-        send was dropped."""
+        The watched entry is the toggle target: the
+        own entry for a self toggle, the object_id
+        entry for a targeted toggle (counterspell on
+        another caster). Watching the own entry for a
+        targeted toggle would misread both ways - own
+        movement as acceptance, target acceptance as
+        flat - so basis names which entry refreshed
+        (own_entry / target_entry). When the target
+        entry is absent from the stream at baseline,
+        witness_limit says so explicitly: only its
+        appearance/refresh in the window can witness,
+        and a flat read then does not distinguish a
+        refusal from an unwatched target. When no
+        target oid is known at all (self toggle, own
+        oid unknown), a stream delta is the weaker
+        fallback and basis says stream_only. A bare
+        stream delta with no watched-entry refresh is
+        contamination, reported separately, never
+        witnessed. A flat result is consistent with
+        the silent feat/skill-gate refusal; it is not
+        proof the send was dropped.
+
+        timeout is seconds to watch; 0 checks once
+        without waiting. Non-numeric, negative, bool,
+        or non-finite timeouts raise ValueError before
+        anything is sent."""
+        if isinstance(timeout, bool):
+            raise ValueError(
+                "timeout must be a number of seconds "
+                ">= 0 (0 checks once without waiting)")
+        try:
+            timeout = float(timeout)
+        except (TypeError, ValueError):
+            raise ValueError(
+                "timeout must be a number of seconds "
+                ">= 0 (0 checks once without waiting)")
+        if timeout < 0 or timeout != timeout \
+                or timeout == float("inf"):
+            raise ValueError(
+                "timeout must be a finite number of "
+                "seconds >= 0 (0 checks once without "
+                "waiting)")
         self._check_in_world("toggle a mode")
         own = self._own_object_id()
+        targeted = (object_id is not None
+                    and object_id != own)
+        target = (object_id if object_id is not None
+                  else own)
 
         def snapshot():
             with self._state_lock:
-                entry = (self.object_stream.get(own)
-                         if own is not None else None)
+                entry = None
+                if target is not None:
+                    # Stream keys are the parsed oid;
+                    # accept the high-bit variant too so
+                    # a caller-passed masked oid still
+                    # finds its entry.
+                    cands = (target,)
+                    if isinstance(target, int):
+                        cands = (target,
+                                 target & 0x7FFFFFFF,
+                                 target | 0x80000000)
+                    for cand in cands:
+                        entry = self.object_stream.get(
+                            cand)
+                        if entry is not None:
+                            break
                 return (self.object_stream_messages,
                         entry.get("updates")
                         if entry else None)
 
-        base_stream, base_own = snapshot()
+        base_stream, base_target = snapshot()
+        target_known = base_target is not None
+        witness_limit = None
+        if targeted and not target_known:
+            witness_limit = (
+                "target entry absent from the (5, 1) "
+                "stream at baseline; only its "
+                "appearance/refresh in the window can "
+                "witness, so a flat read does not "
+                "distinguish refusal from an unwatched "
+                "target")
         t0 = time.time()
         self.toggle_mode(mode, object_id)
-        deadline = t0 + max(0.0, timeout)
+        deadline = t0 + timeout
         while True:
-            stream_now, own_now = snapshot()
+            stream_now, target_now = snapshot()
             stream_delta = stream_now - base_stream
-            if base_own is not None and own_now is not None:
-                own_delta = own_now - base_own
-            elif base_own is None and own_now is not None \
-                    and own is not None:
-                own_delta = own_now
+            if base_target is not None \
+                    and target_now is not None:
+                target_delta = target_now - base_target
+            elif base_target is None \
+                    and target_now is not None \
+                    and target is not None:
+                target_delta = target_now
             else:
-                own_delta = None
+                target_delta = None
             basis = None
-            if own is not None:
-                if own_delta:
-                    basis = "own_entry"
+            if target is not None:
+                if target_delta:
+                    basis = ("target_entry" if targeted
+                             else "own_entry")
             elif stream_delta > 0:
                 basis = "stream_only"
-            if basis is not None or time.time() >= deadline:
+            if basis is not None \
+                    or time.time() >= deadline:
                 return {
                     "witnessed": basis is not None,
                     "basis": basis,
                     "stream_delta": stream_delta,
-                    "own_updates_delta": own_delta,
+                    "target_object_id": target,
+                    "target_updates_delta": target_delta,
+                    "target_entry_known": target_known,
+                    "witness_limit": witness_limit,
+                    # Legacy field: only meaningful for
+                    # a self toggle; None when targeted
+                    # so it cannot be misread as the
+                    # watched entry.
+                    "own_updates_delta": (
+                        None if targeted
+                        else target_delta),
                     "own_object_id": own,
                     "elapsed_s": round(
                         time.time() - t0, 1)}
