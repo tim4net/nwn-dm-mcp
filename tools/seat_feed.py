@@ -151,10 +151,30 @@ def make_handler(seat, events_file, driver_config=None,
             try:
                 length = int(
                     self.headers.get("Content-Length") or 0)
+                if length < 0:
+                    # read(-1) reads to EOF: a negative
+                    # length parked the handler thread
+                    # instead of refusing the request.
+                    raise ValueError("negative length")
                 body = json.loads(
                     self.rfile.read(length).decode("utf-8"))
+                if not isinstance(body, dict):
+                    # A valid-JSON non-object body crashed
+                    # body["tool"] with a bare TypeError
+                    # outside the except below, dropping
+                    # the connection with no JSON answer.
+                    raise ValueError("body shape")
                 tool = body["tool"]
-                args = body.get("args") or {}
+                args = body.get("args")
+                if args is None:
+                    args = {}
+                # Falsy non-dict args ([], False, 0, "")
+                # coerced via `or {}` and EXECUTED the
+                # tool with no args - the envelope trap
+                # PR #172 closed in server.py, one layer
+                # out, where the coercion happened
+                # before the server could refuse it.
+                # Only omission/None is the empty form.
                 if not isinstance(tool, str) or \
                         not isinstance(args, dict):
                     raise ValueError("tool/args shape")
