@@ -4000,21 +4000,51 @@ def _check_location_arg(args, tool):
             f"got {location!r}")
 
 
+def _tag_arg(args, key, tool):
+    """Bridge tag fields (actor_tag / target_tag on
+    dm_jump/spawn/give/freeze/inspect): the row columns
+    are TEXT, so sqlite silently coerced a numeric tag
+    to its decimal text (123 -> tag '123', True -> tag
+    '1', 1.5 -> '1.5') and the consumer resolved - or
+    refused - a tag the caller never named, while a
+    list/dict deferred to a bridge-insert failure after
+    the tool had accepted the call (#90). dm_spawn
+    already refused a non-string target_tag; its
+    siblings and every actor_tag did not. Refuse
+    non-strings before enqueue. None/"" stays the
+    legal omission (actor default / jump location
+    fallback / caller required-check), returned as
+    None; a real tag rides verbatim (PC names with
+    spaces included - existence is the consumer
+    call, like the resref/location checks)."""
+    value = args.get(key)
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ToolError(
+            f"{tool} {key!r} must be a string tag, "
+            f"got {value!r} - a non-string tag coerces "
+            "in the TEXT row column to a tag the "
+            "caller never named")
+    return value
+
+
 def tool_jump(args):
-    if not args.get("target_tag") and not args.get("location"):
+    target_tag = _tag_arg(args, "target_tag", "dm_jump")
+    actor = _tag_arg(args, "actor_tag", "dm_jump") or ""
+    if not target_tag and not args.get("location"):
         raise ToolError("dm_jump needs 'target_tag' (jump to an "
                         "object) or 'location' (area_tag:x:y:z)")
     # The consumer jumps to target_tag when one is given and
     # never parses location, so only validate the location
     # that will actually be consumed.
-    if not args.get("target_tag"):
+    if not target_tag:
         _check_location_arg(args, "dm_jump")
-    actor = args.get("actor_tag", "")
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     try:
         jump_id = _bridge_enqueue_id("jump", {
             "actor_tag": actor,
-            "target_tag": args.get("target_tag"),
+            "target_tag": target_tag,
             "location": args.get("location"),
         })
     except BridgeError as e:
@@ -4048,7 +4078,7 @@ def tool_jump(args):
         text += (" No landing check queued: no actor_tag given, "
                  "so there is no tag to inspect — pass actor_tag "
                  "to get one.")
-    if args.get("target_tag") and args.get("location"):
+    if target_tag and args.get("location"):
         text += (" Note: both target_tag and location were "
                  "given; the consumer jumps to target_tag and "
                  "ignores location.")
@@ -4086,10 +4116,11 @@ def tool_spawn(args):
                         "non-empty string when given (omit it "
                         "for the consumer default tag)")
     _check_location_arg(args, "dm_spawn")
+    actor = _tag_arg(args, "actor_tag", "dm_spawn") or ""
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
     try:
         row_id = _bridge_enqueue_id("spawn", {
-            "actor_tag": args.get("actor_tag", ""),
+            "actor_tag": actor,
             "target_tag": args.get("target_tag"),
             "location": args.get("location"),
             "param": args["resref"],
@@ -4125,7 +4156,9 @@ def tool_give(args):
     _check_resref_arg(
         args, "dm_give",
         "the item template to create on the recipient")
-    if not args.get("target_tag"):
+    target_tag = _tag_arg(args, "target_tag", "dm_give")
+    actor = _tag_arg(args, "actor_tag", "dm_give") or ""
+    if not target_tag:
         raise ToolError("dm_give needs 'target_tag' (recipient "
                         "creature tag, or PC name - PCs do not "
                         "resolve by tag server-side)")
@@ -4137,15 +4170,17 @@ def tool_give(args):
         raise ToolError("dm_give 'stack' must be an integer "
                         "between 1 and 100")
     return _bridge_enqueue("give", {
-        "actor_tag": args.get("actor_tag", ""),
-        "target_tag": args["target_tag"],
+        "actor_tag": actor,
+        "target_tag": target_tag,
         "message": str(stack),
         "param": args["resref"],
     })
 
 
 def tool_freeze(args):
-    if not args.get("target_tag"):
+    target_tag = _tag_arg(args, "target_tag", "dm_freeze")
+    actor = _tag_arg(args, "actor_tag", "dm_freeze") or ""
+    if not target_tag:
         raise ToolError("dm_freeze needs 'target_tag'")
     # Param is the duration contract: empty/omitted = indefinite,
     # '0' = unfreeze, positive number = seconds. Anything else
@@ -4167,8 +4202,8 @@ def tool_freeze(args):
                 "seconds (the consumer refuses any other "
                 f"duration outright); got {param!r}")
     return _bridge_enqueue("freeze", {
-        "actor_tag": args.get("actor_tag", ""),
-        "target_tag": args["target_tag"],
+        "actor_tag": actor,
+        "target_tag": target_tag,
         "param": args.get("param"),
     })
 
@@ -4199,12 +4234,14 @@ def _check_nth_arg(args, tool):
 
 
 def tool_inspect(args):
-    if not args.get("target_tag"):
+    target_tag = _tag_arg(args, "target_tag", "dm_inspect")
+    actor = _tag_arg(args, "actor_tag", "dm_inspect") or ""
+    if not target_tag:
         raise ToolError("dm_inspect needs 'target_tag'")
     param = _check_nth_arg(args, "dm_inspect")
     return _bridge_enqueue("inspect", {
-        "actor_tag": args.get("actor_tag", ""),
-        "target_tag": args["target_tag"],
+        "actor_tag": actor,
+        "target_tag": target_tag,
         "param": param,
     })
 
