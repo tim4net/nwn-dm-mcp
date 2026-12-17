@@ -339,10 +339,22 @@ def _has_duplicate_done_field(result):
 # absent-oid None shape when it was not. The row must
 # carry exactly the oid: labels the slot consumed
 # (one in its slot, or none for older consumers).
-def _has_unconsumed_oid_label(result, match):
-    consumed = 1 if match.group("oid") is not None else 0
-    seen = len(re.findall(r"\boid:", result))
+# nth= has the same hole one field later: the
+# duplicate-field check refuses a second nth=, but a
+# single nth= before the done marker fell outside
+# the span and dropped to the absent-nth None shape
+# though the row carries an index outside its slot
+# after pos=/tag=. Same rule: exactly the nth=
+# labels the slot consumed.
+def _has_unconsumed_label(result, match, label, group):
+    consumed = 1 if match.group(group) is not None else 0
+    seen = len(re.findall(r"\b" + re.escape(label), result))
     return seen != consumed
+
+
+def _has_unconsumed_slot_label(result, match):
+    return (_has_unconsumed_label(result, match, "oid:", "oid")
+            or _has_unconsumed_label(result, match, "nth=", "nth"))
 
 
 def _parse_inspect_result_str(result):
@@ -354,7 +366,7 @@ def _parse_inspect_result_str(result):
     # decimal digits covers int32).
     m2 = _INSPECT_DONE_RE.search(result)
     if m2 is not None and (_has_duplicate_done_field(result)
-                           or _has_unconsumed_oid_label(result, m2)):
+                           or _has_unconsumed_slot_label(result, m2)):
         return None
     if m2 is not None:
         return {
@@ -371,7 +383,7 @@ def _parse_inspect_result_str(result):
         }
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None and (_has_duplicate_done_field(result)
-                           or _has_unconsumed_oid_label(result, m3)):
+                           or _has_unconsumed_slot_label(result, m3)):
         return None
     if m3 is not None:
         return {
