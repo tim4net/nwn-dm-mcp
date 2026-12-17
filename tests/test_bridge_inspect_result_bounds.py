@@ -109,13 +109,41 @@ def test_giant_token_does_not_backtrack_quadratically():
         t0 = time.time()
         assert p(evil) is None
         assert time.time() - t0 < 0.25
-    # The area form matches a giant tag (nth is optional);
-    # it must still do so in linear time, not backtrack.
+    # The area form refuses a giant tag (nth is optional);
+    # it must do so in linear time, not backtrack.
     t0 = time.time()
-    r = p("done: inspect type=area oid:1a tag=" +
-          "a" * 8000 + " junk")
-    assert r["oid"] == 0x1A
+    assert p("done: inspect type=area oid:1a tag=" +
+             "a" * 8000 + " junk") is None
     assert time.time() - t0 < 0.25
+
+
+def test_giant_area_tag_refused_all_forms():
+    # The tag/area/loc token was unbounded within the
+    # 8192 result cap: an 8000-char tag parsed as a live
+    # area_tag in every form. A real area tag is a short
+    # toolset identifier; 64 chars is the cap, past it
+    # the row is malformed, not a live witness.
+    tag64 = "a" * 64
+    tag65 = "a" * 65
+    r = p(f"done: inspect type=area oid:1a tag={tag64} nth=0")
+    assert r["area_tag"] == tag64
+    assert p(f"done: inspect type=area oid:1a tag={tag65} "
+             "nth=0") is None
+    r = p(f"done: inspect type=creature oid:1a area={tag64} "
+          "pos=(1,2,3)")
+    assert r["area_tag"] == tag64
+    assert p(f"done: inspect type=creature oid:1a "
+             f"area={tag65} pos=(1,2,3)") is None
+    r = p(f"oid:1a loc:{tag64}:1:2:3 nth:0")
+    assert r["area_tag"] == tag64
+    assert p(f"oid:1a loc:{tag65}:1:2:3 nth:0") is None
+    # The pinned giant case, every form.
+    giant = "a" * 8000
+    assert p(f"done: inspect type=area oid:1a tag={giant}") \
+        is None
+    assert p(f"done: inspect type=creature oid:1a "
+             f"area={giant} pos=(1,2,3)") is None
+    assert p(f"oid:1a loc:{giant}:1:2:3") is None
 
 
 if __name__ == "__main__":
@@ -126,4 +154,5 @@ if __name__ == "__main__":
     test_nth_and_type_must_fit_int32()
     test_result_scan_is_bounded()
     test_giant_token_does_not_backtrack_quadratically()
+    test_giant_area_tag_refused_all_forms()
     print("test_bridge_inspect_result_bounds: OK")

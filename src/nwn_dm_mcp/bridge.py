@@ -93,6 +93,12 @@ _INSPECT_AREA_RE = re.compile(
 # it. Past-cap rows are malformed, not live witnesses.
 MAX_INSPECT_RESULT_CHARS = 8192
 
+# An NWN area tag is a short toolset identifier (the
+# longest live example is 22 chars); a tag approaching
+# the 8192 result cap is consumer garbage, not a live
+# witness, and must not ride into area_tag unbounded.
+MAX_AREA_TAG_CHARS = 64
+
 _INT32_MIN = -2**31
 _INT32_MAX = 2**31 - 1
 
@@ -143,6 +149,21 @@ def _bounded_coord(text):
     return value
 
 
+def _bounded_area_tag(text):
+    """Area tag from an inspect payload, refusing an
+    overlong tag: the tag/area/loc token was unbounded
+    within the 8192 result cap, so an 8000-char tag
+    parsed as a live area_tag. Empty stays None (the
+    older-consumer omission shape)."""
+    if not text:
+        return None
+    if len(text) > MAX_AREA_TAG_CHARS:
+        raise ValueError(
+            f"area tag over {MAX_AREA_TAG_CHARS} chars: "
+            f"{text[:24]!r}...")
+    return text
+
+
 def parse_inspect_result(result):
     """Parse a bridge inspect/spawn RESULT payload.
 
@@ -177,8 +198,8 @@ def parse_inspect_result(result):
     try:
         return _parse_inspect_result_str(result)
     except ValueError:
-        # Overlong/non-finite numeric field: malformed
-        # payload, not a live witness.
+        # Overlong/non-finite field: malformed payload,
+        # not a live witness.
         return None
 
 
@@ -195,7 +216,7 @@ def _parse_inspect_result_str(result):
             "oid": (_bounded_int(m2.group("oid"), 16, 8)
                     if m2.group("oid") is not None else None),
             "type": m2.group("type"),
-            "area_tag": m2.group("area") or None,
+            "area_tag": _bounded_area_tag(m2.group("area")),
             "position": (_bounded_coord(m2.group("x")),
                          _bounded_coord(m2.group("y")),
                          _bounded_coord(m2.group("z"))),
@@ -209,7 +230,7 @@ def _parse_inspect_result_str(result):
             "oid": (_bounded_int(m3.group("oid"), 16, 8)
                     if m3.group("oid") is not None else None),
             "type": "area",
-            "area_tag": m3.group("tag") or None,
+            "area_tag": _bounded_area_tag(m3.group("tag")),
             "position": None,
             "nth": (_bounded_int(m3.group("nth"), 10, 10, 0, _INT32_MAX)
                     if m3.group("nth") is not None
@@ -228,7 +249,7 @@ def _parse_inspect_result_str(result):
         "type": (_bounded_int(m.group("type"), 10, 10,
                               _INT32_MIN, _INT32_MAX)
                  if m.group("type") is not None else None),
-        "area_tag": m.group("area") or None,
+        "area_tag": _bounded_area_tag(m.group("area")),
         "position": pos,
         "nth": (_bounded_int(m.group("nth"), 10, 10, 0, _INT32_MAX)
                 if m.group("nth") is not None else None),
