@@ -68,6 +68,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 POLL_TICK_S = 0.1
 
+# A /call body is one tool name plus its args object - a few
+# KB at the outside. The cap refuses a declared length the
+# handler would otherwise park a thread (and buffer) on.
+MAX_CALL_BODY_BYTES = 1024 * 1024
+
 
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
@@ -90,8 +95,14 @@ def read_events(path, since):
             ev = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(ev, dict):
+            # A valid-JSON non-object line (123, "x", [..],
+            # null, true) crashed ev.get with AttributeError,
+            # taking /events and /health down with it instead
+            # of being skipped like a mid-write line.
+            continue
         seq = ev.get("seq")
-        if not isinstance(seq, int):
+        if not isinstance(seq, int) or isinstance(seq, bool):
             continue
         if seq > last:
             last = seq
@@ -156,6 +167,12 @@ def make_handler(seat, events_file, driver_config=None,
                     # length parked the handler thread
                     # instead of refusing the request.
                     raise ValueError("negative length")
+                if length > MAX_CALL_BODY_BYTES:
+                    # Same park, other direction: an
+                    # unbounded declared length made
+                    # rfile.read(length) wait on (and
+                    # buffer) a body no tool call needs.
+                    raise ValueError("body too large")
                 body = json.loads(
                     self.rfile.read(length).decode("utf-8"))
                 if not isinstance(body, dict):
