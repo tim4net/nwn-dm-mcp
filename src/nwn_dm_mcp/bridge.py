@@ -84,17 +84,32 @@ _INSPECT_RESULT_RE = re.compile(
 # each backtrack step fails the lookahead in O(1) and the
 # refusal is linear. Fields are space-separated in every
 # documented consumer form, so the anchor costs nothing.
+# The (?!\s+oid:) guard on the optional oid field is
+# the done-form half of the RESULT-form fix above:
+# without it a present-but-malformed oid (oid:1aXYZ)
+# fell out of its optional group, the area hunt skipped
+# over it, and the row parsed with oid silently None.
+# With the guard, an oid label that is present must
+# parse whole or the done form does not match (and the
+# done-marker refusal in _parse_inspect_result_str
+# keeps the RESULT pattern from presenting the oid
+# alone); an absent oid (older consumers) still yields
+# None. The (?=\s|$) after pos=(...) likewise refuses
+# a pos token with junk glued to its closing paren.
 _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)(?=\s|$)"
-    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$))?"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
+    r"|(?!\s+oid:))"
     r".*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
+    r"(?=\s|$)"
     r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
 
 _INSPECT_AREA_RE = re.compile(
     r"done: inspect type=area"
-    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$))?"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
+    r"|(?!\s+oid:))"
     r"\s+tag=(?P<tag>\S+)(?=\s|$)"
     r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
 
@@ -270,6 +285,17 @@ def _parse_inspect_result_str(result):
                     if m3.group("nth") is not None
                     else None),
         }
+    if "done: inspect" in result:
+        # A done-form row whose fields are present but
+        # malformed (pos with two coords, a missing
+        # area/tag, a malformed oid) matched neither
+        # done form above. Falling through to the
+        # RESULT pattern presented its oid: field alone
+        # as an oid-only partial witness - the exact
+        # drop the done-first order exists to prevent.
+        # Refuse the row instead; RESULT rows never
+        # carry the done marker.
+        return None
     m = _INSPECT_RESULT_RE.search(result)
     if m is None:
         return None
