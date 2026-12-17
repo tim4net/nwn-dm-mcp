@@ -108,11 +108,20 @@ _INSPECT_RESULT_RE = re.compile(
 # negative-lookahead alternative succeeds only when no
 # nth= label exists in the tail at all (older consumers
 # still yield None, trailing fields included).
+# The area hunt is tempered the same way: a plain .*?
+# skipped a first area= label that did not lead
+# straight to pos= and presented a later area= instead
+# (area=First area=Second pos=(1,2,3) presented
+# area_tag Second), witnessing a location the first
+# area field never named. The tempered hunt cannot
+# cross an area= label, so the first label must parse
+# whole (area then pos) or the done form does not
+# match and the done-marker refusal applies.
 _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)(?=\s|$)"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
     r"|(?!\s+oid:))"
-    r".*?\barea=(?P<area>\S*)"
+    r"(?:(?!\barea=).)*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
     r"(?=\s|$)"
