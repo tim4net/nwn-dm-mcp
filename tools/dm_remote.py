@@ -138,6 +138,28 @@ def _refuse_json_constant(name):
         f"non-finite JSON constant: {name!r}")
 
 
+def _valid_rpc_id(msg_id):
+    # JSON-RPC id types: string, finite number, or
+    # null. An unhashable id ([], {}) crashed
+    # dm_remote Daemon._reader at responses.get(mid)
+    # into its outer except - daemon dead, and
+    # exiting while serving - and a bool id hashed
+    # equal to response slot 1 (initialize), landing
+    # in the wrong slot. On the server any id type
+    # echoed back while tools/call executed under
+    # an id no strict client can correlate. Bool is
+    # not a JSON number; non-finite floats are
+    # already refused at parse, refused here too
+    # for direct callers.
+    if msg_id is None or isinstance(msg_id, str):
+        return True
+    return isinstance(msg_id, (int, float)) \
+        and not isinstance(msg_id, bool) \
+        and msg_id == msg_id \
+        and msg_id not in (float("inf"),
+                           float("-inf"))
+
+
 class DriverError(Exception):
     pass
 
@@ -282,6 +304,14 @@ class Daemon:
                     # killed the seat driver.
                     continue
                 mid = msg.get("id")
+                if not _valid_rpc_id(mid):
+                    # Unhashable/bool reply id: skip
+                    # the line like a malformed one
+                    # instead of crashing responses.get
+                    # into the outer except (daemon
+                    # dead + exit while serving), or
+                    # landing bool True in slot 1.
+                    continue
                 with self.lock:
                     slot = self.responses.get(mid)
                 if slot is not None:
@@ -306,6 +336,10 @@ class Daemon:
                 "rpc message must be a JSON object")
         if self.dead:
             raise DriverError(self.dead)
+        if "id" in msg and not _valid_rpc_id(msg["id"]):
+            raise DriverError(
+                "rpc id must be a string, number, "
+                "or null")
         data = (json.dumps(msg) + "\n").encode()
         if not wait:
             with self.wlock:
@@ -316,6 +350,13 @@ class Daemon:
         event = threading.Event()
         buf = []
         with self.lock:
+            if mid in self.responses:
+                # Reusing an in-flight id overwrote
+                # the first caller response slot,
+                # stranding it until timeout even
+                # though its reply arrived.
+                raise DriverError(
+                    f"rpc id {mid!r} already in flight")
             self.responses[mid] = (event, buf)
         try:
             with self.wlock:
