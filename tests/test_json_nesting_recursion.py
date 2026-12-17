@@ -190,7 +190,8 @@ def test_reader_nested_line():
     daemon = dm_remote.Daemon({})
     event = threading.Event()
     buf = []
-    daemon.responses[7] = (event, buf)
+    daemon.responses[
+        dm_remote._rpc_slot_key(7)] = (event, buf)
     good = json.dumps(
         {"jsonrpc": "2.0", "id": 7,
          "result": {}}).encode() + b"\n"

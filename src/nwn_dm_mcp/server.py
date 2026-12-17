@@ -6413,14 +6413,27 @@ def _finite_json_float(text):
     # daemon reply re-dumps as invalid JSON for
     # every strict reader. Refuse at parse, as a
     # ValueError, landing in the parse-error shape
-    # each site already produces (#107). Finite
-    # floats, however large (1e308), parse as
-    # before; per-verb validators still bound them.
+    # each site already produces (#107). The mirror
+    # case underflows: 1e-999 silently becomes 0.0,
+    # so a nonzero value reads back as exact zero
+    # (a zero id, a zero argument) with no signal.
+    # Refuse a nonzero mantissa that rounds to
+    # zero; true zeros (0.0, -0.0, 0e-999) and
+    # tiny-but-representable values (5e-324,
+    # 1e-320) parse as before, as do finite floats
+    # however large (1e308); per-verb validators
+    # still bound them.
     out = float(text)
     if out != out or out in (float("inf"),
                              float("-inf")):
         raise ValueError(
             f"non-finite JSON number: {text!r}")
+    if out == 0.0:
+        mantissa = text.lower().split("e", 1)[0]
+        if any(c in "123456789" for c in mantissa):
+            raise ValueError(
+                f"JSON number underflows to zero: "
+                f"{text!r}")
     return out
 
 
@@ -6444,9 +6457,17 @@ def _valid_rpc_id(msg_id):
     # an id no strict client can correlate. Bool is
     # not a JSON number; non-finite floats are
     # already refused at parse, refused here too
-    # for direct callers.
-    if msg_id is None or isinstance(msg_id, str):
+    # for direct callers. A lone-surrogate string
+    # id (an unpaired JSON escape) echoed back as
+    # a surrogate escape no strict UTF-8 reader can
+    # decode, and crashed .encode() on the HTTP
+    # transport; a surrogate PAIR decodes to one
+    # codepoint above the range and stays legal.
+    if msg_id is None:
         return True
+    if isinstance(msg_id, str):
+        return not any(0xD800 <= ord(c) <= 0xDFFF
+                       for c in msg_id)
     return isinstance(msg_id, (int, float)) \
         and not isinstance(msg_id, bool) \
         and msg_id == msg_id \
@@ -6482,6 +6503,15 @@ def _handle(msg):
     if params is None:
         params = {}
     if not _valid_rpc_id(msg_id):
+        if isinstance(method, str) and (
+                method == "initialized"
+                or method.startswith("notifications/")):
+            # A notification gets no reply, not even
+            # an error: a malformed id stapled to
+            # one is dropped silently instead of
+            # answering a peer that is not listening
+            # for a response. Nothing dispatches.
+            return None
         return {"jsonrpc": "2.0", "id": None,
                 "error": {"code": -32600,
                           "message": "invalid request: "

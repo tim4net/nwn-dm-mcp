@@ -117,7 +117,8 @@ def test_reader_bad_id_line_skipped():
     daemon = dm_remote.Daemon({})
     event = threading.Event()
     buf = []
-    daemon.responses[7] = (event, buf)
+    daemon.responses[
+        dm_remote._rpc_slot_key(7)] = (event, buf)
     lines = [
         b'{"jsonrpc": "2.0", "id": [],'
         b' "result": {"forged": true}}\n',
@@ -152,7 +153,8 @@ def test_request_bad_and_duplicate_id():
     # first caller response slot.
     event = threading.Event()
     buf = []
-    daemon.responses[9] = (event, buf)
+    daemon.responses[
+        dm_remote._rpc_slot_key(9)] = (event, buf)
     try:
         daemon.request({"jsonrpc": "2.0", "id": 9,
                         "method": "ping"})
@@ -160,11 +162,13 @@ def test_request_bad_and_duplicate_id():
         pass
     else:
         raise AssertionError("duplicate id accepted")
-    assert daemon.responses[9] == (event, buf)
+    assert daemon.responses[
+        dm_remote._rpc_slot_key(9)] == (event, buf)
 
 
 def test_client_bad_id_op():
-    daemon = dm_remote.Daemon({})
+    # ping reads cfg["state_dir"] for the heartbeat.
+    daemon = dm_remote.Daemon({"state_dir": "/tmp"})
     for raw, want in (
             (b'{"op": "rpc", "message":'
              b' {"jsonrpc": "2.0", "id": [],'

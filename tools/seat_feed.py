@@ -112,14 +112,27 @@ def _finite_json_float(text):
     # daemon reply re-dumps as invalid JSON for
     # every strict reader. Refuse at parse, as a
     # ValueError, landing in the parse-error shape
-    # each site already produces (#107). Finite
-    # floats, however large (1e308), parse as
-    # before; per-verb validators still bound them.
+    # each site already produces (#107). The mirror
+    # case underflows: 1e-999 silently becomes 0.0,
+    # so a nonzero value reads back as exact zero
+    # (a zero id, a zero argument) with no signal.
+    # Refuse a nonzero mantissa that rounds to
+    # zero; true zeros (0.0, -0.0, 0e-999) and
+    # tiny-but-representable values (5e-324,
+    # 1e-320) parse as before, as do finite floats
+    # however large (1e308); per-verb validators
+    # still bound them.
     out = float(text)
     if out != out or out in (float("inf"),
                              float("-inf")):
         raise ValueError(
             f"non-finite JSON number: {text!r}")
+    if out == 0.0:
+        mantissa = text.lower().split("e", 1)[0]
+        if any(c in "123456789" for c in mantissa):
+            raise ValueError(
+                f"JSON number underflows to zero: "
+                f"{text!r}")
     return out
 
 
