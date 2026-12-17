@@ -117,24 +117,36 @@ _INSPECT_RESULT_RE = re.compile(
 # cross an area= label, so the first label must parse
 # whole (area then pos) or the done form does not
 # match and the done-marker refusal applies.
+# The hunts are tempered against oid: for the same
+# reason: they crossed a second oid: label in the hunt
+# region and dropped it (oid:1a oid:2b area= presented
+# oid 0x1a, first-wins), and the nth hunt crossed an
+# oid: label after pos=/tag= - outside its documented
+# slot right after type= - dropping it to None, the
+# absent-oid shape. oid is the identity the row
+# witnesses, so a present oid label the slot did not
+# consume refuses the row. The no-nth alternative
+# likewise succeeds only when the tail carries neither
+# nth= nor oid:, or a misplaced oid with no nth after
+# it would still drop to None.
 _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)(?=\s|$)"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
     r"|(?!\s+oid:))"
-    r"(?:(?!\barea=).)*?\barea=(?P<area>\S*)"
+    r"(?:(?!\barea=|\boid:).)*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
     r"(?=\s|$)"
-    r"(?:(?:(?!\bnth=).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
-    r"|(?!(?:(?!\bnth=).)*\bnth=))")
+    r"(?:(?:(?!\bnth=|\boid:).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
+    r"|(?!(?:(?!\bnth=|\boid:).)*(?:\bnth=|\boid:)))")
 
 _INSPECT_AREA_RE = re.compile(
     r"done: inspect type=area"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
     r"|(?!\s+oid:))"
     r"\s+tag=(?P<tag>\S+)(?=\s|$)"
-    r"(?:(?:(?!\bnth=).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
-    r"|(?!(?:(?!\bnth=).)*\bnth=))")
+    r"(?:(?:(?!\bnth=|\boid:).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
+    r"|(?!(?:(?!\bnth=|\boid:).)*(?:\bnth=|\boid:)))")
 
 # A legal inspect row is a few hundred chars (name=
 # included). The result column is consumer-written free
