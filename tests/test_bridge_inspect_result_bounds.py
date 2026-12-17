@@ -323,6 +323,43 @@ def test_done_area_hunt_does_not_skip_first_label():
     assert r["area_tag"] == "Hall" and r["nth"] == 0
 
 
+def test_done_hunts_do_not_cross_oid_label():
+    # The done/area hunts were tempered against area= and
+    # nth= but not oid:: a second oid: label in the hunt
+    # region was crossed and dropped (oid:1a oid:2b area=A
+    # presented oid 0x1a, first-wins), and an oid: label
+    # after pos=/tag= - outside its documented slot right
+    # after type= - was crossed by the nth hunt and dropped
+    # to None, the absent-oid shape older consumers use.
+    # oid is the identity the row witnesses, so a present
+    # oid label the slot did not consume must refuse the
+    # row, never pose as absent or first-wins.
+    assert p("done: inspect type=creature oid:1a oid:2b "
+             "area=A pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=creature area=A "
+             "pos=(1,2,3) oid:2b nth=0") is None
+    assert p("done: inspect type=creature area=A "
+             "pos=(1,2,3) oid:2b") is None
+    assert p("done: inspect type=area tag=A oid:2b "
+             "nth=0") is None
+    assert p("done: inspect type=area tag=A oid:2b") \
+        is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "oid:2b nth=0") is None
+    # Single oid in its slot, and absent oid (older
+    # consumers), still parse in both forms.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) nth=0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("done: inspect type=creature tag=x area=A "
+          "pos=(1,2,3) hp=5/5")
+    assert r["oid"] is None and r["nth"] is None
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["oid"] == 0x1A
+    r = p("done: inspect type=area tag=A creatures=3")
+    assert r["oid"] is None and r["nth"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -337,4 +374,5 @@ if __name__ == "__main__":
     test_malformed_result_tokens_refused_not_truncated()
     test_malformed_done_form_refused_not_partial()
     test_done_area_hunt_does_not_skip_first_label()
+    test_done_hunts_do_not_cross_oid_label()
     print("test_bridge_inspect_result_bounds: OK")
