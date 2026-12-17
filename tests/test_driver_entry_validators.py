@@ -310,8 +310,9 @@ def test_dm_remote():
         dm_remote._rpc_slot_key(7)] = (event, buf)
 
     class FakeProc:
-        stdout = [b"[1, 2]\n", b'"x"\n',
-                  b'{"id": 7, "result": {}}\n']
+        stdout = io.BytesIO(
+            b"[1, 2]\n" b'"x"\n'
+            b'{"id": 7, "result": {}}\n')
 
     d2.proc = FakeProc()
     d2._reader()

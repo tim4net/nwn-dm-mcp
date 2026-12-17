@@ -233,7 +233,7 @@ def test_send_op_nonfinite_reply():
 
 class FakeProc:
     def __init__(self, lines):
-        self.stdout = lines
+        self.stdout = io.BytesIO(b"".join(lines))
 
 
 def test_reader_nonfinite_line():

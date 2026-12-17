@@ -63,7 +63,10 @@ def test_slot_key_distinct():
 
 class FakeProc:
     def __init__(self, lines=()):
-        self.stdout = list(lines)
+        # Real proc.stdout is a buffered binary
+        # stream; the reader caps lines via
+        # readline, so the fake is one too.
+        self.stdout = io.BytesIO(b"".join(lines))
         self.stdin = io.BytesIO()
 
 

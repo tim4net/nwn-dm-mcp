@@ -183,7 +183,7 @@ def test_send_op_nested_reply():
 
 class FakeProc:
     def __init__(self, lines):
-        self.stdout = lines
+        self.stdout = io.BytesIO(b"".join(lines))
 
 
 def test_reader_nested_line():
