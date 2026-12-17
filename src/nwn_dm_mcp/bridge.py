@@ -300,6 +300,29 @@ def parse_inspect_result(result):
         return None
 
 
+# Duplicate identity/position/index labels in a done/
+# area row parsed first-wins: tag=First tag=Second
+# presented First, a second pos= was crossed by the
+# nth hunt and dropped, and a trailing second nth=
+# was ignored past the match. Each label names which
+# object or place the row witnessed, so two values
+# for one field make the row ambiguous - refuse it
+# rather than present the first. Single labels in
+# any documented order, and absent labels (older
+# consumers), are unaffected.
+_DONE_FIELD_LABELS = ("tag=", "area=", "pos=", "nth=")
+
+
+def _has_duplicate_done_field(result):
+    for label in _DONE_FIELD_LABELS:
+        seen = 0
+        for _ in re.finditer(r"\b" + label, result):
+            seen += 1
+            if seen > 1:
+                return True
+    return False
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -308,6 +331,8 @@ def _parse_inspect_result_str(result):
     # digits); type/nth are small ints (<=10 significant
     # decimal digits covers int32).
     m2 = _INSPECT_DONE_RE.search(result)
+    if m2 is not None and _has_duplicate_done_field(result):
+        return None
     if m2 is not None:
         return {
             "oid": (_bounded_int(m2.group("oid"), 16, 8)
@@ -322,6 +347,8 @@ def _parse_inspect_result_str(result):
                     else None),
         }
     m3 = _INSPECT_AREA_RE.search(result)
+    if m3 is not None and _has_duplicate_done_field(result):
+        return None
     if m3 is not None:
         return {
             "oid": (_bounded_int(m3.group("oid"), 16, 8)
