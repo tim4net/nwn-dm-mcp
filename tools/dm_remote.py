@@ -443,7 +443,20 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
         s.close()
     if not data:
         raise DriverError("daemon sent no reply")
-    resp = json.loads(data.decode())
+    try:
+        resp = json.loads(data.decode())
+    except ValueError as e:
+        # An invalid-JSON or invalid-UTF-8 reply raised
+        # bare JSONDecodeError / UnicodeDecodeError.
+        # Both are ValueError subclasses, so main()
+        # caught them as the caller's own bad JSON
+        # instead of a malformed daemon reply, and
+        # callers written against the DriverError
+        # contract (seat_feed call_driver) got the
+        # bare error. Same malformed-reply family as
+        # the non-object refusal below.
+        raise DriverError(
+            f"malformed driver response: {e}")
     if not isinstance(resp, dict):
         # Every daemon reply is an object (a result
         # envelope or {"driver_error": ...}); a
