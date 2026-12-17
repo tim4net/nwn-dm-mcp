@@ -74,6 +74,27 @@ POLL_TICK_S = 0.1
 MAX_CALL_BODY_BYTES = 1024 * 1024
 
 
+def _no_dup_object(pairs):
+    # Duplicate JSON keys: plain json.loads keeps the
+    # LAST value silently, so {"tool": "player_say",
+    # "tool": "player_disconnect"} executed the
+    # second tool while anything reading the first
+    # value saw a chat, and a duplicated event "seq"
+    # rewound/fast-forwarded the feed cursor. An
+    # escaped spelling ("\u0074ool") decodes to the
+    # same key, so a text scan cannot catch it.
+    # Refuse as a parse error - the /call 400 and the
+    # read_events skip malformed JSON already gets
+    # (#107). Same key in sibling objects is legal.
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(
+                f"duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
     (events, last_seq). A missing or partially written file
@@ -92,7 +113,8 @@ def read_events(path, since):
         if not line:
             continue
         try:
-            ev = json.loads(line)
+            ev = json.loads(
+                line, object_pairs_hook=_no_dup_object)
         except (ValueError, RecursionError):
             # A deeply nested line raises RecursionError,
             # not ValueError: uncaught it poisoned the
@@ -192,7 +214,8 @@ def make_handler(seat, events_file, driver_config=None,
                     # buffer) a body no tool call needs.
                     raise ValueError("body too large")
                 body = json.loads(
-                    self.rfile.read(length).decode("utf-8"))
+                    self.rfile.read(length).decode("utf-8"),
+                    object_pairs_hook=_no_dup_object)
                 if not isinstance(body, dict):
                     # A valid-JSON non-object body crashed
                     # body["tool"] with a bare TypeError
