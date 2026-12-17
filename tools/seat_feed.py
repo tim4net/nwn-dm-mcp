@@ -197,6 +197,27 @@ def _declared_body(headers):
                    "Content-Length", []))
 
 
+def _safe_echo(value):
+    # Exception/tool echoes: /call replies quote the
+    # tool name, the driver exception, and the tool
+    # text verbatim, so a lone-surrogate string in any
+    # of them put a surrogate escape on the wire that
+    # no strict reader can decode (server.py _text,
+    # same fix). Walk the reply shape and replace
+    # each unpaired surrogate with U+FFFD; valid
+    # Unicode echoes exactly as before (#107).
+    if isinstance(value, str):
+        return "".join(
+            "\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c
+            for c in value)
+    if isinstance(value, dict):
+        return {_safe_echo(k): _safe_echo(v)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_safe_echo(v) for v in value]
+    return value
+
+
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
     (events, last_seq). A missing or partially written file
@@ -272,8 +293,21 @@ def make_handler(seat, events_file, driver_config=None,
         def log_message(self, *args):
             pass
 
+        def send_error(self, code, message=None,
+                       explain=None):
+            # Unimplemented methods land here via the
+            # stdlib 501 path, which sends Connection:
+            # close but never sets close_connection, so
+            # a kept-alive connection parsed the unread
+            # body as the next request (server.py, same
+            # fix). Every send_error reply is terminal
+            # for this connection (#107).
+            self.close_connection = True
+            super().send_error(code, message, explain)
+
         def _json(self, code, obj):
-            raw = json.dumps(obj).encode("utf-8")
+            raw = json.dumps(
+                _safe_echo(obj)).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(raw)))
@@ -300,7 +334,13 @@ def make_handler(seat, events_file, driver_config=None,
                              "for this seat"})
                 return
             try:
-                if self.headers.get("Transfer-Encoding"):
+                if self.headers.get_all(
+                        "Transfer-Encoding", []):
+                    # Any Transfer-Encoding header refuses,
+                    # empty or duplicate included: get()
+                    # returns the FIRST, so an empty first
+                    # header hid a second "chunked"
+                    # (server.py, same fix, #107).
                     # Chunked bodies are not read here;
                     # with no Content-Length they already
                     # failed as parse errors with the

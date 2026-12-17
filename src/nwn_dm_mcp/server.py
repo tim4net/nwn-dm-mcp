@@ -154,6 +154,16 @@ def _seat_events_line(se):
 
 
 def _text(s, is_error=False):
+    # Tool/exception text is the last echo surface the
+    # envelope fix (#190) did not cover: a handler
+    # raising with a client string in the message, or
+    # returning game text carrying one, put a lone-
+    # surrogate escape on the wire that no strict
+    # reader can decode. Sanitize at this choke point
+    # (_safe_echo is defined with the envelope code
+    # below; resolved at call time) (#107).
+    if isinstance(s, str):
+        s = _safe_echo(s)
     return {"content": [{"type": "text", "text": s}],
             "isError": is_error}
 
@@ -6717,6 +6727,20 @@ def run_http(bind: str, port: int) -> int:
             print(f"nwn-dm-mcp http: {fmt % args}",
                   file=sys.stderr)
 
+        def send_error(self, code, message=None,
+                       explain=None):
+            # Unimplemented methods (PUT, DELETE, ...)
+            # land here via the stdlib 501 path, which
+            # sends a Connection: close header but never
+            # sets close_connection - so on HTTP/1.1 the
+            # unread request body stayed in the stream
+            # and parsed as the next request, the #191
+            # poisoning one route over. Every send_error
+            # reply is terminal for this connection
+            # (#107).
+            self.close_connection = True
+            super().send_error(code, message, explain)
+
         def _authorized(self):
             auth = self.headers.get("Authorization") or ""
             if not auth.startswith("Bearer "):
@@ -6756,9 +6780,16 @@ def run_http(bind: str, port: int) -> int:
                 self._send_json(401, {"error": "unauthorized"})
                 return
             try:
-                if self.headers.get("Transfer-Encoding"):
-                    # Chunked bodies are not read here; they
-                    # already failed as parse errors, with
+                if self.headers.get_all(
+                        "Transfer-Encoding", []):
+                    # Any Transfer-Encoding header refuses,
+                    # empty or duplicate included: get()
+                    # returns the FIRST, so an empty first
+                    # header hid a second "chunked" and the
+                    # chunk framing was read as the body
+                    # (#107). Chunked bodies are not read
+                    # here; they already failed as parse
+                    # errors, with
                     # the chunk bytes left to poison the
                     # kept-alive connection. Refuse up
                     # front instead.
@@ -6817,7 +6848,8 @@ def run_http(bind: str, port: int) -> int:
                             else None,
                             "error": {"code": -32603,
                                       "message":
-                                          f"internal error: {e}"}}
+                                          "internal error: "
+                                          f"{_safe_echo(str(e))}"}}
             if resp is None:  # notification: accepted, no body
                 self.send_response(202)
                 self.send_header("Content-Length", "0")
@@ -6914,7 +6946,8 @@ def run_stdio() -> int:
                             if isinstance(msg, dict)
                             else None,
                     "error": {"code": -32603,
-                              "message": f"internal error: {e}"}}
+                              "message": "internal error: "
+                              f"{_safe_echo(str(e))}"}}
         if resp is not None:
             out.write(json.dumps(resp) + "\n")
             out.flush()

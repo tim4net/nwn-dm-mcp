@@ -15,8 +15,8 @@ is corruption by definition.
 
 _inflate_announced now refuses, counting z_errors and
 emitting nothing, when the announcement exceeds
-MAX_Z_BUNDLE_BYTES (1 MiB, the transport cap used in
-server.py; live bundles are single-digit KiB), when the
+MAX_Z_BUNDLE_BYTES (0xFFFF, the u16 reframed-length
+field; live bundles are single-digit KiB), when the
 inflated length differs from the announcement, or when
 output/trailing bytes remain unconsumed. Exact-size
 bundles inflate exactly as before on both forms.
