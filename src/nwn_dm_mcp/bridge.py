@@ -347,6 +347,20 @@ def _parse_inspect_result_str(result):
     m = _INSPECT_RESULT_RE.search(result)
     if m is None:
         return None
+    # The RESULT pattern is sequential with optional
+    # fields, so a duplicate or out-of-order label fell
+    # outside the match and dropped silently, presenting
+    # a partial witness (oid:1a oid:2b ... presented oid
+    # alone; nth:0 nth:3 presented nth 0) - the RESULT-
+    # form twin of the done-form hunt tempering above.
+    # Any field label outside the consumed span is a
+    # field the row carries that the parse did not
+    # consume, so refuse the row. Labels inside the span
+    # are the consumed fields themselves (an area tag
+    # spelling a label, loc:type:1:2:3, stays legal).
+    outside = result[:m.start()] + result[m.end():]
+    if re.search(r"\b(?:oid|type|loc|nth):", outside):
+        return None
     pos = None
     if m.group("x") is not None:
         pos = (_bounded_coord(m.group("x")),

@@ -360,6 +360,38 @@ def test_done_hunts_do_not_cross_oid_label():
     assert r["oid"] is None and r["nth"] is None
 
 
+def test_result_duplicate_or_misplaced_labels_refused():
+    # The RESULT pattern is sequential with optional
+    # fields, so a duplicate or out-of-order label fell
+    # outside the match and dropped silently: the row
+    # presented a partial witness (oid alone, or oid+type
+    # with loc/nth dropped, or nth:0 over a later nth:3),
+    # misattributing which object/place it witnessed.
+    # A field label the match did not consume refuses
+    # the row; this is the RESULT-form twin of the
+    # done-form hunt tempering.
+    assert p("oid:1a oid:2b type:1 loc:A:1:2:3 nth:0") is None
+    assert p("oid:XYZ oid:1a") is None
+    assert p("RESULT:oid:1a RESULT:oid:2b") is None
+    assert p("oid:1a type:1 type:2 loc:A:1:2:3 nth:0") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 loc:B:4:5:6 nth:0") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 nth:3") is None
+    # Out of documented order: present but unconsumed.
+    assert p("oid:1a loc:A:1:2:3 type:1 nth:0") is None
+    assert p("oid:1a nth:0 type:1 loc:A:1:2:3") is None
+    assert p("type:1 oid:1a") is None
+    # Legit rows still parse, including an area tag that
+    # spells a field label (inside the consumed loc:
+    # field, not a second label) and absent optional
+    # fields (older consumers).
+    r = p("RESULT:oid:1a type:1 loc:A:1:2:3 nth:0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("oid:1a loc:type:1:2:3")
+    assert r["area_tag"] == "type" and r["position"] == (1.0, 2.0, 3.0)
+    r = p("oid:1a")
+    assert r["oid"] == 0x1A and r["type"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -375,4 +407,5 @@ if __name__ == "__main__":
     test_malformed_done_form_refused_not_partial()
     test_done_area_hunt_does_not_skip_first_label()
     test_done_hunts_do_not_cross_oid_label()
+    test_result_duplicate_or_misplaced_labels_refused()
     print("test_bridge_inspect_result_bounds: OK")
