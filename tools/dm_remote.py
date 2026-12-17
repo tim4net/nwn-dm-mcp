@@ -220,6 +220,39 @@ def _read_line_capped(sock, cap):
     return data
 
 
+def _read_server_line(stream, cap):
+    """One newline-terminated line from the server
+    process stdout, at most cap content bytes, or
+    None at EOF. The daemon reader iterated
+    proc.stdout unbounded, so a server (or SSH
+    wrapper) streaming bytes without a newline grew
+    the daemon buffer without limit and parked the
+    reader behind a line that never ends - every
+    reply queued after it unread, the caller timing
+    out on a call that executed. That was the one
+    line read the socket caps above (#180) and the
+    server stdio cap (#181) did not cover. An
+    over-cap line is drained to its newline in
+    bounded chunks and refused with ValueError, so
+    the stream stays in sync for the next reply
+    instead of buffering without bound (server.py
+    _read_stdio_line, same shape) (#107)."""
+    line = stream.readline(cap + 2)
+    if not line:
+        return None
+    content = line[:-1] if line.endswith(b"\n") else line
+    if content.endswith(b"\r"):
+        content = content[:-1]
+    if len(content) <= cap:
+        return line
+    if not line.endswith(b"\n"):
+        while True:
+            chunk = stream.readline(65536)
+            if not chunk or chunk.endswith(b"\n"):
+                break
+    raise ValueError(f"server line exceeds {cap} bytes")
+
+
 def load_config(path):
     path = os.path.expanduser(path)
     try:
@@ -317,7 +350,21 @@ class Daemon:
 
     def _reader(self):
         try:
-            for raw in self.proc.stdout:
+            while True:
+                try:
+                    raw = _read_server_line(
+                        self.proc.stdout,
+                        MAX_REPLY_LINE_BYTES)
+                except ValueError:
+                    # Over-cap line: drained and
+                    # refused like a malformed one,
+                    # never buffered whole and never
+                    # fatal to the reader - the next
+                    # reply still lands in its slot.
+                    self.last_rx = time.time()
+                    continue
+                if raw is None:
+                    break
                 self.last_rx = time.time()
                 line = raw.strip()
                 if not line:

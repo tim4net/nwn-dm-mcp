@@ -28,6 +28,7 @@ reply line; Daemon.request refuses such an id
 Run: python3 tests/test_rpc_id_validators.py
 """
 import importlib.util
+import io
 import json
 import os
 import socket
@@ -110,7 +111,7 @@ def test_server_bad_id_refused():
 
 class FakeProc:
     def __init__(self, lines):
-        self.stdout = lines
+        self.stdout = io.BytesIO(b"".join(lines))
 
 
 def test_reader_bad_id_line_skipped():
