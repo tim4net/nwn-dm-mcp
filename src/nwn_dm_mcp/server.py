@@ -6321,6 +6321,13 @@ _ARG_ALIASES = {"player_resolve_tag": {"target_tag"}}
 # tool calls against them.
 _HANDLE_LOCK = threading.Lock()
 
+# Cap on an HTTP request body, matching seat_feed's /call cap
+# (tools/seat_feed.py MAX_CALL_BODY_BYTES). A JSON-RPC request
+# is one method plus arguments - a few KB at the outside; the
+# cap exists so a declared length cannot park a handler thread
+# (and buffer) on a body no legal request needs (#107).
+MAX_HTTP_BODY_BYTES = 1024 * 1024
+
 
 # ------------------------------------------------------------------ JSON-RPC
 
@@ -6481,16 +6488,49 @@ def run_http(bind: str, port: int) -> int:
 
         def do_POST(self):
             if self.path not in ("/", "/mcp"):
+                # The body is never read on a refusal; close
+                # so unread bytes cannot be parsed as the
+                # next request on a kept-alive connection.
+                self.close_connection = True
                 self._send_json(404, {"error": "not found"})
                 return
             if not self._authorized():
+                self.close_connection = True
                 self._send_json(401, {"error": "unauthorized"})
                 return
             try:
+                if self.headers.get("Transfer-Encoding"):
+                    # Chunked bodies are not read here; they
+                    # already failed as parse errors, with
+                    # the chunk bytes left to poison the
+                    # kept-alive connection. Refuse up
+                    # front instead.
+                    raise ValueError("transfer encoding")
                 length = int(self.headers.get("Content-Length")
                              or 0)
+                if length < 0 or \
+                        length > MAX_HTTP_BODY_BYTES:
+                    # Refuse before any body read: an
+                    # unbounded declared length made
+                    # rfile.read(length) park the handler
+                    # thread (and buffer) on a body no
+                    # JSON-RPC request needs, and a
+                    # negative/invalid length fell through
+                    # to a parse error with the real body
+                    # left unread on the connection. Same
+                    # 400/-32700 shape those cases already
+                    # produced; the connection closes so
+                    # the unread body cannot poison the
+                    # next request (seat_feed /call cap,
+                    # PR #177, one layer in).
+                    raise ValueError("body length")
             except ValueError:
-                length = 0
+                self.close_connection = True
+                self._send_json(400, {
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700,
+                              "message": "parse error"}})
+                return
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 msg = json.loads(raw.decode("utf-8"))
