@@ -476,6 +476,45 @@ def test_done_nth_before_area_refused_not_dropped():
     assert r["nth"] is None
 
 
+def test_done_oid_outside_match_span_refused():
+    # The oid hunt tempering only guards labels inside
+    # the match span: an oid: label after nth= (past the
+    # end of the match) or before the done marker was
+    # dropped silently. With a slot oid present that is
+    # first-wins over a second identity (nth=0 oid:2b
+    # presented oid 0x1a); with the slot absent it drops
+    # to None, the absent-oid shape older consumers use,
+    # though the row carries an identity outside its
+    # documented slot right after type=. The duplicate-
+    # field check counts type/tag/area/pos/nth over the
+    # whole row but never counted oid:. Any oid: label
+    # the slot did not consume refuses the row.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 oid:2b") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 oid:2b") is None
+    assert p("done: inspect type=creature tag=x area=A "
+             "pos=(1,2,3) nth=0 oid:2b") is None
+    assert p("done: inspect type=area tag=A nth=0 "
+             "oid:2b") is None
+    assert p("oid:2b done: inspect type=creature "
+             "oid:1a area=A pos=(1,2,3) nth=0") is None
+    assert p("oid:2b done: inspect type=creature "
+             "area=A pos=(1,2,3) nth=0") is None
+    # Single oid in its slot, and absent oid (older
+    # consumers), still parse in both forms.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("done: inspect type=creature tag=x area=A "
+          "pos=(1,2,3) hp=5/5")
+    assert r["oid"] is None and r["nth"] is None
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["oid"] == 0x1A
+    r = p("done: inspect type=area tag=A creatures=3")
+    assert r["oid"] is None and r["nth"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -495,4 +534,5 @@ if __name__ == "__main__":
     test_done_duplicate_fields_refused_not_first_wins()
     test_done_duplicate_type_refused_not_first_wins()
     test_done_nth_before_area_refused_not_dropped()
+    test_done_oid_outside_match_span_refused()
     print("test_bridge_inspect_result_bounds: OK")

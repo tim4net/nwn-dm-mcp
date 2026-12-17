@@ -331,6 +331,20 @@ def _has_duplicate_done_field(result):
     return False
 
 
+# The hunt tempering guards oid: labels inside the
+# match span, but a label after nth= (past the end of
+# the match) or before the done marker fell outside
+# the span and dropped silently: first-wins over a
+# second identity when the slot was filled, and the
+# absent-oid None shape when it was not. The row must
+# carry exactly the oid: labels the slot consumed
+# (one in its slot, or none for older consumers).
+def _has_unconsumed_oid_label(result, match):
+    consumed = 1 if match.group("oid") is not None else 0
+    seen = len(re.findall(r"\boid:", result))
+    return seen != consumed
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -339,7 +353,8 @@ def _parse_inspect_result_str(result):
     # digits); type/nth are small ints (<=10 significant
     # decimal digits covers int32).
     m2 = _INSPECT_DONE_RE.search(result)
-    if m2 is not None and _has_duplicate_done_field(result):
+    if m2 is not None and (_has_duplicate_done_field(result)
+                           or _has_unconsumed_oid_label(result, m2)):
         return None
     if m2 is not None:
         return {
@@ -355,7 +370,8 @@ def _parse_inspect_result_str(result):
                     else None),
         }
     m3 = _INSPECT_AREA_RE.search(result)
-    if m3 is not None and _has_duplicate_done_field(result):
+    if m3 is not None and (_has_duplicate_done_field(result)
+                           or _has_unconsumed_oid_label(result, m3)):
         return None
     if m3 is not None:
         return {
