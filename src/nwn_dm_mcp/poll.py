@@ -57,7 +57,19 @@ def parse_bner(packet: bytes):
     """BNER: 'BNER' + 0x55 + u32 LE name length + server name."""
     if len(packet) < 9 or packet[:4] != b"BNER":
         return None
+    if packet[4] != 0x55:
+        # The marker byte is part of the documented layout;
+        # without it this is not a BNER name record, and its
+        # payload must not pose as the server name (nor earn
+        # the BNXI that poll_server aims at the responder).
+        return None
     n = struct.unpack_from("<I", packet, 5)[0]
+    if n > 255:
+        # Real BNER packets are ~30 B and every length-
+        # prefixed poll field caps at 255; an unbounded u32
+        # let a lying datagram present a ~64 KiB run as the
+        # server name.
+        return None
     if 9 + n > len(packet):
         # Declared name length overruns the datagram: refuse
         # rather than present a truncated name as the server
