@@ -53,7 +53,15 @@ import json
 import os
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
+
+# In-memory mirror bound: the JSONL file is the durable
+# stream, so the mirror only needs the recent tail (tests
+# and diagnostics). Unbounded, a long-lived seat retained
+# every event it ever emitted - a second, ever-growing
+# copy of the file in RAM (#107).
+MAX_MEMORY_EVENTS = 1000
 
 # Channels that reach only their addressee(s) by construction.
 # A tell is delivered to its target alone; a server tell is
@@ -138,6 +146,8 @@ class EventSink:
     line, flushes, and swallows every error - the hold loop
     must never die because the events file did. With path
     None the sink keeps events in memory only (tests).
+    The in-memory mirror is bounded (MAX_MEMORY_EVENTS,
+    recent tail); the file keeps the full stream.
     """
 
     def __init__(self, path=None):
@@ -146,7 +156,9 @@ class EventSink:
         self._seq = 0
         self.emitted = 0
         self.dropped = 0
-        self.events = []          # memory mode / test mirror
+        # Memory mode / test mirror, bounded to the recent
+        # tail; seq/emitted still count every event.
+        self.events = deque(maxlen=MAX_MEMORY_EVENTS)
         if self.path:
             try:
                 os.makedirs(os.path.dirname(self.path) or ".",
