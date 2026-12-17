@@ -148,9 +148,11 @@ def _configure_seat_events(session, prefix, args, seat_default,
 def _seat_events_line(se):
     dropped = f", {se['dropped']} dropped" if se["dropped"] \
         else ""
+    evicted = f", {se['evicted']} mirror-evicted" \
+        if se.get("evicted") else ""
     return (f"Seat events: {se['file']} "
             f"(last seq {se['last_seq']}, "
-            f"{se['emitted']} emitted{dropped})")
+            f"{se['emitted']} emitted{dropped}{evicted})")
 
 
 def _text(s, is_error=False):
