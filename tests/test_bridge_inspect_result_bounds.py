@@ -298,6 +298,31 @@ def test_malformed_done_form_refused_not_partial():
     assert r["oid"] == 0x1A and r["nth"] == 0
 
 
+def test_done_area_hunt_does_not_skip_first_label():
+    # The done-form area hunt was a plain .*? before
+    # area=: a first area= label that did not lead
+    # straight to pos= was skipped and a later area=
+    # presented instead (area=First area=Second
+    # pos=(1,2,3) presented area_tag Second), so the
+    # row witnessed a location its first area field
+    # never named - the same skip-a-malformed-first-
+    # label drop the nth hunt refuses. The first
+    # area= label must parse whole (area then pos)
+    # or the row is refused.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=First area=Second pos=(1,2,3) "
+             "nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=First junk area=Second pos=(1,2,3) "
+             "nth=0") is None
+    # Single area label with fields before it (the
+    # documented tag/name/resref run) still parses.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob resref=commoner003 area=Hall "
+          "pos=(1,2,3) nth=0")
+    assert r["area_tag"] == "Hall" and r["nth"] == 0
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -311,4 +336,5 @@ if __name__ == "__main__":
     test_giant_inspect_type_refused()
     test_malformed_result_tokens_refused_not_truncated()
     test_malformed_done_form_refused_not_partial()
+    test_done_area_hunt_does_not_skip_first_label()
     print("test_bridge_inspect_result_bounds: OK")
