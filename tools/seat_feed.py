@@ -160,6 +160,19 @@ def make_handler(seat, events_file, driver_config=None,
                              "for this seat"})
                 return
             try:
+                if self.headers.get("Transfer-Encoding"):
+                    # Chunked bodies are not read here;
+                    # with no Content-Length they already
+                    # failed as parse errors with the
+                    # chunk bytes left unread, and with
+                    # one the handler read chunk framing
+                    # as the body. Refuse up front
+                    # instead (server.py HTTP transport,
+                    # PR #178, one layer out); close so
+                    # the unread bytes cannot be parsed
+                    # as the next request.
+                    self.close_connection = True
+                    raise ValueError("transfer encoding")
                 length = int(
                     self.headers.get("Content-Length") or 0)
                 if length < 0:
