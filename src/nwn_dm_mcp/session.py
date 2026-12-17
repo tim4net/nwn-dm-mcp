@@ -153,6 +153,20 @@ class SessionError(Exception):
     """A session operation failed; message is safe to show."""
 
 
+def _check_encodable_text(text, what):
+    """Refuse text no UTF-8 encoder accepts (lone
+    surrogates from an unpaired JSON escape) as a
+    SessionError at the call site, instead of a bare
+    UnicodeEncodeError in a builder - or worse, in
+    the hold loop, where it disconnected the seat."""
+    try:
+        text.encode("utf-8")
+    except (UnicodeEncodeError, AttributeError) as e:
+        raise SessionError(
+            f"{what} must be valid Unicode text "
+            f"(no lone surrogates), got {text!r}") from e
+
+
 def iter_message_kinds(payload: bytes):
     """Yield (dir, major, minor) for each message in a frame
     payload. Messages are [dir][major][minor][u32 LE length] +
@@ -2836,6 +2850,12 @@ class DMSession:
     # ------------------------------------------------------------ actions
 
     def say(self, text: str):
+        # A lone surrogate (JSON escape with no
+        # partner) queued here detonated in the
+        # hold loop encode and disconnected the
+        # seat. Refuse before queueing, while the
+        # caller can still be told.
+        _check_encodable_text(text, "chat text")
         with self._state_lock:
             if self.state != "in-world":
                 raise SessionError(
@@ -3365,6 +3385,7 @@ class PlayerSession(DMSession):
         """Send party chat (wire (9, 6)). Only party members
         receive it - a member's session recording the message
         (party_snapshot) witnesses the formed party."""
+        _check_encodable_text(text, "party chat text")
         self._check_in_world("send party chat")
         self._raw_queue.put(build_party_chat(text))
 
@@ -3383,6 +3404,7 @@ class PlayerSession(DMSession):
         further) AND echoes it back to the sender with the
         full-form tail - the echo is the seat's only wire
         source of its own position (perception_snapshot)."""
+        _check_encodable_text(text, "shout text")
         self._check_in_world("shout")
         self._raw_queue.put(build_chat_shout(text))
 
@@ -3394,6 +3416,7 @@ class PlayerSession(DMSession):
         has the full wire story). Live-verified 2026-12-03
         on the spike: the target seat's census records the
         tell and the server logs CHAT [ch 4]."""
+        _check_encodable_text(text, "tell text")
         self._check_in_world("send a tell")
         self._raw_queue.put(build_chat_tell(player_id, text))
 
