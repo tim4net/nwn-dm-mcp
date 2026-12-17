@@ -584,6 +584,46 @@ def test_area_form_area_pos_labels_refused_not_dropped():
     assert r["position"] == (1.0, 2.0, 3.0)
 
 
+def test_cross_form_nth_label_refused_not_dropped():
+    # nth is spelled nth= in the done/area forms and
+    # nth: in the RESULT form, but each form only
+    # guarded its own spelling: a cross-form label
+    # dropped silently - nth:5 on a done/area row
+    # presented nth None (or first-wins over nth=0),
+    # and nth=5 on a RESULT row presented nth None
+    # (or first-wins over nth:0). nth is the
+    # duplicate-tag index, so a dropped cross-form
+    # index misattributes which object the row
+    # witnessed. Neither form ever consumes the other
+    # spelling, so any cross-form label refuses.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth:5") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 nth:5") is None
+    assert p("nth:5 done: inspect type=creature oid:1a "
+             "tag=x area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth:5") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 nth:5") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth=5") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "nth=5") is None
+    assert p("nth=5 oid:1a type:1 loc:A:1:2:3") is None
+    assert p("oid:1a nth=5") is None
+    # Each form with its own spelling, and absent nth
+    # (older consumers), still parse.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=A pos=(1,2,3) nth=5")
+    assert r["nth"] == 5
+    r = p("done: inspect type=area oid:1a tag=A nth=5")
+    assert r["nth"] == 5
+    r = p("oid:1a type:1 loc:A:1:2:3 nth:5")
+    assert r["nth"] == 5
+    r = p("oid:1a type:1 loc:A:1:2:3")
+    assert r["nth"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -606,4 +646,5 @@ if __name__ == "__main__":
     test_done_oid_outside_match_span_refused()
     test_done_nth_outside_match_span_refused()
     test_area_form_area_pos_labels_refused_not_dropped()
+    test_cross_form_nth_label_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
