@@ -47,6 +47,30 @@ def test_bner_zero_length_ok():
     assert poll.parse_bner(bner_declared(0, b"")) == ""
 
 
+def test_bner_wrong_marker_refused():
+    # Layout is BNER + 0x55 + u32 length + name. Any other
+    # marker byte is not a BNER name record, yet the name was
+    # presented as server_name - and poll_server then aims
+    # BNXI (account + public_id) at that responder.
+    for marker in (b"\x00", b"\x54", b"\xff"):
+        pkt = b"BNER" + marker + struct.pack("<I", 4) + b"Real"
+        assert poll.parse_bner(pkt) is None, marker
+
+
+def test_bner_giant_name_refused():
+    # The u32 length was unbounded short of the datagram:
+    # a lying reply could present a ~64 KiB run as the
+    # server name. Real BNER packets are ~30 B and every
+    # length-prefixed poll field caps at 255; bound the
+    # name the same way. Exactly 255 still parses.
+    assert poll.parse_bner(
+        bner_declared(255, b"R" * 255)) == "R" * 255
+    assert poll.parse_bner(
+        bner_declared(256, b"R" * 256)) is None
+    assert poll.parse_bner(
+        bner_declared(60000, b"R" * 60000)) is None
+
+
 def test_bnxi_module_exact_length_ok():
     info = poll.parse_bnxi_reply(bnxr_declared(4, b"Mod1"))
     assert info["module"] == "Mod1", info
@@ -126,6 +150,8 @@ def main():
     test_bner_exact_length_ok()
     test_bner_overrun_refused()
     test_bner_zero_length_ok()
+    test_bner_wrong_marker_refused()
+    test_bner_giant_name_refused()
     test_bnxi_module_exact_length_ok()
     test_bnxi_module_overrun_refused()
     test_bnxi_module_missing_record_refused()
