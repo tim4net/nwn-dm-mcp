@@ -549,6 +549,41 @@ def test_done_nth_outside_match_span_refused():
     assert r["oid"] is None and r["nth"] is None
 
 
+def test_area_form_area_pos_labels_refused_not_dropped():
+    # The area form carries no position: area_tag comes
+    # from tag= and position is None. But an area= or
+    # pos= label on an area row was crossed by the nth
+    # hunt (or sat before the done marker / past nth=)
+    # and dropped silently, presenting position None
+    # though the row carries a place. Worse, tag= plus
+    # a full area=/pos= tail matched the creature done
+    # form first, presenting the tail area and dropping
+    # tag= - witnessing a different area than the row
+    # named. Any area=/pos= label on an area-form row
+    # refuses it; neither label is ever consumed there.
+    assert p("done: inspect type=area oid:1a tag=A "
+             "area=B") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "pos=(1,2,3)") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "area=B pos=(1,2,3)") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 area=B pos=(1,2,3)") is None
+    assert p("area=B done: inspect type=area oid:1a "
+             "tag=A") is None
+    assert p("pos=(1,2,3) done: inspect type=area "
+             "oid:1a tag=A") is None
+    # Legit area rows, and creature rows carrying their
+    # documented area=/pos=, still parse.
+    r = p("done: inspect type=area oid:1a tag=A "
+          "creatures=3 nth=0")
+    assert r["area_tag"] == "A" and r["position"] is None
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=A pos=(1,2,3) nth=0")
+    assert r["area_tag"] == "A"
+    assert r["position"] == (1.0, 2.0, 3.0)
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -570,4 +605,5 @@ if __name__ == "__main__":
     test_done_nth_before_area_refused_not_dropped()
     test_done_oid_outside_match_span_refused()
     test_done_nth_outside_match_span_refused()
+    test_area_form_area_pos_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
