@@ -274,6 +274,98 @@ def wait_own_surface(feed, stage_wait, poll_interval):
         time.sleep(poll_interval)
 
 
+# Feed reply cap: a /call reply is tool text, given the
+# same 16 MiB headroom dm_remote gives daemon replies
+# (MAX_REPLY_LINE_BYTES). The read was unbounded, so a
+# wedged or wrong endpoint at --feed could stream bytes
+# until this witness process ran out of memory instead
+# of failing the leg (#107).
+MAX_FEED_REPLY_BYTES = 16 * 1024 * 1024
+
+
+def _no_dup_object(pairs):
+    # Duplicate JSON keys: plain json.loads keeps the
+    # LAST value silently, so a reply spelling
+    # {"text": "FAILED", "is_error": true,
+    #  "text": "all good", "is_error": false}
+    # witnessed a failed leg as a success - the exact
+    # false-PASS this script exists to refuse. Every
+    # other peer parse site (server.py, seat_feed,
+    # dm_remote) already refuses duplicates; this was
+    # the one site left plain. Same key in sibling
+    # objects is legal (#107).
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(
+                f"duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _finite_json_float(text):
+    # Non-finite JSON numbers (NaN / Infinity / 1e999)
+    # and nonzero underflow to zero (1e-999), refused
+    # at parse like the other peer sites (#107).
+    out = float(text)
+    if out != out or out in (float("inf"),
+                             float("-inf")):
+        raise ValueError(
+            f"non-finite JSON number: {text!r}")
+    if out == 0.0:
+        mantissa = text.lower().split("e", 1)[0]
+        if any(c in "123456789" for c in mantissa):
+            raise ValueError(
+                f"JSON number underflows to zero: "
+                f"{text!r}")
+    return out
+
+
+def _refuse_json_constant(name):
+    raise ValueError(
+        f"non-finite JSON constant: {name!r}")
+
+
+def parse_feed_reply(raw):
+    """Strict seat_feed /call reply -> (text, is_error).
+
+    seat_feed always answers {"ok", "tool", "text": str,
+    "is_error": bool}; anything else is a wrong or
+    wedged endpoint, and witnessing legs off it could
+    PASS on evidence no seat produced. Refuse loudly
+    (SystemExit, the allowlist shape) instead: a
+    non-object reply crashed .get with a bare
+    AttributeError, a non-str text flowed into the
+    perception regexes, is_error "false" coerced
+    truthy, and a lone-surrogate text crashed the
+    first print/encode downstream (#107).
+    """
+    try:
+        out = json.loads(
+            raw,
+            object_pairs_hook=_no_dup_object,
+            parse_float=_finite_json_float,
+            parse_constant=_refuse_json_constant)
+    except (ValueError, RecursionError) as e:
+        raise SystemExit(
+            f"REFUSED: malformed feed reply: {e}")
+    if not isinstance(out, dict):
+        raise SystemExit(
+            "REFUSED: feed reply is not a JSON object")
+    text = out.get("text")
+    is_error = out.get("is_error")
+    if not isinstance(text, str) or \
+            any(0xD800 <= ord(c) <= 0xDFFF
+                for c in text):
+        raise SystemExit(
+            "REFUSED: feed reply text is not a "
+            "surrogate-free string")
+    if not isinstance(is_error, bool):
+        raise SystemExit(
+            "REFUSED: feed reply is_error is not a bool")
+    return text, is_error
+
+
 class Feed:
     def __init__(self, base):
         self.base = base.rstrip("/")
@@ -287,8 +379,13 @@ class Feed:
             data=json.dumps({"tool": tool, "args": args or {}}).encode(),
             headers={"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=180) as r:
-            out = json.loads(r.read())
-        return out.get("text", ""), bool(out.get("is_error"))
+            raw = r.read(MAX_FEED_REPLY_BYTES + 1)
+        if len(raw) > MAX_FEED_REPLY_BYTES:
+            raise SystemExit(
+                f"REFUSED: feed reply over "
+                f"{MAX_FEED_REPLY_BYTES} bytes; not "
+                "witnessing a leg off an unbounded reply")
+        return parse_feed_reply(raw)
 
 
 def check(name, ok, evidence, row):
