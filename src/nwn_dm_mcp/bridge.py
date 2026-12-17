@@ -26,6 +26,7 @@ Row contract (mirrors the in-module queue exactly):
     result      TEXT  outcome / refusal reason (consumer-written)
     sent_at     TEXT  completion time (consumer-written)
 """
+import math
 import os
 import re
 import sqlite3
@@ -77,6 +78,40 @@ _INSPECT_AREA_RE = re.compile(
     r"(?:.*?\bnth=(?P<nth>\d+))?")
 
 
+def _bounded_int(text, base, max_significant):
+    """int(text, base) with a significant-digit cap.
+
+    The result column is consumer-written free text: an
+    unbounded digit run past Python's 4300-digit conversion
+    limit raised a bare ValueError out of the parse (and a
+    merely huge run built a giant int no NWN field can
+    hold). Leading zeros are free; more than
+    max_significant significant digits is malformed."""
+    digits = text.lstrip("-+").lstrip("0") or "0"
+    if len(digits) > max_significant:
+        raise ValueError(
+            f"integer field over {max_significant} "
+            f"significant digits: {text[:24]!r}...")
+    # Convert the stripped digits, not text: the 4300-digit
+    # limit counts leading zeros too.
+    value = int(digits, base)
+    return -value if text.startswith("-") else value
+
+
+def _bounded_coord(text):
+    """float(text) for a loc/pos coordinate, refusing
+    overlong text and non-finite results: a 400-digit
+    coordinate parsed to inf and was reported as a live
+    position."""
+    if len(text) > 32:
+        raise ValueError(
+            f"coordinate over 32 chars: {text[:24]!r}...")
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"non-finite coordinate: {text!r}")
+    return value
+
+
 def parse_inspect_result(result):
     """Parse a bridge inspect/spawn RESULT payload.
 
@@ -101,34 +136,49 @@ def parse_inspect_result(result):
     or None, "nth": int or None}, or None when the
     payload is neither form (a refusal reason, an
     empty result, garbage)."""
-    if not result:
+    # The result column is consumer-written and SQLite
+    # typing is flexible: a non-str value (int/blob row)
+    # crashed the regex search with a bare TypeError.
+    if not isinstance(result, str) or not result:
         return None
+    try:
+        return _parse_inspect_result_str(result)
+    except ValueError:
+        # Overlong/non-finite numeric field: malformed
+        # payload, not a live witness.
+        return None
+
+
+def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
     # area/position/nth the done form carries.
+    # oid is a 32-bit object id (<=8 significant hex
+    # digits); type/nth are small ints (<=10 significant
+    # decimal digits covers int32).
     m2 = _INSPECT_DONE_RE.search(result)
     if m2 is not None:
         return {
-            "oid": (int(m2.group("oid"), 16)
+            "oid": (_bounded_int(m2.group("oid"), 16, 8)
                     if m2.group("oid") is not None else None),
             "type": m2.group("type"),
             "area_tag": m2.group("area") or None,
-            "position": (float(m2.group("x")),
-                         float(m2.group("y")),
-                         float(m2.group("z"))),
-            "nth": (int(m2.group("nth"))
+            "position": (_bounded_coord(m2.group("x")),
+                         _bounded_coord(m2.group("y")),
+                         _bounded_coord(m2.group("z"))),
+            "nth": (_bounded_int(m2.group("nth"), 10, 10)
                     if m2.group("nth") is not None
                     else None),
         }
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None:
         return {
-            "oid": (int(m3.group("oid"), 16)
+            "oid": (_bounded_int(m3.group("oid"), 16, 8)
                     if m3.group("oid") is not None else None),
             "type": "area",
             "area_tag": m3.group("tag") or None,
             "position": None,
-            "nth": (int(m3.group("nth"))
+            "nth": (_bounded_int(m3.group("nth"), 10, 10)
                     if m3.group("nth") is not None
                     else None),
         }
@@ -137,15 +187,16 @@ def parse_inspect_result(result):
         return None
     pos = None
     if m.group("x") is not None:
-        pos = (float(m.group("x")), float(m.group("y")),
-               float(m.group("z")))
+        pos = (_bounded_coord(m.group("x")),
+               _bounded_coord(m.group("y")),
+               _bounded_coord(m.group("z")))
     return {
-        "oid": int(m.group("oid"), 16),
-        "type": (int(m.group("type"))
+        "oid": _bounded_int(m.group("oid"), 16, 8),
+        "type": (_bounded_int(m.group("type"), 10, 10)
                  if m.group("type") is not None else None),
         "area_tag": m.group("area") or None,
         "position": pos,
-        "nth": (int(m.group("nth"))
+        "nth": (_bounded_int(m.group("nth"), 10, 10)
                 if m.group("nth") is not None else None),
     }
 
