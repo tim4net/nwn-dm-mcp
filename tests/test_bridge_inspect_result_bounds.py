@@ -175,6 +175,47 @@ def test_giant_inspect_type_refused():
     assert time.time() - t0 < 0.25
 
 
+def test_malformed_result_tokens_refused_not_truncated():
+    # The RESULT-form tokens had no field-boundary anchor
+    # (the done/area forms got (?=\s|$) in the scan-bound
+    # fix, this form did not): a malformed token truncated
+    # silently and the row still parsed as a live witness -
+    # oid:7ffffffeXYZ presented oid 0x7ffffffe, type:1junk
+    # presented type 1 and silently dropped loc/nth,
+    # loc ...:3junk presented position z=3.0, nth:0junk
+    # presented nth 0. A present-but-malformed field now
+    # refuses the row; absent fields (older consumers)
+    # still parse as None.
+    assert p("oid:7ffffffeXYZ type:1 loc:A:1:2:3 nth:0") \
+        is None
+    assert p("oid:abcdZZZ") is None
+    assert p("oid:1a type:1junk loc:A:1:2:3 nth:0") is None
+    assert p("oid:1a type:1 loc:A:1:2:3junk nth:0") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0junk") is None
+    assert p("oid:1a type:1 loc:A:1:2 nth:0") is None
+    assert p("oid:1a nth:-1") is None
+    # Absent optional fields still parse (older consumers).
+    r = p("RESULT:oid:0000001a")
+    assert r["oid"] == 0x1A and r["type"] is None
+    assert r["position"] is None and r["nth"] is None
+    r = p("oid:1a nth:0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    # Done/area nth had the same missing anchor: nth=5junk
+    # presented nth 5. The hunted field now drops to None
+    # (the absent-nth shape) instead of truncating.
+    r = p("done: inspect type=creature oid:1a area=A "
+          "pos=(1,2,3) nth=5junk")
+    assert r["oid"] == 0x1A and r["nth"] is None
+    r = p("done: inspect type=area oid:1a tag=A nth=0junk")
+    assert r["oid"] == 0x1A and r["nth"] is None
+    # Refusal stays linear on a giant malformed nth.
+    t0 = time.time()
+    r = p("done: inspect type=creature oid:1a area=A "
+          "pos=(1,2,3) nth=" + "9" * 8000 + "junk")
+    assert r["nth"] is None
+    assert time.time() - t0 < 0.25
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -185,4 +226,5 @@ if __name__ == "__main__":
     test_giant_token_does_not_backtrack_quadratically()
     test_giant_area_tag_refused_all_forms()
     test_giant_inspect_type_refused()
+    test_malformed_result_tokens_refused_not_truncated()
     print("test_bridge_inspect_result_bounds: OK")

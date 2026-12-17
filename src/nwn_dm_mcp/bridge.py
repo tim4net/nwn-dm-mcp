@@ -55,13 +55,25 @@ class BridgeError(Exception):
     """Bridge write failed; message is safe to show."""
 
 
+# Every token carries the (?=\s|$) field-boundary anchor
+# the done/area forms got in the scan-bound fix; this form
+# missed it, so a malformed token truncated silently and
+# the row still parsed as a live witness (oid:7ffffffeXYZ
+# presented oid 0x7ffffffe, nth:0junk presented nth 0).
+# The (?!\s+label:) alternative on each optional field is
+# the other half: anchoring alone would let a present-but-
+# malformed field (type:1junk, loc ...:3junk) fall out of
+# its optional group and silently drop, presenting the
+# rest of the row as fact. With the guard, a label that is
+# present must parse whole or the row is refused; a label
+# that is absent (older consumers) still yields None.
 _INSPECT_RESULT_RE = re.compile(
-    r"(?:RESULT:)?oid:(?P<oid>[0-9a-fA-F]+)"
-    r"(?:\s+type:(?P<type>-?\d+))?"
+    r"(?:RESULT:)?oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
+    r"(?:\s+type:(?P<type>-?\d+)(?=\s|$)|(?!\s+type:))"
     r"(?:\s+loc:(?P<area>[^:\s]*):"
     r"(?P<x>-?\d+(?:\.\d+)?):(?P<y>-?\d+(?:\.\d+)?):"
-    r"(?P<z>-?\d+(?:\.\d+)?))?"
-    r"(?:\s+nth:(?P<nth>\d+))?")
+    r"(?P<z>-?\d+(?:\.\d+)?)(?=\s|$)|(?!\s+loc:))"
+    r"(?:\s+nth:(?P<nth>\d+)(?=\s|$)|(?!\s+nth:))")
 
 # The (?=\s|$) anchors on the token groups below are load-
 # bearing, not cosmetic: an unanchored \S+ / hex token in
@@ -78,13 +90,13 @@ _INSPECT_DONE_RE = re.compile(
     r".*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
-    r"(?:.*?\bnth=(?P<nth>\d+))?")
+    r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
 
 _INSPECT_AREA_RE = re.compile(
     r"done: inspect type=area"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$))?"
     r"\s+tag=(?P<tag>\S+)(?=\s|$)"
-    r"(?:.*?\bnth=(?P<nth>\d+))?")
+    r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
 
 # A legal inspect row is a few hundred chars (name=
 # included). The result column is consumer-written free
