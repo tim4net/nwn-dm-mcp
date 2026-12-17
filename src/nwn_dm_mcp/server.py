@@ -6432,6 +6432,28 @@ def _refuse_json_constant(name):
 # ------------------------------------------------------------------ JSON-RPC
 
 
+def _valid_rpc_id(msg_id):
+    # JSON-RPC id types: string, finite number, or
+    # null. An unhashable id ([], {}) crashed
+    # dm_remote Daemon._reader at responses.get(mid)
+    # into its outer except - daemon dead, and
+    # exiting while serving - and a bool id hashed
+    # equal to response slot 1 (initialize), landing
+    # in the wrong slot. On the server any id type
+    # echoed back while tools/call executed under
+    # an id no strict client can correlate. Bool is
+    # not a JSON number; non-finite floats are
+    # already refused at parse, refused here too
+    # for direct callers.
+    if msg_id is None or isinstance(msg_id, str):
+        return True
+    return isinstance(msg_id, (int, float)) \
+        and not isinstance(msg_id, bool) \
+        and msg_id == msg_id \
+        and msg_id not in (float("inf"),
+                           float("-inf"))
+
+
 def _handle(msg):
     """Returns a response dict, or None for notifications."""
     # Envelope validators (#107): the dispatch layer
@@ -6459,6 +6481,12 @@ def _handle(msg):
     params = msg.get("params")
     if params is None:
         params = {}
+    if not _valid_rpc_id(msg_id):
+        return {"jsonrpc": "2.0", "id": None,
+                "error": {"code": -32600,
+                          "message": "invalid request: "
+                          "id must be a string, "
+                          "number, or null"}}
 
     def result(value):
         return {"jsonrpc": "2.0", "id": msg_id, "result": value}
