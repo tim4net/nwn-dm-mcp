@@ -57,6 +57,24 @@ def test_nonfinite_or_overlong_coords_refused():
              "9" * 400 + ",0,0)") is None
 
 
+def test_coord_magnitude_bounded():
+    # The 32-char coordinate cap stopped inf, but a
+    # 32-digit coordinate is finite: 1e32 parsed and was
+    # reported as a live position. An in-area NWN
+    # position is a few hundred units at most; past a
+    # generous magnitude cap the row is consumer
+    # garbage, not a live witness. Boundary still parses.
+    r = p("oid:1a loc:A:1000000:-1000000:0 nth:0")
+    assert r["position"] == (1000000.0, -1000000.0, 0.0)
+    assert p("oid:1a loc:A:" + "9" * 32 + ":0:0") is None
+    assert p("oid:1a loc:A:1000000.01:0:0") is None
+    assert p("oid:1a loc:A:0:0:-1000001") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(" + "9" * 32 + ",0,0) nth=0") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,-1000001) nth=0") is None
+
+
 def test_non_str_result_refused_not_crash():
     assert p(None) is None
     assert p("") is None
@@ -284,6 +302,7 @@ if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
     test_nonfinite_or_overlong_coords_refused()
+    test_coord_magnitude_bounded()
     test_non_str_result_refused_not_crash()
     test_nth_and_type_must_fit_int32()
     test_result_scan_is_bounded()
