@@ -183,17 +183,30 @@ def _bounded_int(text, base, max_significant,
     return value
 
 
+# An in-area NWN position is a few hundred units at
+# most (the largest area is 32 tiles of 10 units), so
+# this cap is over a thousand times any real witness.
+# The 32-char text cap alone still let a finite
+# 32-digit coordinate (1e32) parse as a live position.
+MAX_COORD_MAGNITUDE = 1_000_000
+
+
 def _bounded_coord(text):
     """float(text) for a loc/pos coordinate, refusing
-    overlong text and non-finite results: a 400-digit
-    coordinate parsed to inf and was reported as a live
-    position."""
+    overlong text, non-finite results, and absurd
+    magnitudes: a 400-digit coordinate parsed to inf
+    and a 32-digit one to 1e32, both reported as a
+    live position."""
     if len(text) > 32:
         raise ValueError(
             f"coordinate over 32 chars: {text[:24]!r}...")
     value = float(text)
     if not math.isfinite(value):
         raise ValueError(f"non-finite coordinate: {text!r}")
+    if abs(value) > MAX_COORD_MAGNITUDE:
+        raise ValueError(
+            f"coordinate magnitude over "
+            f"{MAX_COORD_MAGNITUDE}: {text[:24]!r}")
     return value
 
 
