@@ -6471,7 +6471,16 @@ def _content_length(headers):
     # shape the length cap already produces (#107).
     # A missing header stays 0 (the empty-body parse
     # error), leading zeros stay legal, and the cap
-    # check at the call site is unchanged.
+    # check at the call site is unchanged. Digit
+    # count is bounded before int(): past the Python
+    # 4300-digit conversion limit int() raised for
+    # a legal length spelled with thousands of
+    # leading zeros, and a huge length refused only
+    # by that interpreter limit (gone if the limit
+    # is raised, leaving a quadratic conversion).
+    # Strip zeros, refuse >18 significant digits in
+    # the same ValueError shape; every length the
+    # 1 MiB cap could accept converts exactly.
     values = headers.get_all("Content-Length", [])
     if len(values) > 1:
         raise ValueError("duplicate content-length")
@@ -6481,7 +6490,10 @@ def _content_length(headers):
     if not text or not text.isascii() \
             or not text.isdigit():
         raise ValueError("content-length shape")
-    return int(text)
+    digits = text.lstrip("0") or "0"
+    if len(digits) > 18:
+        raise ValueError("content-length shape")
+    return int(digits)
 
 
 def _declared_body(headers):
