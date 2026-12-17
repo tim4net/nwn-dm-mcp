@@ -82,6 +82,29 @@ MAX_REPLY_LINE_BYTES = 16 * 1024 * 1024
 CLIENT_READ_TIMEOUT = 30.0
 
 
+def _no_dup_object(pairs):
+    # Duplicate JSON keys: plain json.loads keeps the
+    # LAST value silently, so {"op": "ping", "op":
+    # "stop"} stopped the daemon while anything
+    # reading the first value saw a ping, a reply
+    # with two "id" values landed in the second
+    # slot, and a duplicated "driver_error" could
+    # hide behind a benign first spelling (an
+    # escaped key decodes to the same string, so a
+    # text scan cannot catch it). Refuse as a parse
+    # error - the reader skip, the _client
+    # driver_error, and the send_op malformed-reply
+    # DriverError malformed JSON already gets
+    # (#107). Same key in sibling objects is legal.
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(
+                f"duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
 class DriverError(Exception):
     pass
 
@@ -203,7 +226,9 @@ class Daemon:
                 if not line:
                     continue
                 try:
-                    msg = json.loads(line)
+                    msg = json.loads(
+                        line,
+                        object_pairs_hook=_no_dup_object)
                 except (ValueError, RecursionError):
                     # A deeply nested line raises
                     # RecursionError, not ValueError: it
@@ -368,7 +393,9 @@ class Daemon:
             conn.settimeout(CLIENT_READ_TIMEOUT)
             data = _read_line_capped(
                 conn, MAX_REQUEST_LINE_BYTES)
-            req = json.loads(data.decode())
+            req = json.loads(
+                data.decode(),
+                object_pairs_hook=_no_dup_object)
             if not isinstance(req, dict):
                 raise DriverError(
                     "request must be a JSON object")
@@ -452,7 +479,9 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     if not data:
         raise DriverError("daemon sent no reply")
     try:
-        resp = json.loads(data.decode())
+        resp = json.loads(
+            data.decode(),
+            object_pairs_hook=_no_dup_object)
     except (ValueError, RecursionError) as e:
         # An invalid-JSON, invalid-UTF-8, or deeply
         # nested reply raised bare JSONDecodeError /
