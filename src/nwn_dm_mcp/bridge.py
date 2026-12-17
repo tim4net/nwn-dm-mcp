@@ -309,8 +309,12 @@ def parse_inspect_result(result):
 # for one field make the row ambiguous - refuse it
 # rather than present the first. Single labels in
 # any documented order, and absent labels (older
-# consumers), are unaffected.
-_DONE_FIELD_LABELS = ("tag=", "area=", "pos=", "nth=")
+# consumers), are unaffected. type= belongs here
+# too: a second type= after the oid slot was crossed
+# by the area hunt and dropped, presenting the first
+# type (type=creature ... type=door -> creature).
+_DONE_FIELD_LABELS = ("type=", "tag=", "area=", "pos=",
+                      "nth=")
 
 
 def _has_duplicate_done_field(result):

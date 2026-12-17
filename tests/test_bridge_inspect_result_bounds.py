@@ -429,6 +429,27 @@ def test_done_duplicate_fields_refused_not_first_wins():
     assert r["area_tag"] == "A" and r["nth"] == 0
 
 
+def test_done_duplicate_type_refused_not_first_wins():
+    # type= was missing from the duplicate-field labels:
+    # a second type= after the oid slot was crossed by
+    # the area hunt and dropped, presenting the first
+    # type as fact (type=creature ... type=door
+    # presented creature). Type names what kind of
+    # object the row witnessed, so two values refuse.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "type=door area=A pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) type=door nth=0") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "type=creature nth=0") is None
+    # Single type= still parses in both forms.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=A pos=(1,2,3) nth=0")
+    assert r["type"] == "creature"
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["type"] == "area"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -446,4 +467,5 @@ if __name__ == "__main__":
     test_done_hunts_do_not_cross_oid_label()
     test_result_duplicate_or_misplaced_labels_refused()
     test_done_duplicate_fields_refused_not_first_wins()
+    test_done_duplicate_type_refused_not_first_wins()
     print("test_bridge_inspect_result_bounds: OK")
