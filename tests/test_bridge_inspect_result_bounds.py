@@ -200,19 +200,41 @@ def test_malformed_result_tokens_refused_not_truncated():
     assert r["position"] is None and r["nth"] is None
     r = p("oid:1a nth:0")
     assert r["oid"] == 0x1A and r["nth"] == 0
-    # Done/area nth had the same missing anchor: nth=5junk
-    # presented nth 5. The hunted field now drops to None
-    # (the absent-nth shape) instead of truncating.
+    # Done/area nth: nth=5junk once presented nth 5, then
+    # dropped to None (the absent-nth shape). Dropping is
+    # the same present-but-malformed silent drop the
+    # RESULT-form guard and the done-form oid guard refuse:
+    # nth is the duplicate-tag index, so a malformed one
+    # must refuse the row, not pose as an older consumer
+    # that omitted it. The hunt must also not skip a
+    # malformed first nth= and present a later one.
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=5junk") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0junk") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=abc") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=-1") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=0junk nth=3") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0junk nth=3") is None
+    # Absent nth (older consumers) still parses as None,
+    # with or without trailing fields after pos/tag.
     r = p("done: inspect type=creature oid:1a area=A "
-          "pos=(1,2,3) nth=5junk")
+          "pos=(1,2,3) hp=5/5 pc=0")
     assert r["oid"] == 0x1A and r["nth"] is None
-    r = p("done: inspect type=area oid:1a tag=A nth=0junk")
+    r = p("done: inspect type=area oid:1a tag=A "
+          "creatures=3")
     assert r["oid"] == 0x1A and r["nth"] is None
     # Refusal stays linear on a giant malformed nth.
     t0 = time.time()
-    r = p("done: inspect type=creature oid:1a area=A "
-          "pos=(1,2,3) nth=" + "9" * 8000 + "junk")
-    assert r["nth"] is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=" + "9" * 8000 + "junk") \
+        is None
     assert time.time() - t0 < 0.25
 
 
