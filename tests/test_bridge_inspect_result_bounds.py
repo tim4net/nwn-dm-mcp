@@ -216,6 +216,48 @@ def test_malformed_result_tokens_refused_not_truncated():
     assert time.time() - t0 < 0.25
 
 
+def test_malformed_done_form_refused_not_partial():
+    # The done/area forms are tried first because the
+    # RESULT pattern matches their oid: field alone and
+    # drops type/area/position/nth - but that guard only
+    # held when the done regex matched. A present-but-
+    # malformed done field (pos with two coords, a
+    # truncated pos, a missing area/tag) made the done
+    # regex fail and the RESULT pattern then presented
+    # an oid-only partial witness as a live resolve.
+    # A malformed oid: in the done form was silently
+    # skipped by the area hunt and dropped to None,
+    # presenting the rest of the row as fact. A row
+    # carrying the done-form marker must parse as a
+    # done/area row whole or be refused; absent oid
+    # (older consumers) still parses as None.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2) nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3junk) nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3)XYZ nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=area oid:1a nth=0") is None
+    assert p("done: inspect type=creature oid:1aXYZ tag=x "
+             "area=A pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=creature oid: tag=x "
+             "area=A pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=area oid:ZZ oid:1a "
+             "tag=A nth=0") is None
+    # Absent oid (older consumers) still parses.
+    r = p("done: inspect type=creature tag=x area=A "
+          "pos=(1,2,3) nth=0")
+    assert r["oid"] is None and r["area_tag"] == "A"
+    assert r["position"] == (1.0, 2.0, 3.0) and r["nth"] == 0
+    r = p("done: inspect type=area tag=A nth=0")
+    assert r["oid"] is None and r["area_tag"] == "A"
+    # Plain RESULT rows are unaffected.
+    r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -227,4 +269,5 @@ if __name__ == "__main__":
     test_giant_area_tag_refused_all_forms()
     test_giant_inspect_type_refused()
     test_malformed_result_tokens_refused_not_truncated()
+    test_malformed_done_form_refused_not_partial()
     print("test_bridge_inspect_result_bounds: OK")
