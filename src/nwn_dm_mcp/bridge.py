@@ -96,6 +96,18 @@ _INSPECT_RESULT_RE = re.compile(
 # alone); an absent oid (older consumers) still yields
 # None. The (?=\s|$) after pos=(...) likewise refuses
 # a pos token with junk glued to its closing paren.
+# The nth hunt is the same guard one field later: the
+# optional (?:.*?\bnth=...)? group dropped a present-
+# but-malformed nth (nth=5junk, nth=abc, nth=-1) to
+# None - the absent-nth shape - and skipped a malformed
+# first nth= to present a later one (nth=0junk nth=3
+# presented nth 3). nth is the duplicate-tag index, so
+# that drop misattributes which object the row witnessed.
+# The tempered hunt ((?!\bnth=).)*? cannot cross an nth=
+# label, so the first label must parse whole; the
+# negative-lookahead alternative succeeds only when no
+# nth= label exists in the tail at all (older consumers
+# still yield None, trailing fields included).
 _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)(?=\s|$)"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
@@ -104,14 +116,16 @@ _INSPECT_DONE_RE = re.compile(
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
     r"(?=\s|$)"
-    r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
+    r"(?:(?:(?!\bnth=).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
+    r"|(?!(?:(?!\bnth=).)*\bnth=))")
 
 _INSPECT_AREA_RE = re.compile(
     r"done: inspect type=area"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
     r"|(?!\s+oid:))"
     r"\s+tag=(?P<tag>\S+)(?=\s|$)"
-    r"(?:.*?\bnth=(?P<nth>\d+)(?=\s|$))?")
+    r"(?:(?:(?!\bnth=).)*?\bnth=(?P<nth>\d+)(?=\s|$)"
+    r"|(?!(?:(?!\bnth=).)*\bnth=))")
 
 # A legal inspect row is a few hundred chars (name=
 # included). The result column is consumer-written free
