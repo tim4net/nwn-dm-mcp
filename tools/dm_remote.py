@@ -122,14 +122,27 @@ def _finite_json_float(text):
     # daemon reply re-dumps as invalid JSON for
     # every strict reader. Refuse at parse, as a
     # ValueError, landing in the parse-error shape
-    # each site already produces (#107). Finite
-    # floats, however large (1e308), parse as
-    # before; per-verb validators still bound them.
+    # each site already produces (#107). The mirror
+    # case underflows: 1e-999 silently becomes 0.0,
+    # so a nonzero value reads back as exact zero
+    # (a zero id, a zero argument) with no signal.
+    # Refuse a nonzero mantissa that rounds to
+    # zero; true zeros (0.0, -0.0, 0e-999) and
+    # tiny-but-representable values (5e-324,
+    # 1e-320) parse as before, as do finite floats
+    # however large (1e308); per-verb validators
+    # still bound them.
     out = float(text)
     if out != out or out in (float("inf"),
                              float("-inf")):
         raise ValueError(
             f"non-finite JSON number: {text!r}")
+    if out == 0.0:
+        mantissa = text.lower().split("e", 1)[0]
+        if any(c in "123456789" for c in mantissa):
+            raise ValueError(
+                f"JSON number underflows to zero: "
+                f"{text!r}")
     return out
 
 
@@ -150,14 +163,43 @@ def _valid_rpc_id(msg_id):
     # an id no strict client can correlate. Bool is
     # not a JSON number; non-finite floats are
     # already refused at parse, refused here too
-    # for direct callers.
-    if msg_id is None or isinstance(msg_id, str):
+    # for direct callers. A lone-surrogate string
+    # id (an unpaired JSON escape) echoed back as
+    # a surrogate escape no strict UTF-8 reader can
+    # decode, and crashed .encode() on the HTTP
+    # transport; a surrogate PAIR decodes to one
+    # codepoint above the range and stays legal.
+    if msg_id is None:
         return True
+    if isinstance(msg_id, str):
+        return not any(0xD800 <= ord(c) <= 0xDFFF
+                       for c in msg_id)
     return isinstance(msg_id, (int, float)) \
         and not isinstance(msg_id, bool) \
         and msg_id == msg_id \
         and msg_id not in (float("inf"),
                            float("-inf"))
+
+
+def _rpc_slot_key(msg_id):
+    # Response slots keyed by the raw id aliased
+    # across JSON types Python equates: a reply
+    # with id 1.0 hashed equal to int slot 1 (the
+    # initialize request), and -0.0 to 0 / 0.0, so
+    # one caller could collect another reply.
+    # Tag the slot by JSON type instead, keeping
+    # every legal peer id (1 and 1.0 in flight at
+    # once included); repr keeps -0.0 distinct
+    # from 0.0. Callers validate the id first.
+    if isinstance(msg_id, bool):
+        return ("bool", msg_id)
+    if isinstance(msg_id, float):
+        return ("float", repr(msg_id))
+    if isinstance(msg_id, str):
+        return ("str", msg_id)
+    if msg_id is None:
+        return ("null", None)
+    return ("int", msg_id)
 
 
 class DriverError(Exception):
@@ -240,7 +282,7 @@ class Daemon:
     def __init__(self, cfg):
         self.cfg = cfg
         self.proc = None
-        self.responses = {}          # id -> (event, message)
+        self.responses = {}  # _rpc_slot_key(id) -> (event, buf)
         self.lock = threading.Lock()  # responses dict
         self.wlock = threading.Lock()  # serialize stdin writes
         self.next_id = 1000
@@ -313,7 +355,8 @@ class Daemon:
                     # landing bool True in slot 1.
                     continue
                 with self.lock:
-                    slot = self.responses.get(mid)
+                    slot = self.responses.get(
+                        _rpc_slot_key(mid))
                 if slot is not None:
                     slot[1].append(msg)
                     slot[0].set()
@@ -347,17 +390,20 @@ class Daemon:
                 self.proc.stdin.flush()
             return None
         mid = msg.get("id")
+        key = _rpc_slot_key(mid)
         event = threading.Event()
         buf = []
         with self.lock:
-            if mid in self.responses:
+            if key in self.responses:
                 # Reusing an in-flight id overwrote
                 # the first caller response slot,
                 # stranding it until timeout even
-                # though its reply arrived.
+                # though its reply arrived. The
+                # type-tagged key keeps 1 and 1.0
+                # distinct in flight, as on the wire.
                 raise DriverError(
                     f"rpc id {mid!r} already in flight")
-            self.responses[mid] = (event, buf)
+            self.responses[key] = (event, buf)
         try:
             with self.wlock:
                 self.proc.stdin.write(data)
@@ -369,7 +415,7 @@ class Daemon:
                 f"no response to {msg.get('method')} within "
                 f"{REQUEST_TIMEOUT:.0f} s")
         with self.lock:
-            self.responses.pop(mid, None)
+            self.responses.pop(key, None)
         if not buf:
             raise DriverError(self.dead or "server closed the session")
         return buf[0]
@@ -565,14 +611,16 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     except (ValueError, RecursionError) as e:
         # An invalid-JSON, invalid-UTF-8, or deeply
         # nested reply raised bare JSONDecodeError /
-        # UnicodeDecodeError / RecursionError.
-        # Both are ValueError subclasses, so main()
-        # caught them as the caller's own bad JSON
-        # instead of a malformed daemon reply, and
-        # callers written against the DriverError
-        # contract (seat_feed call_driver) got the
-        # bare error. Same malformed-reply family as
-        # the non-object refusal below.
+        # UnicodeDecodeError / RecursionError. The
+        # first two are ValueError subclasses (so
+        # main() caught them as the caller bad JSON
+        # instead of a malformed daemon reply);
+        # RecursionError is not, and escaped bare.
+        # Either way callers written against the
+        # DriverError contract (seat_feed
+        # call_driver) got the bare error. Same
+        # malformed-reply family as the non-object
+        # refusal below.
         raise DriverError(
             f"malformed driver response: {e}")
     if not isinstance(resp, dict):

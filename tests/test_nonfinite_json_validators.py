@@ -240,7 +240,8 @@ def test_reader_nonfinite_line():
     daemon = dm_remote.Daemon({})
     event = threading.Event()
     buf = []
-    daemon.responses[7] = (event, buf)
+    daemon.responses[
+        dm_remote._rpc_slot_key(7)] = (event, buf)
     bad = (b'{"jsonrpc": "2.0", "id": NaN,'
            b' "result": {"forged": true}}\n')
     good = json.dumps(

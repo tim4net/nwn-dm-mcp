@@ -306,7 +306,8 @@ def test_dm_remote():
     d2 = dm_remote.Daemon({"state_dir": "/tmp"})
     event = threading.Event()
     buf = []
-    d2.responses[7] = (event, buf)
+    d2.responses[
+        dm_remote._rpc_slot_key(7)] = (event, buf)
 
     class FakeProc:
         stdout = [b"[1, 2]\n", b'"x"\n',
