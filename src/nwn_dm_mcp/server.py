@@ -6472,6 +6472,32 @@ def _content_length(headers):
     return int(text)
 
 
+def _declared_body(headers):
+    # Unread-body keep-alive poisoning: routes that
+    # never read a request body (GET, and seat_feed
+    # early refusals) answered and kept the
+    # connection, so a declared body was left in
+    # the stream and parsed as the NEXT request -
+    # on server.py the unauthenticated GET /health
+    # was the entry, and the smuggled bytes ran as
+    # a request the pooled connection never sent,
+    # desyncing every later reply on it. The POST
+    # refusal paths already close for exactly this
+    # reason (#178/#189); the non-consuming routes
+    # did not. Close whenever a body is declared:
+    # any Transfer-Encoding header, or a
+    # Content-Length that is not plain zero
+    # (malformed and duplicate lengths count -
+    # framing nobody here will consume). A bodyless
+    # request keeps keep-alive exactly as before
+    # (#107). Same helper in server.py/seat_feed.py.
+    if headers.get_all("Transfer-Encoding", []):
+        return True
+    return any(v.strip().strip("0")
+               for v in headers.get_all(
+                   "Content-Length", []))
+
+
 # ------------------------------------------------------------------ JSON-RPC
 
 
@@ -6707,6 +6733,11 @@ def run_http(bind: str, port: int) -> int:
             self.wfile.write(body)
 
         def do_GET(self):
+            # GET never reads a body here; a declared
+            # one would parse as the next request on
+            # this kept-alive connection.
+            if _declared_body(self.headers):
+                self.close_connection = True
             if self.path == "/health":
                 self._send_json(200, {"status": "ok"})
             else:
