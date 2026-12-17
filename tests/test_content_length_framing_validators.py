@@ -68,6 +68,31 @@ def test_helper_shapes():
         assert f(headers("Content-Length: 00010")) == 10
         assert f(headers(
             "Content-Length: 1048576")) == 1048576
+        # >4300-digit spellings: int() raised past
+        # Python conversion limit even for a legal
+        # length in leading zeros, and a huge length
+        # refused only by that interpreter limit.
+        # Leading zeros of any count stay legal;
+        # >18 significant digits refuse in the same
+        # shape, pinned by message, not the limit.
+        assert f(headers(
+            "Content-Length: " + "0" * 5000)) == 0
+        assert f(headers(
+            "Content-Length: "
+            + "0" * 5000 + "10")) == 10
+        assert f(headers(
+            "Content-Length: "
+            + "9" * 18)) == 999999999999999999
+        for huge in ("9" * 19, "9" * 5000,
+                     "0" * 5000 + "9" * 19):
+            try:
+                f(headers("Content-Length: " + huge))
+            except ValueError as e:
+                assert str(e) == \
+                    "content-length shape", e
+                continue
+            raise AssertionError(
+                (mod.__name__, len(huge)))
         for bad in (
                 ("Content-Length: 2",
                  "Content-Length: 999"),
@@ -125,6 +150,21 @@ def test_server_http_framing():
         target=server.run_http,
         args=("127.0.0.1", port), daemon=True)
     t.start()
+    # Wait for the listener: connecting at once raced
+    # the bind and refused on a loaded box.
+    import time
+    for _ in range(100):
+        try:
+            code, _doc = raw(
+                port, b"GET /health HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Connection: close\r\n\r\n")
+            if code == 200:
+                break
+        except OSError:
+            time.sleep(0.05)
+    else:
+        raise AssertionError("server did not start")
     body = json.dumps(
         {"jsonrpc": "2.0", "id": 7,
          "method": "ping"}).encode("utf-8")
@@ -141,6 +181,10 @@ def test_server_http_framing():
             b"Content-Length: %d\r\n"
             % (len(body), len(body)),
             b"Content-Length: +%d\r\n" % len(body),
+            # 5000 significant digits: refused 400,
+            # not by the int conversion limit.
+            b"Content-Length: " + b"9" * 5000
+            + b"\r\n",
     ):
         code, resp = raw(
             port, base + framing + b"\r\n" + body)
@@ -193,6 +237,8 @@ def test_seat_feed_framing():
                     b"Content-Length: %d\r\n"
                     b"Content-Length: 999\r\n" % len(body),
                     b"Content-Length: +%d\r\n" % len(body),
+                    b"Content-Length: " + b"9" * 5000
+                    + b"\r\n",
             ):
                 code, doc = raw(
                     port, base + framing + b"\r\n" + body)
