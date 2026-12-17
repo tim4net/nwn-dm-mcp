@@ -49,6 +49,32 @@ def post(port, obj, token=None):
         return e.code, {}
 
 
+def raw_post(port, declared_length, body=b"", extra=b""):
+    """POST /mcp over HTTP/1.1 with a caller-chosen
+    Content-Length, which urllib will not fake. Reads to
+    EOF, so a refusal that leaves the kept-alive
+    connection open (unread body still on it) times out
+    instead of answering. Returns (status, doc)."""
+    req = (f"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+           f"Content-Type: application/json\r\n"
+           f"Authorization: Bearer {TOKEN}\r\n"
+           ).encode("utf-8") + extra + (
+           f"Content-Length: {declared_length}\r\n\r\n"
+           ).encode("utf-8") + body
+    with socket.create_connection(("127.0.0.1", port),
+                                  timeout=10) as s:
+        s.sendall(req)
+        chunks = []
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    head, _, payload = b"".join(chunks).partition(b"\r\n\r\n")
+    status = int(head.split(b" ", 2)[1])
+    return status, json.loads(payload.decode("utf-8"))
+
+
 def wait_health(port, proc, timeout=15):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -148,6 +174,43 @@ def main():
         text = resp["result"]["content"][0]["text"]
         assert "disconnected" in text, text
         print("http initialize/tools/status: PASS")
+
+        # 2b. Declared body length is refused pre-read
+        # (#107, seat_feed /call cap one layer in): over
+        # the 1 MiB cap with no body ever sent - a handler
+        # that tried to read it would park instead of
+        # answering - plus negative, non-numeric, and
+        # chunked shapes. All keep the existing
+        # 400/-32700 parse-error shape, and raw_post
+        # reading to EOF proves the connection closes so
+        # the unread body cannot poison keep-alive.
+        for declared, extra in (
+                (1024 * 1024 + 1, b""),
+                (10 ** 12, b""),
+                (-1, b""),
+                ("banana", b""),
+                (0, b"Transfer-Encoding: chunked\r\n")):
+            code, resp = raw_post(port, declared, extra=extra)
+            assert code == 400, (declared, code, resp)
+            assert resp["error"]["code"] == -32700, resp
+        # A body exactly at the cap is still a legal
+        # request (JSON plus trailing whitespace padding);
+        # it answers 200, and the server is unharmed after
+        # the refusals above.
+        body = json.dumps(
+            {"jsonrpc": "2.0", "id": 9,
+             "method": "ping"}).encode("utf-8")
+        body += b" " * (1024 * 1024 - len(body))
+        # raw_post reads to EOF; ask for close so the
+        # legal 200 does not sit on keep-alive.
+        code, resp = raw_post(
+            port, len(body), body,
+            extra=b"Connection: close\r\n")
+        assert code == 200 and resp["id"] == 9, resp
+        code, resp = post(port, {"jsonrpc": "2.0", "id": 10,
+                                 "method": "ping"}, TOKEN)
+        assert code == 200 and resp["id"] == 10, resp
+        print("http content-length cap: PASS")
 
         # 3. Port 5121 is a normal port: a connect attempt to a
         # dead target fails on the network, not on a refusal.
