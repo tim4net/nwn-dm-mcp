@@ -334,6 +334,42 @@ def test_only_wrong_magic_times_out():
         raise AssertionError("timeout not raised")
 
 
+def test_bnxr_from_other_resolved_addr_ignored():
+    # BNXI goes only to the BNER responder, so the BNXR wait is
+    # pinned to that address: a BNXR from another resolved
+    # address (second server behind the hostname, or a spoof
+    # from it) must not supply the module fields ahead of the
+    # responder own BNXR.
+    second = ("192.0.2.11", PORT)
+    queue = [
+        (bner("Real Name"), GOOD),
+        (bnxr("OtherModule", count=9), second),
+        (bnxr("RealModule", count=2), GOOD),
+    ]
+    result, fake = run_poll(queue, resolved=[GOOD, second])
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    assert result["count_byte"] == 2, result
+    assert fake.closed
+
+
+def test_only_bnxr_from_other_resolved_addr_times_out():
+    # Pinning is fail-closed: if only the other resolved address
+    # sends a BNXR, the poll times out rather than reporting
+    # that server module as the responder.
+    second = ("192.0.2.11", PORT)
+    queue = [
+        (bner("Real Name"), GOOD),
+        (bnxr("OtherModule"), second),
+    ]
+    try:
+        run_poll(queue, resolved=[GOOD, second])
+    except real_socket.timeout:
+        pass
+    else:
+        raise AssertionError("timeout not raised")
+
+
 def main():
     test_spoofed_replies_ignored_both_phases()
     test_only_spoofed_replies_time_out()
@@ -347,6 +383,8 @@ def main():
     test_duplicate_bner_not_consumed_as_bnxi_reply()
     test_wrong_magic_from_expected_source_ignored()
     test_only_wrong_magic_times_out()
+    test_bnxr_from_other_resolved_addr_ignored()
+    test_only_bnxr_from_other_resolved_addr_times_out()
     print("poll source addr OK")
 
 
