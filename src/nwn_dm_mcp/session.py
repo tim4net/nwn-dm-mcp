@@ -139,9 +139,12 @@ ECHO_SIGNATURE = b"P\x36\x02\x0b\x00\x00\x00"
 # corruption, and an announcement past this cap is refused
 # pre-inflate instead of letting a small deflate segment
 # expand unbounded in memory. Observed live bundles are
-# single-digit KiB; 1 MiB matches the transport caps in
-# server.py.
-MAX_Z_BUNDLE_BYTES = 1024 * 1024
+# single-digit KiB. The cap is the u16 reframed-length field
+# itself, not the 1 MiB transport cap it started as: a bundle
+# between 64 KiB and 1 MiB inflated cleanly, then _emit_bundle
+# masked its length into hdr[10:12] and the dispatch walk
+# truncated it at the wrapped length (#107).
+MAX_Z_BUNDLE_BYTES = 0xFFFF
 
 
 def _event_names_target(event, target):
@@ -985,25 +988,33 @@ class NWNSession:
         hdr[0] = 0x4D
         hdr[7] = 0x4A if hdr[7] & 0x40 else 0x0A
         hdr[8:10] = (1).to_bytes(2, "big")
-        hdr[10:12] = (len(bundle) & 0xFFFF).to_bytes(2, "big")
+        # No mask: _inflate_announced caps bundles at
+        # MAX_Z_BUNDLE_BYTES == 0xFFFF, so the length
+        # always fits the u16 field exactly (#107).
+        hdr[10:12] = len(bundle).to_bytes(2, "big")
         frame = bytes(hdr) + bundle
         csum = frame_checksum(frame)
         out += frame[:1] + csum.to_bytes(2, "big") + frame[3:]
 
     def _inflate_announced(self, zobj, data: bytes,
-                           size: int):
+                           size: int,
+                           require_eof: bool = False):
         """Inflate `data` expecting exactly the announced
         `size` bytes, or return None (counting z_errors).
         Output is capped at size + 1 so a segment that
         expands past its announcement - or announces past
-        MAX_Z_BUNDLE_BYTES - never materializes unbounded
-        in memory, and a size mismatch is refused instead
-        of emitted: _emit_bundle masks the bundle length
-        into a u16 frame field, so an over-announced
-        bundle would corrupt the reframed walk anyway.
-        Refusing a persistent-stream segment desyncs that
-        stream, the same posture as the zlib.error path:
-        count it and keep receiving."""
+        MAX_Z_BUNDLE_BYTES (the u16 reframed-length field)
+        - never materializes unbounded in memory, and a
+        size mismatch is refused instead of emitted: an
+        over-announced bundle would corrupt the reframed
+        walk anyway. A standalone (0x0E) stream must also
+        reach zlib EOF: a stream truncated after producing
+        exactly `size` bytes (adler/end marker missing)
+        otherwise emitted as if whole. The persistent
+        segment stream is ongoing by design, so no EOF is
+        required there. Refusing a persistent-stream
+        segment desyncs that stream, the same posture as
+        the zlib.error path: count it and keep receiving."""
         if size > MAX_Z_BUNDLE_BYTES:
             self.z_errors += 1
             return None
@@ -1016,7 +1027,8 @@ class NWNSession:
             self.z_errors += 1
             return None
         if (len(bundle) != size or zobj.unconsumed_tail
-                or zobj.unused_data):
+                or zobj.unused_data
+                or (require_eof and not zobj.eof)):
             self.z_errors += 1
             return None
         return bundle
@@ -1041,7 +1053,8 @@ class NWNSession:
         [u32 size] + a complete fresh zlib stream."""
         size = int.from_bytes(payload[:4], "little")
         bundle = self._inflate_announced(
-            zlib.decompressobj(), payload[4:], size)
+            zlib.decompressobj(), payload[4:], size,
+            require_eof=True)
         if bundle is None:
             return
         self.z_messages += 1
