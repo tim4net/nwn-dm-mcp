@@ -43,17 +43,20 @@ class FakeSocket:
     """Scripted UDP socket: each recvfrom pops one queued item,
     raising socket.timeout when the queue runs dry."""
 
-    def __init__(self, queue, on_recv=None):
+    def __init__(self, queue, on_recv=None, fail_addrs=()):
         self.queue = list(queue)
         self.sent = []
         self.closed = False
         self.timeouts = []
         self.on_recv = on_recv
+        self.fail_addrs = set(fail_addrs)
 
     def settimeout(self, value):
         self.timeouts.append(value)
 
     def sendto(self, data, addr):
+        if addr in self.fail_addrs:
+            raise OSError(f"no route to {addr}")
         self.sent.append((data, addr))
 
     def recvfrom(self, bufsize):
@@ -70,8 +73,9 @@ class FakeSocket:
 
 def run_poll(queue, resolved=None, timeout=3.0, host=HOST,
              resolutions=None, clock=None, on_recv=None,
-             holder=None):
-    fake = FakeSocket(queue, on_recv=on_recv)
+             holder=None, fail_addrs=()):
+    fake = FakeSocket(queue, on_recv=on_recv,
+                      fail_addrs=fail_addrs)
     if holder is not None:
         holder.append(fake)
     addrs = resolved if resolved is not None else [GOOD]
@@ -219,6 +223,64 @@ def test_nonzero_budget_not_extended_by_spoofs():
     assert abs(clock[0] - 101.2) < 1e-9, clock
 
 
+def test_fallback_when_first_resolved_silent():
+    # Glimmer minor on #207-#209: BNES went only to resolved[0],
+    # so a dead first address meant no poll even when a later
+    # resolved address was the live server (whose replies were
+    # already accepted). BNES must go to every resolved address,
+    # and BNXI - carrying account/public_id - only to the
+    # address that answered.
+    second = ("192.0.2.11", PORT)
+    queue = [
+        (bner("Real Name"), second),
+        (bnxr("RealModule"), second),
+    ]
+    result, fake = run_poll(queue, resolved=[GOOD, second])
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    bnes_addrs = [addr for data, addr in fake.sent
+                  if data[:4] == b"BNES"]
+    bnxi_addrs = [addr for data, addr in fake.sent
+                  if data[:4] == b"BNXI"]
+    assert bnes_addrs == [GOOD, second], fake.sent
+    assert bnxi_addrs == [second], fake.sent
+    assert fake.closed
+
+
+def test_send_error_on_first_addr_falls_back():
+    # A send error (no route) on the first resolved address must
+    # not kill the poll when a later address answers.
+    second = ("192.0.2.11", PORT)
+    queue = [
+        (bner("Real Name"), second),
+        (bnxr("RealModule"), second),
+    ]
+    result, fake = run_poll(queue, resolved=[GOOD, second],
+                            fail_addrs={GOOD})
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    assert [addr for _data, addr in fake.sent] == \
+        [second, second], fake.sent
+    assert fake.closed
+
+
+def test_all_bnes_sends_fail_raises():
+    # Fallback tolerance ends when nothing was sent: the send
+    # error propagates instead of waiting out a timeout for
+    # replies to probes that never left.
+    second = ("192.0.2.11", PORT)
+    holder = []
+    try:
+        run_poll([], resolved=[GOOD, second],
+                 fail_addrs={GOOD, second}, holder=holder)
+    except OSError:
+        pass
+    else:
+        raise AssertionError("send error not raised")
+    assert holder[0].sent == [], holder[0].sent
+    assert holder[0].closed
+
+
 def main():
     test_spoofed_replies_ignored_both_phases()
     test_only_spoofed_replies_time_out()
@@ -226,6 +288,9 @@ def main():
     test_timeout_budget_not_extended_by_spoofs()
     test_single_resolution_survives_dns_flip()
     test_nonzero_budget_not_extended_by_spoofs()
+    test_fallback_when_first_resolved_silent()
+    test_send_error_on_first_addr_falls_back()
+    test_all_bnes_sends_fail_raises()
     print("poll source addr OK")
 
 
