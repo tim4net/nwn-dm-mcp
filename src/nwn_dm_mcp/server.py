@@ -6698,8 +6698,10 @@ def run_stdio() -> int:
         try:
             msg = json.loads(
                 line, object_pairs_hook=_no_dup_object)
-        except (json.JSONDecodeError, UnicodeDecodeError,
+        except (ValueError, UnicodeDecodeError,
                 RecursionError):
+            # ValueError, not just JSONDecodeError: the
+            # duplicate-key hook raises plain ValueError.
             # Same nested-JSON RecursionError as the HTTP
             # transport, worse here: uncaught it killed
             # the whole stdio server loop, not one
