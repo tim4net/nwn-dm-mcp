@@ -6475,6 +6475,32 @@ def _content_length(headers):
 # ------------------------------------------------------------------ JSON-RPC
 
 
+def _lone_surrogate(text):
+    return any(0xD800 <= ord(c) <= 0xDFFF for c in text)
+
+
+def _safe_echo(text):
+    # Envelope echoes: _handle quoted client strings
+    # back verbatim in four places (the initialize
+    # protocolVersion, unknown tool, unknown
+    # argument keys, method not found) - the same
+    # lone-surrogate escape the id check below
+    # refuses, still live on every other echo: the
+    # response carried a surrogate escape no strict
+    # UTF-8 / JSON reader can decode, so a strict
+    # client failed the whole reply, not just the
+    # field. Diagnostic echoes keep their text with
+    # each unpaired surrogate replaced by U+FFFD;
+    # valid Unicode, astral planes included (a JSON
+    # surrogate pair decodes to one codepoint above
+    # the range), echoes exactly as before (#107).
+    if not _lone_surrogate(text):
+        return text
+    return "".join(
+        "\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c
+        for c in text)
+
+
 def _valid_rpc_id(msg_id):
     # JSON-RPC id types: string, finite number, or
     # null. An unhashable id ([], {}) crashed
@@ -6496,8 +6522,7 @@ def _valid_rpc_id(msg_id):
     if msg_id is None:
         return True
     if isinstance(msg_id, str):
-        return not any(0xD800 <= ord(c) <= 0xDFFF
-                       for c in msg_id)
+        return not _lone_surrogate(msg_id)
     return isinstance(msg_id, (int, float)) \
         and not isinstance(msg_id, bool) \
         and msg_id == msg_id \
@@ -6560,7 +6585,11 @@ def _handle(msg):
                              "must be an object")
     if method == "initialize":
         version = params.get("protocolVersion")
-        if not isinstance(version, str) or not version:
+        if not isinstance(version, str) or not version \
+                or _lone_surrogate(version):
+            # A surrogate-bearing version is not a
+            # version this server speaks; answer with
+            # our own instead of echoing the escape.
             version = PROTOCOL_VERSION
         return result({
             "protocolVersion": version,
@@ -6583,7 +6612,8 @@ def _handle(msg):
                                  "name must be a string")
         tool = _TOOL_MAP.get(name)
         if tool is None:
-            return error(-32602, f"unknown tool: {name}")
+            return error(-32602, "unknown tool: "
+                                 f"{_safe_echo(name)}")
         arguments = params.get("arguments")
         if arguments is None:
             arguments = {}
@@ -6610,7 +6640,8 @@ def _handle(msg):
             return error(
                 -32602,
                 f"invalid params: unknown argument(s) "
-                f"for {name}: {', '.join(unknown)} "
+                f"for {name}: "
+                f"{', '.join(map(_safe_echo, unknown))} "
                 f"(allowed: "
                 f"{', '.join(sorted(allowed)) or '-'})")
         try:
@@ -6622,7 +6653,14 @@ def _handle(msg):
                                 f": {e}", is_error=True))
     if msg_id is None:
         return None  # unknown notification: ignore
-    return error(-32601, f"method not found: {method}")
+    if isinstance(method, str):
+        return error(-32601, "method not found: "
+                             f"{_safe_echo(method)}")
+    # A non-string method repr-ed the whole client
+    # value into the error (a dict carrying a
+    # surrogate escape included); name the type.
+    return error(-32601, "method not found: "
+                         f"<{type(method).__name__}>")
 
 
 # ------------------------------------------------------------------ HTTP
