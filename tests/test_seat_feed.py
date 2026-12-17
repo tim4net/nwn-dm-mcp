@@ -47,6 +47,27 @@ def post(path, obj, base=BASE):
         return e.code, json.loads(e.read().decode("utf-8"))
 
 
+def raw_post(port, declared_length, body=b""):
+    """POST /call with a caller-chosen Content-Length,
+    which urllib will not fake. Returns (status, doc)."""
+    req = (f"POST /call HTTP/1.0\r\nHost: 127.0.0.1\r\n"
+           f"Content-Type: application/json\r\n"
+           f"Content-Length: {declared_length}\r\n\r\n"
+           ).encode("utf-8") + body
+    with socket.create_connection(("127.0.0.1", port),
+                                  timeout=10) as s:
+        s.sendall(req)
+        chunks = []
+        while True:
+            chunk = s.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    head, _, payload = b"".join(chunks).partition(b"\r\n\r\n")
+    status = int(head.split(b" ", 2)[1])
+    return status, json.loads(payload.decode("utf-8"))
+
+
 def wait_health(deadline_s=15, base=BASE):
     t0 = time.time()
     while time.time() - t0 < deadline_s:
@@ -167,6 +188,27 @@ def main():
             health = get("/health")
             assert health["last_seq"] == 3, health
 
+            # Non-object JSONL lines are skipped, not a
+            # crash: each of these shapes used to take
+            # /events and /health down with AttributeError
+            # on ev.get. A bool seq is not a seq either.
+            # The valid line after them still serves.
+            with open(events_file, "a") as f:
+                for bad in ("123", '"hello"', "[1, 2]",
+                            "null", "true",
+                            '{"seq": true, "kind": "chat"}'):
+                    f.write(bad + "\n")
+                f.write(json.dumps(
+                    {"seq": 4, "seat": "test-seat",
+                     "kind": "chat", "channel": "tell",
+                     "text": "after"}) + "\n")
+            doc = get("/events?since=3&wait=0")
+            assert [e["idx"] for e in doc["events"]] == [4], \
+                doc
+            assert doc["last"] == 4, doc
+            health = get("/health")
+            assert health["last_seq"] == 4, health
+
             # /call on a feed with no driver configured is
             # refused, not silently proxied.
             code, doc = post("/call", {"tool": "player_say",
@@ -222,6 +264,23 @@ def main():
             # A malformed body is a 400, not a crash.
             code, doc = post("/call", {"args": {}}, base=BASE2)
             assert code == 400 and doc["ok"] is False, doc
+            # An over-cap declared length is refused up
+            # front - no body is ever sent, so a handler
+            # that tried to read it would park instead of
+            # answering 400.
+            code, doc = raw_post(PORT2, 1024 * 1024 + 1)
+            assert code == 400 and doc["ok"] is False, doc
+            # A body exactly at the cap is still a legal
+            # call (JSON plus trailing whitespace padding).
+            body = json.dumps(
+                {"tool": "player_say",
+                 "args": {"text": "at cap"}}).encode("utf-8")
+            body += b" " * (1024 * 1024 - len(body))
+            code, doc = raw_post(PORT2, len(body), body)
+            assert code == 200 and doc["ok"] is True, doc
+            assert fake.calls[-1] == ("player_say",
+                                      {"text": "at cap"}), \
+                fake.calls
         finally:
             proc2.terminate()
             proc2.wait(timeout=5)
