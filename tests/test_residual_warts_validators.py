@@ -111,6 +111,19 @@ def test_echo_sanitized():
         {"tool": bad, "error": [bad], "n": 1})
     assert "\ud800" not in json.dumps(reply)
     assert reply["n"] == 1
+    # Sanitized-key collision: a lone-surrogate key
+    # and a literal U+FFFD key both sanitize to
+    # U+FFFD; neither entry may be dropped.
+    reply = seat_feed._safe_echo(
+        {"\ud800": 1, "\ufffd": 2,
+         "\ufffd (2)": 3, "nested": {"\udc00": 4,
+                                      "\ufffd": 5}})
+    assert reply["\ufffd"] == 1, reply
+    assert reply["\ufffd (2)"] == 2, reply
+    assert reply["\ufffd (2) (2)"] == 3, reply
+    assert reply["nested"] == {
+        "\ufffd": 4, "\ufffd (2)": 5}, reply
+    json.dumps(reply).encode("utf-8")
     print("exception/tool echoes sanitized: PASS")
 
 
@@ -218,7 +231,11 @@ def test_bundle_cap_and_truncation():
         MAX_Z_BUNDLE_BYTES - 3)
     sess, out = expand(len(bundle), finished_seg(bundle))
     assert sess.z_messages == 1 and sess.z_errors == 0
-    assert bundle in out
+    # Header bytes pinned, not just payload presence:
+    # the u16 length field carries 0xFFFF exactly and
+    # the bundle follows the 12-byte header whole.
+    assert out[10:12] == b"\xff\xff", out[:12].hex()
+    assert out[12:] == bundle
     # Truncated standalone stream: adler cut, output
     # still exactly the announcement - refused.
     bundle = b"P" + bytes([5, 1]) + b"x" * 300

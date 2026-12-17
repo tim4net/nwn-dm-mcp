@@ -233,8 +233,21 @@ def _safe_echo(value):
             "\ufffd" if 0xD800 <= ord(c) <= 0xDFFF else c
             for c in value)
     if isinstance(value, dict):
-        return {_safe_echo(k): _safe_echo(v)
-                for k, v in value.items()}
+        out = {}
+        for k, v in value.items():
+            key = _safe_echo(k)
+            if key in out:
+                # Sanitizing can collide distinct keys
+                # (a lone surrogate and a literal U+FFFD
+                # both become U+FFFD); a dict comp would
+                # silently drop the earlier entry. Keep
+                # both under a suffixed key instead.
+                n = 2
+                while f"{key} ({n})" in out:
+                    n += 1
+                key = f"{key} ({n})"
+            out[key] = _safe_echo(v)
+        return out
     if isinstance(value, (list, tuple)):
         return [_safe_echo(v) for v in value]
     return value
