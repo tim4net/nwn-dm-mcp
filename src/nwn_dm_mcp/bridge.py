@@ -99,6 +99,13 @@ MAX_INSPECT_RESULT_CHARS = 8192
 # witness, and must not ride into area_tag unbounded.
 MAX_AREA_TAG_CHARS = 64
 
+# The done-form type token is a short consumer vocabulary
+# word (creature / placeable / waypoint / item / door /
+# area; the longest documented is 9 chars). Like the area
+# tag, it was unbounded within the 8192 result cap, so an
+# 8000-char type token parsed as a live witness type.
+MAX_INSPECT_TYPE_CHARS = 32
+
 _INT32_MIN = -2**31
 _INT32_MAX = 2**31 - 1
 
@@ -164,6 +171,21 @@ def _bounded_area_tag(text):
     return text
 
 
+def _bounded_inspect_type(text):
+    """Type word from a done-form inspect payload,
+    refusing an overlong token: type=\\S+ was unbounded
+    within the 8192 result cap, so an 8000-char token
+    parsed as a live witness type. The consumer
+    vocabulary is short words (longest documented:
+    placeable, 9 chars); past the cap the row is
+    malformed, not a live witness."""
+    if len(text) > MAX_INSPECT_TYPE_CHARS:
+        raise ValueError(
+            f"inspect type over {MAX_INSPECT_TYPE_CHARS} "
+            f"chars: {text[:24]!r}...")
+    return text
+
+
 def parse_inspect_result(result):
     """Parse a bridge inspect/spawn RESULT payload.
 
@@ -215,7 +237,7 @@ def _parse_inspect_result_str(result):
         return {
             "oid": (_bounded_int(m2.group("oid"), 16, 8)
                     if m2.group("oid") is not None else None),
-            "type": m2.group("type"),
+            "type": _bounded_inspect_type(m2.group("type")),
             "area_tag": _bounded_area_tag(m2.group("area")),
             "position": (_bounded_coord(m2.group("x")),
                          _bounded_coord(m2.group("y")),

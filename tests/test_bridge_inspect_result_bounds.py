@@ -146,6 +146,35 @@ def test_giant_area_tag_refused_all_forms():
     assert p(f"oid:1a loc:{giant}:1:2:3") is None
 
 
+def test_giant_inspect_type_refused():
+    # The done-form type token was unbounded within the
+    # 8192 result cap (the area tag was capped in the
+    # giant-tag fix, the type word was not): an 8000-char
+    # type token with a well-formed area/pos tail parsed
+    # as a live witness. The consumer vocabulary is short
+    # words (longest documented: placeable, 9 chars);
+    # 32 chars is the cap, past it the row is malformed.
+    type32 = "a" * 32
+    type33 = "a" * 33
+    r = p(f"done: inspect type={type32} oid:1a area=A "
+          "pos=(1,2,3) nth=0")
+    assert r["type"] == type32
+    assert p(f"done: inspect type={type33} oid:1a area=A "
+             "pos=(1,2,3) nth=0") is None
+    # Legit vocabulary still parses.
+    for word in ("creature", "placeable", "waypoint",
+                 "item", "door"):
+        r = p(f"done: inspect type={word} oid:1a area=A "
+              "pos=(1,2,3)")
+        assert r["type"] == word, word
+    # The pinned giant case, refused in linear time.
+    giant = "a" * 8000
+    t0 = time.time()
+    assert p(f"done: inspect type={giant} oid:1a area=A "
+             "pos=(1,2,3)") is None
+    assert time.time() - t0 < 0.25
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -155,4 +184,5 @@ if __name__ == "__main__":
     test_result_scan_is_bounded()
     test_giant_token_does_not_backtrack_quadratically()
     test_giant_area_tag_refused_all_forms()
+    test_giant_inspect_type_refused()
     print("test_bridge_inspect_result_bounds: OK")
