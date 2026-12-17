@@ -353,8 +353,14 @@ def _has_unconsumed_label(result, match, label, group):
 
 
 def _has_unconsumed_slot_label(result, match):
+    # nth: is the RESULT-form spelling; the done/area
+    # forms never consume it, so a cross-form nth:5
+    # label dropped silently to the absent-nth None
+    # shape (or first-wins over a slot nth=0), though
+    # the row carries an index. Any nth: refuses.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
-            or _has_unconsumed_label(result, match, "nth=", "nth"))
+            or _has_unconsumed_label(result, match, "nth=", "nth")
+            or re.search(r"\bnth:", result) is not None)
 
 
 # The area form consumes neither area= nor pos=:
@@ -442,8 +448,12 @@ def _parse_inspect_result_str(result):
     # consume, so refuse the row. Labels inside the span
     # are the consumed fields themselves (an area tag
     # spelling a label, loc:type:1:2:3, stays legal).
+    # nth= is the done-form spelling, never consumed
+    # here: a cross-form nth=5 outside the span dropped
+    # silently to the absent-nth None shape (or
+    # first-wins over a slot nth:0), so it refuses too.
     outside = result[:m.start()] + result[m.end():]
-    if re.search(r"\b(?:oid|type|loc|nth):", outside):
+    if re.search(r"\b(?:oid|type|loc|nth):|\bnth=", outside):
         return None
     pos = None
     if m.group("x") is not None:
