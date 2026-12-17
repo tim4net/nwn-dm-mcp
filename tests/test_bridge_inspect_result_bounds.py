@@ -515,6 +515,40 @@ def test_done_oid_outside_match_span_refused():
     assert r["oid"] is None and r["nth"] is None
 
 
+def test_done_nth_outside_match_span_refused():
+    # The nth hunt tempering only guards labels inside
+    # the match span, and the duplicate-field check only
+    # refuses a second nth=: a single nth= label before
+    # the done marker fell outside the span and dropped
+    # silently to None, the absent-nth shape older
+    # consumers use, though the row carries an index
+    # outside its documented slot after pos=/tag=. nth
+    # is the duplicate-tag index, so that drop
+    # misattributes which object the row witnessed.
+    # Any nth= label the slot did not consume refuses
+    # the row, mirroring the oid: check above.
+    assert p("nth=5 done: inspect type=creature oid:1a "
+             "tag=x area=A pos=(1,2,3)") is None
+    assert p("nth=5 done: inspect type=area oid:1a "
+             "tag=A") is None
+    assert p("nth=5 done: inspect type=creature tag=x "
+             "area=A pos=(1,2,3) hp=5/5") is None
+    assert p("nth=5 done: inspect type=area "
+             "tag=A creatures=3") is None
+    # Single nth in its slot, and absent nth (older
+    # consumers), still parse in both forms.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("done: inspect type=creature tag=x area=A "
+          "pos=(1,2,3) hp=5/5")
+    assert r["oid"] is None and r["nth"] is None
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("done: inspect type=area tag=A creatures=3")
+    assert r["oid"] is None and r["nth"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -535,4 +569,5 @@ if __name__ == "__main__":
     test_done_duplicate_type_refused_not_first_wins()
     test_done_nth_before_area_refused_not_dropped()
     test_done_oid_outside_match_span_refused()
+    test_done_nth_outside_match_span_refused()
     print("test_bridge_inspect_result_bounds: OK")
