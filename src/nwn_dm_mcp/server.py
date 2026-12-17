@@ -6328,6 +6328,14 @@ _HANDLE_LOCK = threading.Lock()
 # (and buffer) on a body no legal request needs (#107).
 MAX_HTTP_BODY_BYTES = 1024 * 1024
 
+# Same cap for one stdio request line. The stdio loop
+# iterated sys.stdin unbounded, so a peer streaming
+# bytes without a newline grew the line buffer without
+# limit and parked the server -- the one JSON-RPC
+# ingress the HTTP (#178), seat_feed (#177), and
+# dm_remote socket (#180) caps did not cover (#107).
+MAX_STDIO_LINE_BYTES = 1024 * 1024
+
 
 # ------------------------------------------------------------------ JSON-RPC
 
@@ -6577,16 +6585,51 @@ def run_http(bind: str, port: int) -> int:
 # ------------------------------------------------------------------ stdio
 
 
+def _read_stdio_line(stream, cap):
+    """One newline-terminated line, at most cap content
+    bytes, or None at EOF. An over-cap line is drained
+    to its newline in bounded chunks and refused with
+    ValueError, so the stream stays in sync for the
+    next request instead of buffering without bound."""
+    line = stream.readline(cap + 2)
+    if not line:
+        return None
+    content = line[:-1] if line.endswith(b"\n") else line
+    if content.endswith(b"\r"):
+        content = content[:-1]
+    if len(content) <= cap:
+        return line
+    if not line.endswith(b"\n"):
+        while True:
+            chunk = stream.readline(65536)
+            if not chunk or chunk.endswith(b"\n"):
+                break
+    raise ValueError(f"stdio line exceeds {cap} bytes")
+
+
 def run_stdio() -> int:
     print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
     out = sys.stdout
-    for line in sys.stdin:
-        line = line.strip()
+    stream = sys.stdin.buffer
+    while True:
+        try:
+            raw = _read_stdio_line(
+                stream, MAX_STDIO_LINE_BYTES)
+        except ValueError:
+            resp = {"jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700,
+                              "message": "parse error"}}
+            out.write(json.dumps(resp) + "\n")
+            out.flush()
+            continue
+        if raw is None:
+            break
+        line = raw.strip()
         if not line:
             continue
         try:
             msg = json.loads(line)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             resp = {"jsonrpc": "2.0", "id": None,
                     "error": {"code": -32700,
                               "message": "parse error"}}
