@@ -16,7 +16,13 @@ non-string bridge_db ([], 0, False) also refuses
 through to the next DB source while ["x"]
 refused), None/"" keeps the omission chain, and
 a whitespace-only tag refuses like a missing
-one.
+one. The tag itself now goes through _tag_arg
+(#90): a whitespace-only tag is an omission, so
+a real target_tag alias gets its turn instead
+of being shadowed by the truthy " " (Glimmer
+read pass, Dec 16), and a non-string tag
+refuses pre-enqueue rather than falling through
+to the alias. A real tag still wins verbatim.
 
 Run: python3 tests/test_resolve_tag_validators.py
 """
@@ -66,6 +72,55 @@ def main():
             else:
                 raise AssertionError(
                     f"accepted {args!r}")
+
+        # Tag/alias shapes that refuse standalone:
+        # whitespace on both spellings is still a
+        # missing tag, and a non-string tag refuses
+        # instead of falling through to the alias.
+        for args in ({"tag": " ",
+                      "target_tag": "  "},
+                     {"tag": 123,
+                      "target_tag": "RGX_ALIAS"},
+                     {"tag": False,
+                      "target_tag": "RGX_ALIAS"},
+                     {"tag": [],
+                      "target_tag": "RGX_ALIAS"},
+                     {"tag": " ",
+                      "target_tag": 123},
+                     {"target_tag": 123}):
+            try:
+                server.tool_player_resolve_tag(args)
+            except server.ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"accepted {args!r}")
+
+        # Omission forms of tag fall back to a real
+        # target_tag alias; a real tag wins over
+        # the alias and rides verbatim.
+        for args, want in (
+                ({"tag": " ",
+                  "target_tag": "RGX_ALIAS"},
+                 "RGX_ALIAS"),
+                ({"tag": "",
+                  "target_tag": "RGX_ALIAS"},
+                 "RGX_ALIAS"),
+                ({"tag": None,
+                  "target_tag": "RGX_ALIAS"},
+                 "RGX_ALIAS"),
+                ({"target_tag": "RGX_ALIAS"},
+                 "RGX_ALIAS"),
+                ({"tag": "RGX_PRIMARY",
+                  "target_tag": "RGX_ALIAS"},
+                 "RGX_PRIMARY"),
+                ({"tag": " RGX_PAD "}, " RGX_PAD ")):
+            out = server.tool_player_resolve_tag(args)
+            text = out["content"][0]["text"]
+            assert f"tag '{want}'" in text, \
+                (args, text)
+            assert "No bridge DB configured" in text, \
+                (args, text)
 
         # Legal shapes: no bridge DB configured, so
         # the static-only path answers and says so.
