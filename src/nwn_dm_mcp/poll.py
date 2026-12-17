@@ -18,6 +18,7 @@ BNXR layout (147 B for the reference server):
 """
 import socket
 import struct
+import time
 
 from .protocol import BUILD_GITHASH, BUILD_NUMBER, BUILD_POSTFIX, \
     BUILD_REVISION
@@ -80,23 +81,54 @@ def parse_bnxi_reply(packet: bytes) -> dict:
     return info
 
 
+def _expected_addrs(host: str, port: int) -> set:
+    """Resolve the polled host to the (ip, port) source addresses a
+    genuine reply may come from. A hostname may resolve to several
+    addresses; any of them, on the polled port, counts."""
+    infos = socket.getaddrinfo(host, port, socket.AF_INET,
+                               socket.SOCK_DGRAM)
+    return {(info[4][0], info[4][1]) for info in infos}
+
+
+def _recv_from_expected(sock, expected: set, timeout: float) -> bytes:
+    """Receive one datagram from an expected source address.
+
+    Datagrams from any other sender are ignored and the wait
+    continues until the timeout budget for this phase expires, so a
+    stray or spoofed BNER/BNXR cannot pose as the polled server.
+    Raises socket.timeout if no expected sender answers in time."""
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout(
+                "no reply from polled server within timeout")
+        sock.settimeout(remaining)
+        data, addr = sock.recvfrom(65535)
+        if (addr[0], addr[1]) in expected:
+            return data
+        # Mismatched source: drop it and keep waiting.
+
+
 def poll_server(host: str, port: int, account: str = "dm",
                 public_id: str = "", timeout: float = 3.0) -> dict:
     """Poll a server in cleartext. Returns a dict with whatever
     answered: server_name (BNER), module / count_byte / version
-    (BNXR). Raises socket.timeout if nothing answers."""
+    (BNXR). Only replies whose UDP source address matches the
+    polled host and port are accepted; others are ignored.
+    Raises socket.timeout if nothing answers."""
     addr = (host, port)
+    expected = _expected_addrs(host, port)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(timeout)
     try:
         result = {"host": host, "port": port}
         sock.sendto(build_bnes(), addr)
-        data, _ = sock.recvfrom(65535)
+        data = _recv_from_expected(sock, expected, timeout)
         name = parse_bner(data)
         if name is not None:
             result["server_name"] = name
         sock.sendto(build_bnxi(account, public_id), addr)
-        data, _ = sock.recvfrom(65535)
+        data = _recv_from_expected(sock, expected, timeout)
         result.update(parse_bnxi_reply(data))
         return result
     finally:
