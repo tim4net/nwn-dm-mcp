@@ -15,9 +15,10 @@ watcher hook short-polling over SSH) works unchanged:
 
 `wait` long-polls (clamped 0..30, default 25): the reply is
 held until at least one event newer than `since` exists or
-the wait expires. The file is re-read on a 100 ms tick while
-waiting, so a held reply lands within ~0.1 s of the frame
-that produced the event.
+the wait expires. The file tail is re-checked on a 100 ms
+tick while waiting (only appended bytes are read and parsed),
+so a held reply lands within ~0.1 s of the frame that
+produced the event.
 
     GET /health
         -> {"ok": true, "seat": <id>, "last_seq": <n>,
@@ -64,9 +65,17 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 POLL_TICK_S = 0.1
+
+# Incremental tail cache bound: the JSONL file is append-only
+# and never rotated by the sink, so only the recent tail is
+# retained in memory (matching the sink mirror bound). A
+# cursor older than the retained tail falls back to one
+# streaming scan of the file for that call.
+MAX_CACHED_EVENTS = 1000
 
 # A /call body is one tool name plus its args object - a few
 # KB at the outside. The cap refuses a declared length the
@@ -218,50 +227,185 @@ def _safe_echo(value):
     return value
 
 
+def _parse_event_line(line):
+    """One JSONL line as an event dict with an int seq, or
+    None when the line is blank, malformed, a non-object, or
+    carries no usable seq (all skipped, never a crash)."""
+    line = line.strip()
+    if not line:
+        return None
+    try:
+        ev = json.loads(
+            line,
+            object_pairs_hook=_no_dup_object,
+            parse_float=_finite_json_float,
+            parse_constant=_refuse_json_constant)
+    except (ValueError, RecursionError):
+        # A deeply nested line raises RecursionError, not
+        # ValueError: uncaught it poisoned the file, crashing
+        # every /events and /health read instead of being
+        # skipped like a mid-write line.
+        return None
+    if not isinstance(ev, dict):
+        # A valid-JSON non-object line (123, "x", [..], null,
+        # true) crashed ev.get with AttributeError, taking
+        # /events and /health down with it instead of being
+        # skipped like a mid-write line.
+        return None
+    seq = ev.get("seq")
+    if not isinstance(seq, int) or isinstance(seq, bool):
+        return None
+    return ev
+
+
+# Tail cache, one entry per events file: bytes of complete
+# lines consumed, the newest seq seen, the retained recent
+# tail, and the newest seq evicted from that tail. The sink
+# only ever appends (lines are never rewritten or removed),
+# so a poll parses just the bytes appended since the last
+# one. Before this, every 100 ms long-poll tick - and every
+# /health - re-read and re-parsed the whole ever-growing
+# file: a 2000-event stream cost 2000 JSON parses per tick
+# even with the cursor already at the end, and /health built
+# the full event list only to discard it (#107).
+_tail_lock = threading.Lock()
+_tail_cache = {}
+
+
+def _fresh_tail(dev, ino):
+    return {"dev": dev, "ino": ino, "offset": 0, "last": None,
+            "events": deque(maxlen=MAX_CACHED_EVENTS),
+            "evicted_max": None,
+            "tail_raw": None, "tail_ev": None}
+
+
+def _record_tail_event(state, ev):
+    seq = ev["seq"]
+    if state["last"] is None or seq > state["last"]:
+        state["last"] = seq
+    events = state["events"]
+    if len(events) == MAX_CACHED_EVENTS:
+        evicted = events[0]["idx"]
+        if state["evicted_max"] is None or \
+                evicted > state["evicted_max"]:
+            state["evicted_max"] = evicted
+    events.append({"idx": seq, "event": ev})
+
+
+def _refresh_tail(path):
+    """Bring the tail cache for path up to date; the state,
+    or None when the file cannot be opened. Caller holds
+    _tail_lock. A replaced or truncated file (new inode, or
+    shorter than the consumed offset) restarts from zero.
+    A final line without its newline yet is held as the
+    provisional tail: parsed once per distinct content and
+    served if already valid, but not consumed - when the
+    newline lands it is recorded exactly once."""
+    key = os.path.abspath(path)
+    try:
+        f = open(path, "rb")
+    except OSError:
+        _tail_cache.pop(key, None)
+        return None
+    with f:
+        st = os.fstat(f.fileno())
+        state = _tail_cache.get(key)
+        if state is None or state["dev"] != st.st_dev or \
+                state["ino"] != st.st_ino or \
+                st.st_size < state["offset"]:
+            if len(_tail_cache) >= 16:
+                _tail_cache.clear()
+            state = _fresh_tail(st.st_dev, st.st_ino)
+            _tail_cache[key] = state
+        f.seek(state["offset"])
+        while True:
+            line = f.readline()
+            if not line:
+                state["tail_raw"] = None
+                state["tail_ev"] = None
+                break
+            if not line.endswith(b"\n"):
+                if line != state["tail_raw"]:
+                    state["tail_raw"] = line
+                    state["tail_ev"] = _parse_event_line(line)
+                break
+            state["offset"] += len(line)
+            state["tail_raw"] = None
+            state["tail_ev"] = None
+            ev = _parse_event_line(line)
+            if ev is not None:
+                _record_tail_event(state, ev)
+    return state
+
+
+def _scan_events(path, since):
+    """Streaming full scan for a cursor older than the
+    retained tail: line by line, never the whole file in
+    memory at once."""
+    events = []
+    last = since
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return events, last
+    with f:
+        for line in f:
+            ev = _parse_event_line(line)
+            if ev is None:
+                continue
+            seq = ev["seq"]
+            if seq > last:
+                last = seq
+            if seq > since:
+                events.append({"idx": seq, "event": ev})
+    return events, last
+
+
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
     (events, last_seq). A missing or partially written file
     is not an error: the seat may not have emitted yet, and a
     line caught mid-write is skipped this round and read
-    whole on the next."""
-    events = []
-    last = since
-    try:
-        with open(path, "rb") as f:
-            raw = f.read()
-    except OSError:
+    whole on the next. Only appended bytes are parsed per
+    call (see the tail cache above); a cursor older than
+    the retained tail takes one streaming full scan."""
+    with _tail_lock:
+        state = _refresh_tail(path)
+        if state is None:
+            return [], since
+        if state["evicted_max"] is not None and \
+                since < state["evicted_max"]:
+            return _scan_events(path, since)
+        events = [{"idx": e["idx"], "event": dict(e["event"])}
+                  for e in state["events"]
+                  if e["idx"] > since]
+        last = since
+        if state["last"] is not None and state["last"] > last:
+            last = state["last"]
+        tail = state["tail_ev"]
+        if tail is not None:
+            if tail["seq"] > last:
+                last = tail["seq"]
+            if tail["seq"] > since:
+                events.append({"idx": tail["seq"],
+                               "event": dict(tail)})
         return events, last
-    for line in raw.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(
-                line,
-                object_pairs_hook=_no_dup_object,
-                parse_float=_finite_json_float,
-                parse_constant=_refuse_json_constant)
-        except (ValueError, RecursionError):
-            # A deeply nested line raises RecursionError,
-            # not ValueError: uncaught it poisoned the
-            # file, crashing every /events and /health
-            # read instead of being skipped like a
-            # mid-write line.
-            continue
-        if not isinstance(ev, dict):
-            # A valid-JSON non-object line (123, "x", [..],
-            # null, true) crashed ev.get with AttributeError,
-            # taking /events and /health down with it instead
-            # of being skipped like a mid-write line.
-            continue
-        seq = ev.get("seq")
-        if not isinstance(seq, int) or isinstance(seq, bool):
-            continue
-        if seq > last:
-            last = seq
-        if seq > since:
-            events.append({"idx": seq, "event": ev})
-    return events, last
+
+
+def read_last_seq(path):
+    """Newest seq in the stream, or 0: the /health answer
+    without building (and discarding) the event list."""
+    with _tail_lock:
+        state = _refresh_tail(path)
+        if state is None:
+            return 0
+        last = 0
+        if state["last"] is not None and state["last"] > last:
+            last = state["last"]
+        tail = state["tail_ev"]
+        if tail is not None and tail["seq"] > last:
+            last = tail["seq"]
+        return last
 
 
 def call_driver(driver_config, tool, args):
@@ -434,7 +578,7 @@ def make_handler(seat, events_file, driver_config=None,
                 self.close_connection = True
             parsed = urllib.parse.urlparse(self.path)
             if parsed.path == "/health":
-                _events, last = read_events(events_file, 0)
+                last = read_last_seq(events_file)
                 self._json(200, {"ok": True, "seat": seat,
                                  "last_seq": last,
                                  "events_file": events_file})
