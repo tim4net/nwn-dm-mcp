@@ -14,6 +14,7 @@ Run: python3 tests/test_bridge_inspect_result_bounds.py
 """
 import os
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
@@ -64,9 +65,65 @@ def test_non_str_result_refused_not_crash():
     assert p(b"oid:1a") is None
 
 
+def test_nth_and_type_must_fit_int32():
+    # nth is an object index and type an OBJECT_TYPE int:
+    # both are NWScript int32. A 10-digit value past int32
+    # cannot be a live witness, however well-formed.
+    assert p("oid:1a nth:2147483647")["nth"] == 2147483647
+    assert p("oid:1a nth:2147483648") is None
+    assert p("oid:1a nth:9999999999") is None
+    assert p("oid:1a type:2147483647")["type"] == 2147483647
+    assert p("oid:1a type:-2147483648")["type"] == -2147483648
+    assert p("oid:1a type:2147483648") is None
+    assert p("oid:1a type:-2147483649") is None
+    assert p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=2147483648") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=2147483648") is None
+
+
+def test_result_scan_is_bounded():
+    # The result column is consumer-written free text; the
+    # parse must not scan an unbounded string. A legal row
+    # is a few hundred chars (name= included); 8192 is the
+    # cap, and an otherwise-valid row past it is refused.
+    row = "oid:" + "0" * 8180 + "1a nth:0"
+    assert len(row) <= 8192 and p(row)["oid"] == 0x1A
+    assert p("oid:1a nth:0 " + "x" * 9000) is None
+    assert p("x" * 9000 + " oid:1a nth:0") is None
+    # A long-but-legal done row (long name=) still parses.
+    r = p("done: inspect type=creature oid:1a tag=x name=" +
+          "n" * 1000 + " area=A pos=(1,2,3) nth=2")
+    assert r["oid"] == 0x1A and r["nth"] == 2
+
+
+def test_giant_token_does_not_backtrack_quadratically():
+    # type=\S+ followed by .*?area= backtracked one char at
+    # a time, rescanning the tail each step: an 8k token
+    # (inside the length cap) took ~0.5 s, 16k ~1.9 s, and
+    # a 5M token extrapolates to hours wedging the tool
+    # thread. Anchored tokens refuse in linear time.
+    for evil in ("done: inspect type=" + "a" * 8000,
+                 "done: inspect type=creature oid:" +
+                 "a" * 8000):
+        t0 = time.time()
+        assert p(evil) is None
+        assert time.time() - t0 < 0.25
+    # The area form matches a giant tag (nth is optional);
+    # it must still do so in linear time, not backtrack.
+    t0 = time.time()
+    r = p("done: inspect type=area oid:1a tag=" +
+          "a" * 8000 + " junk")
+    assert r["oid"] == 0x1A
+    assert time.time() - t0 < 0.25
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
     test_nonfinite_or_overlong_coords_refused()
     test_non_str_result_refused_not_crash()
+    test_nth_and_type_must_fit_int32()
+    test_result_scan_is_bounded()
+    test_giant_token_does_not_backtrack_quadratically()
     print("test_bridge_inspect_result_bounds: OK")

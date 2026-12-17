@@ -63,9 +63,18 @@ _INSPECT_RESULT_RE = re.compile(
     r"(?P<z>-?\d+(?:\.\d+)?))?"
     r"(?:\s+nth:(?P<nth>\d+))?")
 
+# The (?=\s|$) anchors on the token groups below are load-
+# bearing, not cosmetic: an unanchored \S+ / hex token in
+# front of a .*? field hunt backtracks one char at a time,
+# rescanning the tail at every step (quadratic). A 16k
+# type= token took ~1.9 s to refuse and a 5M token
+# extrapolates to hours wedging the tool thread. Anchored,
+# each backtrack step fails the lookahead in O(1) and the
+# refusal is linear. Fields are space-separated in every
+# documented consumer form, so the anchor costs nothing.
 _INSPECT_DONE_RE = re.compile(
-    r"done: inspect type=(?P<type>\S+)"
-    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+))?"
+    r"done: inspect type=(?P<type>\S+)(?=\s|$)"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$))?"
     r".*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
@@ -73,12 +82,23 @@ _INSPECT_DONE_RE = re.compile(
 
 _INSPECT_AREA_RE = re.compile(
     r"done: inspect type=area"
-    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+))?"
-    r"\s+tag=(?P<tag>\S+)"
+    r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$))?"
+    r"\s+tag=(?P<tag>\S+)(?=\s|$)"
     r"(?:.*?\bnth=(?P<nth>\d+))?")
 
+# A legal inspect row is a few hundred chars (name=
+# included). The result column is consumer-written free
+# text, so refuse past this cap instead of scanning an
+# unbounded string; leading-zero fields stay free inside
+# it. Past-cap rows are malformed, not live witnesses.
+MAX_INSPECT_RESULT_CHARS = 8192
 
-def _bounded_int(text, base, max_significant):
+_INT32_MIN = -2**31
+_INT32_MAX = 2**31 - 1
+
+
+def _bounded_int(text, base, max_significant,
+                 lo=None, hi=None):
     """int(text, base) with a significant-digit cap.
 
     The result column is consumer-written free text: an
@@ -86,7 +106,11 @@ def _bounded_int(text, base, max_significant):
     limit raised a bare ValueError out of the parse (and a
     merely huge run built a giant int no NWN field can
     hold). Leading zeros are free; more than
-    max_significant significant digits is malformed."""
+    max_significant significant digits is malformed. When
+    lo/hi are given the value must also fit that range:
+    nth (an object index) and type (an OBJECT_TYPE) are
+    NWScript int32, so a well-formed 9999999999 is still
+    not a live witness."""
     digits = text.lstrip("-+").lstrip("0") or "0"
     if len(digits) > max_significant:
         raise ValueError(
@@ -95,7 +119,14 @@ def _bounded_int(text, base, max_significant):
     # Convert the stripped digits, not text: the 4300-digit
     # limit counts leading zeros too.
     value = int(digits, base)
-    return -value if text.startswith("-") else value
+    if text.startswith("-"):
+        value = -value
+    if (lo is not None and value < lo) or \
+            (hi is not None and value > hi):
+        raise ValueError(
+            f"integer field outside [{lo}, {hi}]: "
+            f"{text[:24]!r}")
+    return value
 
 
 def _bounded_coord(text):
@@ -141,6 +172,8 @@ def parse_inspect_result(result):
     # crashed the regex search with a bare TypeError.
     if not isinstance(result, str) or not result:
         return None
+    if len(result) > MAX_INSPECT_RESULT_CHARS:
+        return None
     try:
         return _parse_inspect_result_str(result)
     except ValueError:
@@ -166,7 +199,7 @@ def _parse_inspect_result_str(result):
             "position": (_bounded_coord(m2.group("x")),
                          _bounded_coord(m2.group("y")),
                          _bounded_coord(m2.group("z"))),
-            "nth": (_bounded_int(m2.group("nth"), 10, 10)
+            "nth": (_bounded_int(m2.group("nth"), 10, 10, 0, _INT32_MAX)
                     if m2.group("nth") is not None
                     else None),
         }
@@ -178,7 +211,7 @@ def _parse_inspect_result_str(result):
             "type": "area",
             "area_tag": m3.group("tag") or None,
             "position": None,
-            "nth": (_bounded_int(m3.group("nth"), 10, 10)
+            "nth": (_bounded_int(m3.group("nth"), 10, 10, 0, _INT32_MAX)
                     if m3.group("nth") is not None
                     else None),
         }
@@ -192,11 +225,12 @@ def _parse_inspect_result_str(result):
                _bounded_coord(m.group("z")))
     return {
         "oid": _bounded_int(m.group("oid"), 16, 8),
-        "type": (_bounded_int(m.group("type"), 10, 10)
+        "type": (_bounded_int(m.group("type"), 10, 10,
+                              _INT32_MIN, _INT32_MAX)
                  if m.group("type") is not None else None),
         "area_tag": m.group("area") or None,
         "position": pos,
-        "nth": (_bounded_int(m.group("nth"), 10, 10)
+        "nth": (_bounded_int(m.group("nth"), 10, 10, 0, _INT32_MAX)
                 if m.group("nth") is not None else None),
     }
 
