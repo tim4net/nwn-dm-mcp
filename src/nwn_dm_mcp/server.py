@@ -4378,9 +4378,21 @@ def tool_player_resolve_tag(args):
     authored state, never a live oid. When no bridge DB
     is configured the static section is all there is
     and the tool says so instead of inventing an oid."""
-    tag = args.get("tag") or args.get("target_tag")
-    if not tag or not isinstance(tag, str) \
-            or not tag.strip():
+    # _tag_arg, like the bridge tag fields (#90):
+    # a whitespace-only tag is truthy, so the raw
+    # or-chain let tag=" " shadow a real target_tag
+    # alias and refuse instead of falling back
+    # (Glimmer read pass, Dec 16). _tag_arg returns
+    # None for None/""/whitespace (the omission
+    # forms, so the alias gets its turn) and
+    # refuses a non-string tag pre-enqueue instead
+    # of coercing or silently falling through. A
+    # real tag still wins over the alias verbatim,
+    # spaces included.
+    tag = (_tag_arg(args, "tag", "player_resolve_tag")
+           or _tag_arg(args, "target_tag",
+                       "player_resolve_tag"))
+    if not tag:
         raise ToolError("player_resolve_tag needs 'tag' "
                         "(the object Tag to resolve)")
     nth = args.get("nth")

@@ -466,10 +466,25 @@ def tool_text(resp):
     result = resp.get("result") or {}
     if not isinstance(result, dict):
         return f"malformed driver response: {resp!r}", True
+    content = result.get("content", [])
+    # A non-list content (42, None, True) crashed
+    # bare TypeError iterating it, while a dict/str
+    # content iterated keys/chars, filtered to no
+    # parts, and read back as an empty success
+    # (Glimmer read pass, Dec 16). MCP content is
+    # a list; anything else present is malformed,
+    # reported as an error like the shapes above.
+    # A missing content key stays the empty form.
+    if not isinstance(content, list):
+        return f"malformed driver response: {resp!r}", True
+    # A non-string text value crashed the join the
+    # same way; skip it like the non-dict /
+    # non-text entries already skipped here.
     parts = [c.get("text", "")
-             for c in result.get("content", [])
+             for c in content
              if isinstance(c, dict)
-             and c.get("type") == "text"]
+             and c.get("type") == "text"
+             and isinstance(c.get("text", ""), str)]
     return "\n".join(parts), bool(result.get("isError"))
 
 

@@ -15,6 +15,10 @@ non-object line on the server stdout crashed the
 reader into marking the server dead and exiting
 the serving daemon. All refuse/skip pre-dispatch
 now; omission/None args stay the empty form.
+tool_text likewise reports a non-list result
+content as malformed instead of crashing on a
+scalar or reading a dict/str content back as an
+empty success (Glimmer read pass, Dec 16).
 
 Run: python3 tests/test_driver_entry_validators.py
 """
@@ -170,6 +174,33 @@ def test_dm_remote():
                 {"result": {"content": ["x", 1]}}):
         text, is_error = dm_remote.tool_text(bad)
         assert isinstance(text, str), bad
+    # A non-list content is malformed, never a
+    # bare TypeError iterating a scalar (42, None,
+    # True) and never the empty success a dict/str
+    # content filtered down to (Glimmer read
+    # pass, Dec 16).
+    for bad_content in (42, None, True, 1.5,
+                        {"type": "text",
+                         "text": "hi"}, "hi"):
+        text, is_error = dm_remote.tool_text(
+            {"result": {"content": bad_content}})
+        assert is_error is True, bad_content
+        assert "malformed" in text, \
+            (bad_content, text)
+    # A non-string text value is skipped like a
+    # non-dict entry, not a join TypeError; the
+    # legal text parts around it still land.
+    text, is_error = dm_remote.tool_text(
+        {"result": {"content": [
+            {"type": "text", "text": 42},
+            {"type": "text", "text": None},
+            {"type": "text", "text": "hi"}],
+            "isError": False}})
+    assert text == "hi" and is_error is False
+    # Missing content stays the empty form.
+    text, is_error = dm_remote.tool_text(
+        {"result": {}})
+    assert text == "" and is_error is False
     text, is_error = dm_remote.tool_text(
         {"result": {"content": [
             {"type": "text", "text": "hi"}],
