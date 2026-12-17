@@ -392,6 +392,43 @@ def test_result_duplicate_or_misplaced_labels_refused():
     assert r["oid"] == 0x1A and r["type"] is None
 
 
+def test_done_duplicate_fields_refused_not_first_wins():
+    # Duplicate identity/position/index labels in the
+    # done/area forms parsed first-wins and dropped the
+    # second label: tag=First tag=Second presented area
+    # tag First, pos=(1,2,3) pos=(9,9,9) presented the
+    # first position, and nth=0 nth=7 presented nth 0.
+    # Each names which object/place the row witnessed,
+    # so a row carrying two values for one field is
+    # ambiguous and must refuse, never pick one.
+    assert p("done: inspect type=creature oid:1a "
+             "tag=First tag=Second area=A "
+             "pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) pos=(9,9,9) "
+             "nth=0") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 nth=7") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) area=B nth=0") is None
+    assert p("done: inspect type=area oid:1a "
+             "tag=First tag=Second nth=0") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 nth=7") is None
+    # Single labels, trailing non-identity fields, and
+    # absent nth (older consumers) still parse.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "nth=0")
+    assert r["area_tag"] == "A" and r["nth"] == 0
+    assert r["position"] == (1.0, 2.0, 3.0)
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=A pos=(1,2,3) hp=5/5")
+    assert r["nth"] is None
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["area_tag"] == "A" and r["nth"] == 0
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -408,4 +445,5 @@ if __name__ == "__main__":
     test_done_area_hunt_does_not_skip_first_label()
     test_done_hunts_do_not_cross_oid_label()
     test_result_duplicate_or_misplaced_labels_refused()
+    test_done_duplicate_fields_refused_not_first_wins()
     print("test_bridge_inspect_result_bounds: OK")
