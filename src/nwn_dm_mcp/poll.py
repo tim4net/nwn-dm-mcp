@@ -81,13 +81,25 @@ def parse_bnxi_reply(packet: bytes) -> dict:
     return info
 
 
-def _expected_addrs(host: str, port: int) -> set:
-    """Resolve the polled host to the (ip, port) source addresses a
-    genuine reply may come from. A hostname may resolve to several
-    addresses; any of them, on the polled port, counts."""
+def _resolve_addrs(host: str, port: int) -> list:
+    """Resolve the polled host ONCE to its (ip, port) addresses, in
+    resolver order, deduplicated. The first is the send destination
+    and the whole set is the accepted reply sources, so the two can
+    never disagree: handing the hostname to sendto would resolve a
+    second time, and a DNS flip between the resolutions would send
+    to an address outside the expected set and fail closed on a
+    genuine reply. A hostname may resolve to several addresses; any
+    of them, on the polled port, counts as a reply source."""
     infos = socket.getaddrinfo(host, port, socket.AF_INET,
                                socket.SOCK_DGRAM)
-    return {(info[4][0], info[4][1]) for info in infos}
+    addrs = []
+    for info in infos:
+        addr = (info[4][0], info[4][1])
+        if addr not in addrs:
+            addrs.append(addr)
+    if not addrs:
+        raise OSError(f"no addresses resolved for {host!r}")
+    return addrs
 
 
 def _recv_from_expected(sock, expected: set, timeout: float) -> bytes:
@@ -117,8 +129,9 @@ def poll_server(host: str, port: int, account: str = "dm",
     (BNXR). Only replies whose UDP source address matches the
     polled host and port are accepted; others are ignored.
     Raises socket.timeout if nothing answers."""
-    addr = (host, port)
-    expected = _expected_addrs(host, port)
+    resolved = _resolve_addrs(host, port)
+    addr = resolved[0]
+    expected = set(resolved)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         result = {"host": host, "port": port}
