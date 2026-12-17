@@ -36,9 +36,10 @@ def test_read_stdio_line():
     # clean EOF returns None.
     assert read(io.BytesIO(b"partial"), 64) == b"partial"
     assert read(io.BytesIO(b""), 64) is None
-    # Over-cap with a newline refuses, and the stream
-    # stays in sync for the next line.
-    stream = io.BytesIO(b"x" * 200 + b"\nnext\n")
+    # Over-cap whose newline falls inside the drain
+    # bound (cap further bytes) refuses in one call
+    # and the stream stays in sync for the next line.
+    stream = io.BytesIO(b"x" * 100 + b"\nnext\n")
     try:
         read(stream, 64)
     except ValueError as e:
@@ -46,16 +47,38 @@ def test_read_stdio_line():
     else:
         raise AssertionError("over-cap line accepted")
     assert read(stream, 64) == b"next\n"
-    # Over-cap with no newline at all refuses instead
-    # of buffering the stream, then EOF reads clean.
+    # Past the drain bound the line is abandoned
+    # mid-stream (bounded work per call, however long
+    # the garbage runs); the remainder is re-read as
+    # further refusals or malformed segments until
+    # the newline, then the next line resyncs whole.
+    stream = io.BytesIO(b"x" * 5000 + b"\nnext\n")
+    seen = []
+    for _ in range(100):
+        try:
+            line = read(stream, 64)
+        except ValueError:
+            continue
+        if line is None:
+            break
+        seen.append(line)
+        if line == b"next\n":
+            break
+    assert seen[-1:] == [b"next\n"], seen
+    # A newline-less stream refuses in bounded calls
+    # instead of draining whole in one, and EOF still
+    # reads clean at the end.
     stream = io.BytesIO(b"x" * 200000)
-    try:
-        read(stream, 64)
-    except ValueError as e:
-        assert "exceeds 64" in str(e), e
-    else:
-        raise AssertionError("newline-less line accepted")
-    assert read(stream, 64) is None
+    calls = 0
+    while True:
+        try:
+            line = read(stream, 64)
+        except ValueError:
+            calls += 1
+            continue
+        assert line is None, line
+        break
+    assert calls > 100, calls
 
 
 class FakeStdin:
@@ -95,11 +118,21 @@ def test_run_stdio_cap():
     # Over-cap line: -32700, no dispatch, next legal
     # request still answers.
     resps = run_stdio_on(
-        b"x" * 200 + b"\n" + ping.encode() + b"\n")
+        b"x" * 100 + b"\n" + ping.encode() + b"\n")
     assert resps[0]["id"] is None, resps
     assert resps[0]["error"]["code"] == -32700, resps
     assert resps[1] == {"jsonrpc": "2.0", "id": 1,
                         "result": {}}, resps
+    # Garbage far past the drain bound: abandoned and
+    # re-read in bounded pieces, every piece refused
+    # or malformed, and the ping after the newline
+    # still resyncs and answers.
+    resps = run_stdio_on(
+        b"x" * 5000 + b"\n" + ping.encode() + b"\n")
+    assert resps[-1] == {"jsonrpc": "2.0", "id": 1,
+                         "result": {}}, resps
+    assert all(r["error"]["code"] == -32700
+               for r in resps[:-1]), resps
     # Invalid UTF-8 refuses as a parse error instead of
     # killing the loop; blank lines still skip.
     resps = run_stdio_on(

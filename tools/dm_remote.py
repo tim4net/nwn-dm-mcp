@@ -220,7 +220,7 @@ def _read_line_capped(sock, cap):
     return data
 
 
-def _read_server_line(stream, cap):
+def _read_server_line(stream, cap, drain_cap=None):
     """One newline-terminated line from the server
     process stdout, at most cap content bytes, or
     None at EOF. The daemon reader iterated
@@ -232,11 +232,28 @@ def _read_server_line(stream, cap):
     out on a call that executed. That was the one
     line read the socket caps above (#180) and the
     server stdio cap (#181) did not cover. An
-    over-cap line is drained to its newline in
+    over-cap line is drained toward its newline in
     bounded chunks and refused with ValueError, so
     the stream stays in sync for the next reply
     instead of buffering without bound (server.py
-    _read_stdio_line, same shape) (#107)."""
+    _read_stdio_line, same shape) (#107).
+
+    The drain itself is bounded too (Glimmer wart on
+    #194): at most drain_cap further bytes (default
+    cap) are consumed looking for the newline. The
+    unbounded drain bounded memory but not work - a
+    peer streaming without a newline parked the
+    reader inside one call forever, routing nothing.
+    Past the drain bound the line is abandoned
+    mid-stream and refused; the reader re-enters and
+    the remainder is re-read as further over-cap or
+    malformed lines until the newline segment, after
+    which the next reply resyncs and lands. A peer
+    that stalls mid-line still blocks in readline,
+    the same as a legal partial line; the bound caps
+    the work once bytes are flowing."""
+    if drain_cap is None:
+        drain_cap = cap
     line = stream.readline(cap + 2)
     if not line:
         return None
@@ -246,9 +263,14 @@ def _read_server_line(stream, cap):
     if len(content) <= cap:
         return line
     if not line.endswith(b"\n"):
-        while True:
-            chunk = stream.readline(65536)
-            if not chunk or chunk.endswith(b"\n"):
+        drained = 0
+        while drained <= drain_cap:
+            chunk = stream.readline(
+                min(65536, drain_cap - drained + 1))
+            if not chunk:
+                break
+            drained += len(chunk)
+            if chunk.endswith(b"\n"):
                 break
     raise ValueError(f"server line exceeds {cap} bytes")
 
@@ -322,7 +344,7 @@ class Daemon:
         self.dead = None             # reason string once server dies
         self.serving = False
         self.started = time.time()
-        self.last_rx = None          # last line from server stdout
+        self.last_rx = None          # last valid reply from server
 
     # -- server process -------------------------------------------------
 
@@ -356,16 +378,19 @@ class Daemon:
                         self.proc.stdout,
                         MAX_REPLY_LINE_BYTES)
                 except ValueError:
-                    # Over-cap line: drained and
-                    # refused like a malformed one,
+                    # Over-cap line: drained (bounded)
+                    # and refused like a malformed one,
                     # never buffered whole and never
                     # fatal to the reader - the next
                     # reply still lands in its slot.
-                    self.last_rx = time.time()
+                    # No last_rx stamp: garbage is not
+                    # a reply, and stamping it made a
+                    # spewing or wedged peer read as
+                    # freshly heard from (Glimmer wart
+                    # on #194).
                     continue
                 if raw is None:
                     break
-                self.last_rx = time.time()
                 line = raw.strip()
                 if not line:
                     continue
@@ -401,6 +426,13 @@ class Daemon:
                     # dead + exit while serving), or
                     # landing bool True in slot 1.
                     continue
+                # Only a parsed protocol reply stamps
+                # last_rx; over-cap, malformed, and
+                # non-object garbage above does not, so
+                # server_last_rx_age_s measures time
+                # since the server last actually
+                # answered, not since it last spewed.
+                self.last_rx = time.time()
                 with self.lock:
                     slot = self.responses.get(
                         _rpc_slot_key(mid))

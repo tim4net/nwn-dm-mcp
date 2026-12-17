@@ -6878,12 +6878,24 @@ def run_http(bind: str, port: int) -> int:
 # ------------------------------------------------------------------ stdio
 
 
-def _read_stdio_line(stream, cap):
+def _read_stdio_line(stream, cap, drain_cap=None):
     """One newline-terminated line, at most cap content
     bytes, or None at EOF. An over-cap line is drained
-    to its newline in bounded chunks and refused with
-    ValueError, so the stream stays in sync for the
-    next request instead of buffering without bound."""
+    toward its newline in bounded chunks and refused
+    with ValueError, so the stream stays in sync for
+    the next request instead of buffering without
+    bound. The drain is itself byte-bounded (at most
+    drain_cap further bytes, default cap; the Glimmer
+    wart on dm_remote #194, same shape here): the
+    unbounded drain bounded memory but not work, and a
+    peer streaming without a newline parked the stdio
+    loop inside one call forever. Past the bound the
+    line is abandoned mid-stream and refused; the
+    remainder is re-read as further over-cap or
+    malformed lines until the newline segment, after
+    which the next request resyncs and answers."""
+    if drain_cap is None:
+        drain_cap = cap
     line = stream.readline(cap + 2)
     if not line:
         return None
@@ -6893,9 +6905,14 @@ def _read_stdio_line(stream, cap):
     if len(content) <= cap:
         return line
     if not line.endswith(b"\n"):
-        while True:
-            chunk = stream.readline(65536)
-            if not chunk or chunk.endswith(b"\n"):
+        drained = 0
+        while drained <= drain_cap:
+            chunk = stream.readline(
+                min(65536, drain_cap - drained + 1))
+            if not chunk:
+                break
+            drained += len(chunk)
+            if chunk.endswith(b"\n"):
                 break
     raise ValueError(f"stdio line exceeds {cap} bytes")
 
