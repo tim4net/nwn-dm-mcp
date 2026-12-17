@@ -98,13 +98,14 @@ def parse_bnxi_reply(packet: bytes) -> dict:
 
 def _resolve_addrs(host: str, port: int) -> list:
     """Resolve the polled host ONCE to its (ip, port) addresses, in
-    resolver order, deduplicated. The first is the send destination
-    and the whole set is the accepted reply sources, so the two can
-    never disagree: handing the hostname to sendto would resolve a
-    second time, and a DNS flip between the resolutions would send
-    to an address outside the expected set and fail closed on a
-    genuine reply. A hostname may resolve to several addresses; any
-    of them, on the polled port, counts as a reply source."""
+    resolver order, deduplicated. Every address is a BNES send
+    destination and the whole set is the accepted reply sources, so
+    the two can never disagree: handing the hostname to sendto
+    would resolve a second time, and a DNS flip between the
+    resolutions would send to an address outside the expected set
+    and fail closed on a genuine reply. A hostname may resolve to
+    several addresses; any of them, on the polled port, counts as
+    a reply source."""
     infos = socket.getaddrinfo(host, port, socket.AF_INET,
                                socket.SOCK_DGRAM)
     addrs = []
@@ -117,13 +118,15 @@ def _resolve_addrs(host: str, port: int) -> list:
     return addrs
 
 
-def _recv_from_expected(sock, expected: set, timeout: float) -> bytes:
+def _recv_from_expected(sock, expected: set, timeout: float):
     """Receive one datagram from an expected source address.
 
-    Datagrams from any other sender are ignored and the wait
-    continues until the timeout budget for this phase expires, so a
-    stray or spoofed BNER/BNXR cannot pose as the polled server.
-    Raises socket.timeout if no expected sender answers in time."""
+    Returns (data, addr) so the caller can aim the next phase at
+    the address that actually answered. Datagrams from any other
+    sender are ignored and the wait continues until the timeout
+    budget for this phase expires, so a stray or spoofed
+    BNER/BNXR cannot pose as the polled server. Raises
+    socket.timeout if no expected sender answers in time."""
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
@@ -133,7 +136,7 @@ def _recv_from_expected(sock, expected: set, timeout: float) -> bytes:
         sock.settimeout(remaining)
         data, addr = sock.recvfrom(65535)
         if (addr[0], addr[1]) in expected:
-            return data
+            return data, (addr[0], addr[1])
         # Mismatched source: drop it and keep waiting.
 
 
@@ -150,18 +153,38 @@ def poll_server(host: str, port: int, account: str = "dm",
     bnes = build_bnes()
     bnxi = build_bnxi(account, public_id)
     resolved = _resolve_addrs(host, port)
-    addr = resolved[0]
     expected = set(resolved)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         result = {"host": host, "port": port}
-        sock.sendto(bnes, addr)
-        data = _recv_from_expected(sock, expected, timeout)
+        # BNES is an unauthenticated probe with nothing sensitive
+        # in it, so send it to every resolved address: probing
+        # only resolved[0] left no fallback when the first
+        # address was dead but a later one was the live server,
+        # even though replies from that later address were
+        # already accepted. The first expected reply wins, and
+        # BNXI - which carries the account and public_id - goes
+        # only to the address that answered. A send error on one
+        # address (e.g. no route) must not kill the fallback to
+        # the rest; only if every send fails does it raise.
+        sent = 0
+        last_error = None
+        for addr in resolved:
+            try:
+                sock.sendto(bnes, addr)
+                sent += 1
+            except OSError as exc:
+                last_error = exc
+        if not sent:
+            raise last_error
+        data, responder = _recv_from_expected(
+            sock, expected, timeout)
         name = parse_bner(data)
         if name is not None:
             result["server_name"] = name
-        sock.sendto(bnxi, addr)
-        data = _recv_from_expected(sock, expected, timeout)
+        sock.sendto(bnxi, responder)
+        data, _responder = _recv_from_expected(
+            sock, expected, timeout)
         result.update(parse_bnxi_reply(data))
         return result
     finally:
