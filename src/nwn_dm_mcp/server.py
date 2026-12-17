@@ -6372,6 +6372,30 @@ MAX_HTTP_BODY_BYTES = 1024 * 1024
 MAX_STDIO_LINE_BYTES = 1024 * 1024
 
 
+def _no_dup_object(pairs):
+    # Duplicate JSON keys: plain json.loads keeps the
+    # LAST value silently, so one request carried two
+    # meanings - {"method": "ping", "method":
+    # "tools/call", ...} or a params name spelled
+    # twice, benign first and destructive second
+    # (an escaped spelling, "\u0074ool", hides the
+    # repeat from a text scan but decodes to the
+    # same key). Anything upstream that read the
+    # first value - a logger, an auditor, another
+    # parser - saw a different request than the one
+    # dispatched. Refuse as a parse error, the shape
+    # malformed JSON already produces on both
+    # transports (#107). Same key in sibling objects
+    # is not a duplicate and parses as before.
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(
+                f"duplicate JSON key: {key!r}")
+        obj[key] = value
+    return obj
+
+
 # ------------------------------------------------------------------ JSON-RPC
 
 
@@ -6576,7 +6600,9 @@ def run_http(bind: str, port: int) -> int:
                 return
             raw = self.rfile.read(length) if length > 0 else b""
             try:
-                msg = json.loads(raw.decode("utf-8"))
+                msg = json.loads(
+                    raw.decode("utf-8"),
+                    object_pairs_hook=_no_dup_object)
             except (ValueError, UnicodeDecodeError,
                     RecursionError):
                 # Deeply nested JSON inside the body cap
@@ -6670,7 +6696,8 @@ def run_stdio() -> int:
         if not line:
             continue
         try:
-            msg = json.loads(line)
+            msg = json.loads(
+                line, object_pairs_hook=_no_dup_object)
         except (json.JSONDecodeError, UnicodeDecodeError,
                 RecursionError):
             # Same nested-JSON RecursionError as the HTTP
