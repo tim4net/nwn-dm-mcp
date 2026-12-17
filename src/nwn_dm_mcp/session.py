@@ -132,6 +132,17 @@ CAST_SETTLE_SECONDS = 20.0
 # bundles (NWNSession) for the entry-limbo census.
 ECHO_SIGNATURE = b"P\x36\x02\x0b\x00\x00\x00"
 
+# Ceiling on one inflated compressed bundle (0x0F segment or
+# 0x0E standalone). The announced u32 size is peer-controlled;
+# the real client inflates with avail_out = announced size
+# (INTERACT.md), so output past the announcement is already
+# corruption, and an announcement past this cap is refused
+# pre-inflate instead of letting a small deflate segment
+# expand unbounded in memory. Observed live bundles are
+# single-digit KiB; 1 MiB matches the transport caps in
+# server.py.
+MAX_Z_BUNDLE_BYTES = 1024 * 1024
+
 
 def _event_names_target(event, target):
     """Does a mask-0x40 witness event name `target`
@@ -979,21 +990,46 @@ class NWNSession:
         csum = frame_checksum(frame)
         out += frame[:1] + csum.to_bytes(2, "big") + frame[3:]
 
-    def _emit_segment(self, out: bytearray):
-        """Inflate the completed segment through the
-        connection's persistent zlib stream."""
-        seg = bytes(self._zseg)
-        self._zseg = None
+    def _inflate_announced(self, zobj, data: bytes,
+                           size: int):
+        """Inflate `data` expecting exactly the announced
+        `size` bytes, or return None (counting z_errors).
+        Output is capped at size + 1 so a segment that
+        expands past its announcement - or announces past
+        MAX_Z_BUNDLE_BYTES - never materializes unbounded
+        in memory, and a size mismatch is refused instead
+        of emitted: _emit_bundle masks the bundle length
+        into a u16 frame field, so an over-announced
+        bundle would corrupt the reframed walk anyway.
+        Refusing a persistent-stream segment desyncs that
+        stream, the same posture as the zlib.error path:
+        count it and keep receiving."""
+        if size > MAX_Z_BUNDLE_BYTES:
+            self.z_errors += 1
+            return None
         try:
-            bundle = self._zobj.decompress(seg)
+            bundle = zobj.decompress(data, size + 1)
         except zlib.error:
             # A lost fragment desyncs the stream for good;
             # count it and keep receiving rather than kill
             # the session's hold loop.
             self.z_errors += 1
-            return
-        if len(bundle) != self._zsize:
+            return None
+        if (len(bundle) != size or zobj.unconsumed_tail
+                or zobj.unused_data):
             self.z_errors += 1
+            return None
+        return bundle
+
+    def _emit_segment(self, out: bytearray):
+        """Inflate the completed segment through the
+        connection's persistent zlib stream."""
+        seg = bytes(self._zseg)
+        self._zseg = None
+        bundle = self._inflate_announced(
+            self._zobj, seg, self._zsize)
+        if bundle is None:
+            return
         self.z_messages += 1
         self._note_expanded(self._zfid)
         self._emit_bundle(out, self._zhdr, bundle,
@@ -1004,13 +1040,10 @@ class NWNSession:
         """Inflate a standalone (0x0E) compressed frame:
         [u32 size] + a complete fresh zlib stream."""
         size = int.from_bytes(payload[:4], "little")
-        try:
-            bundle = zlib.decompressobj().decompress(payload[4:])
-        except zlib.error:
-            self.z_errors += 1
+        bundle = self._inflate_announced(
+            zlib.decompressobj(), payload[4:], size)
+        if bundle is None:
             return
-        if len(bundle) != size:
-            self.z_errors += 1
         self.z_messages += 1
         self._note_expanded(fid)
         self._emit_bundle(out, hdr, bundle, fid=fid)
