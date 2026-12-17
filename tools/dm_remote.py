@@ -419,7 +419,18 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     s.close()
     if not data:
         raise DriverError("daemon sent no reply")
-    return json.loads(data.decode())
+    resp = json.loads(data.decode())
+    if not isinstance(resp, dict):
+        # Every daemon reply is an object (a result
+        # envelope or {"driver_error": ...}); a
+        # valid-JSON non-object reply crashed the
+        # "driver_error" in resp checks in main()
+        # bare (TypeError on a scalar, AttributeError
+        # on .get for a list/str) instead of the
+        # clean DriverError exit.
+        raise DriverError(
+            f"malformed driver response: {resp!r}")
+    return resp
 
 
 def daemon_alive(cfg):
@@ -486,6 +497,30 @@ def tool_text(resp):
              and c.get("type") == "text"
              and isinstance(c.get("text", ""), str)]
     return "\n".join(parts), bool(result.get("isError"))
+
+
+def response_is_error(resp):
+    """True when a tools/call envelope failed.
+
+    The call --json path read result.get("isError")
+    off `resp.get("result") or {}`: a truthy
+    non-dict result ("oops", 42, [...]) crashed
+    bare AttributeError, and a JSON-RPC error
+    envelope (no result at all) read back as exit
+    0 - a false success the non-json path already
+    refused. A missing/None result with no error
+    key stays the empty form, matching tool_text.
+    """
+    if not isinstance(resp, dict):
+        return True
+    if "error" in resp:
+        return True
+    result = resp.get("result")
+    if result is None:
+        return False
+    if not isinstance(result, dict):
+        return True
+    return bool(result.get("isError"))
 
 
 def main(argv=None):
@@ -558,9 +593,13 @@ def main(argv=None):
                                  "args": {}})
             if "driver_error" in resp:
                 raise DriverError(resp["driver_error"])
-            text, _ = tool_text(resp)
+            text, is_error = tool_text(resp)
             print(text)
-            return 0
+            # Discarding is_error (and any JSON-RPC
+            # error envelope) reported a failed
+            # dm_status as exit 0.
+            return 1 if (is_error
+                         or response_is_error(resp)) else 0
         if args.cmd == "call":
             targs = json.loads(args.args)
             if not isinstance(targs, dict):
@@ -571,8 +610,7 @@ def main(argv=None):
                 raise DriverError(resp["driver_error"])
             if args.json:
                 print(json.dumps(resp, indent=2))
-                result = resp.get("result") or {}
-                return 1 if result.get("isError") else 0
+                return 1 if response_is_error(resp) else 0
             if "error" in resp:
                 print(f"JSON-RPC error: {resp['error']}",
                       file=sys.stderr)
@@ -586,7 +624,9 @@ def main(argv=None):
             if "driver_error" in resp:
                 raise DriverError(resp["driver_error"])
             print(json.dumps(resp, indent=2))
-            return 0
+            # Raw passthrough still reports failure:
+            # a JSON-RPC error envelope exited 0.
+            return 1 if "error" in resp else 0
     except DriverError as e:
         print(f"dm_remote: {e}", file=sys.stderr)
         return 2

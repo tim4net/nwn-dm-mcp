@@ -19,10 +19,20 @@ tool_text likewise reports a non-list result
 content as malformed instead of crashing on a
 scalar or reading a dict/str content back as an
 empty success (Glimmer read pass, Dec 16).
+The call --json exit guard read isError off
+`resp.get("result") or {}`: a truthy non-dict
+result crashed bare and a JSON-RPC error
+envelope exited 0; status discarded is_error
+and rpc always exited 0 the same way, and a
+valid-JSON non-object daemon reply crashed
+main()'s driver_error check. All report
+failure cleanly now; legal envelopes unchanged.
 
 Run: python3 tests/test_driver_entry_validators.py
 """
+import contextlib
 import http.client
+import io
 import importlib.util
 import json
 import os
@@ -206,6 +216,91 @@ def test_dm_remote():
             {"type": "text", "text": "hi"}],
             "isError": False}})
     assert text == "hi" and is_error is False
+    # response_is_error / call --json exit guard:
+    # a JSON-RPC error envelope read back as exit
+    # 0 (false success) and a truthy non-dict
+    # result crashed result.get bare.
+    for resp, expected in (
+            ({"result": {"isError": False}}, False),
+            ({"result": {"isError": True}}, True),
+            ({"result": {}}, False),
+            ({}, False),
+            ({"result": None}, False),
+            ({"error": {"code": -32602}}, True),
+            ({"result": "oops"}, True),
+            ({"result": 42}, True),
+            ({"result": ["x"]}, True),
+            ([], True), ("x", True), (None, True)):
+        assert dm_remote.response_is_error(resp) \
+            is expected, resp
+    # main() exit codes over a stubbed daemon:
+    # call --json, status and rpc all report
+    # failure instead of exit 0 / a bare crash.
+    real = (dm_remote.load_config,
+            dm_remote.ensure_daemon,
+            dm_remote.send_op)
+    dm_remote.load_config = lambda path: {}
+    dm_remote.ensure_daemon = lambda cfg: None
+    try:
+        cases = (
+            (["call", "dm_status", "--json"],
+             {"result": {"isError": True}}, 1),
+            (["call", "dm_status", "--json"],
+             {"error": {"code": -32602}}, 1),
+            (["call", "dm_status", "--json"],
+             {"result": "oops"}, 1),
+            (["call", "dm_status", "--json"],
+             {"result": {"isError": False}}, 0),
+            (["status"],
+             {"result": {"content": [
+                 {"type": "text", "text": "down"}],
+                 "isError": True}}, 1),
+            (["status"],
+             {"result": {"content": [
+                 {"type": "text", "text": "up"}],
+                 "isError": False}}, 0),
+            (["rpc", "{}"],
+             {"error": {"code": -32600}}, 1),
+            (["rpc", "{}"], {"result": {}}, 0),
+        )
+        for argv, resp, expected in cases:
+            dm_remote.send_op = (
+                lambda cfg, op, resp=resp: resp)
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = dm_remote.main(argv)
+            assert code == expected, (argv, resp, code)
+    finally:
+        (dm_remote.load_config,
+         dm_remote.ensure_daemon,
+         dm_remote.send_op) = real
+    # send_op refuses a valid-JSON non-object
+    # daemon reply as DriverError, not a crash
+    # in main()'s "driver_error" in resp check.
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        srv = socket.socket(socket.AF_UNIX,
+                            socket.SOCK_STREAM)
+        srv.bind(os.path.join(td, "driver.sock"))
+        srv.listen(1)
+
+        def serve_once():
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            conn.sendall(b"[1, 2]\n")
+            conn.close()
+
+        threading.Thread(target=serve_once,
+                         daemon=True).start()
+        try:
+            dm_remote.send_op({"state_dir": td},
+                              {"op": "ping"}, timeout=5)
+        except dm_remote.DriverError as e:
+            assert "malformed" in str(e), e
+        else:
+            raise AssertionError(
+                "non-object reply accepted")
+        finally:
+            srv.close()
     # _reader: a valid-JSON non-object line is
     # skipped, the following real reply still lands.
     d2 = dm_remote.Daemon({"state_dir": "/tmp"})
