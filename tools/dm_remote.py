@@ -68,10 +68,36 @@ REQUEST_TIMEOUT = 180.0
 # older than the default max age (12 missed beats) is stale.
 HEARTBEAT_EVERY = 15.0
 DEFAULT_MAX_HEARTBEAT_AGE = 180.0
+# The daemon socket is newline-framed JSON both ways. The
+# read loops buffered until a newline with no cap and (on
+# the daemon side) no timeout: a client streaming bytes
+# without a newline grew the daemon buffer without bound
+# and parked its thread, and a reply doing the same grew
+# the caller. A request is one tool call, already capped
+# at 1 MiB on the HTTP and seat_feed surfaces; a reply is
+# tool text, given generous headroom. Over-cap refuses
+# instead of buffering (the #177/#178 cap, socket layer).
+MAX_REQUEST_LINE_BYTES = 1024 * 1024
+MAX_REPLY_LINE_BYTES = 16 * 1024 * 1024
+CLIENT_READ_TIMEOUT = 30.0
 
 
 class DriverError(Exception):
     pass
+
+
+def _read_line_capped(sock, cap):
+    """One newline-terminated line, at most cap bytes."""
+    data = b""
+    while not data.endswith(b"\n"):
+        chunk = sock.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+        if len(data) > cap:
+            raise DriverError(
+                f"socket line exceeds {cap} bytes")
+    return data
 
 
 def load_config(path):
@@ -327,12 +353,13 @@ class Daemon:
 
     def _client(self, conn):
         try:
-            data = b""
-            while not data.endswith(b"\n"):
-                chunk = conn.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
+            # Per-operation timeout: bounds a client that
+            # trickles or holds a partial line; the tool
+            # dispatch between read and reply is not a
+            # socket operation and is unaffected.
+            conn.settimeout(CLIENT_READ_TIMEOUT)
+            data = _read_line_capped(
+                conn, MAX_REQUEST_LINE_BYTES)
             req = json.loads(data.decode())
             if not isinstance(req, dict):
                 raise DriverError(
@@ -409,14 +436,11 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     s.connect(sock_path(cfg))
-    s.sendall((json.dumps(op_obj) + "\n").encode())
-    data = b""
-    while not data.endswith(b"\n"):
-        chunk = s.recv(65536)
-        if not chunk:
-            break
-        data += chunk
-    s.close()
+    try:
+        s.sendall((json.dumps(op_obj) + "\n").encode())
+        data = _read_line_capped(s, MAX_REPLY_LINE_BYTES)
+    finally:
+        s.close()
     if not data:
         raise DriverError("daemon sent no reply")
     resp = json.loads(data.decode())
