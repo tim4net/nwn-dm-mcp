@@ -191,8 +191,13 @@ def poll_server(host: str, port: int, account: str = "dm",
         if name is not None:
             result["server_name"] = name
         sock.sendto(bnxi, responder)
+        # Pin the BNXR wait to the BNER responder: BNXI went only
+        # there, so a BNXR from another resolved address (a second
+        # server behind the same hostname, or a spoof from that
+        # address) is not a reply to this poll and must not supply
+        # the module fields.
         data, _responder = _recv_from_expected(
-            sock, expected, timeout, b"BNXR")
+            sock, {responder}, timeout, b"BNXR")
         result.update(parse_bnxi_reply(data))
         return result
     finally:
