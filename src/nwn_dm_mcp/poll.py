@@ -87,12 +87,26 @@ def parse_bnxi_reply(packet: bytes) -> dict:
                 "utf-8", "replace")
         pos += 1 + n
     # Remaining records are tag/length framed loosely; the version
-    # string is a printable run - extract it directly by pattern.
-    import re as _re
-    m = _re.search(rb"8193\.\d+\.\d+\.[0-9a-f]+\.S\.\d+\.\d+\.RX",
-                   packet)
-    if m:
-        info["version"] = m.group(0).decode("ascii")
+    # string is a printable run - extract it directly by pattern,
+    # but only from the records after the module record: searching
+    # the whole packet let a version-shaped run inside the module
+    # name (or inside a truncated module record, above) pose as
+    # the server build, ahead of the real version record. The
+    # component bounds keep a lying datagram from presenting a
+    # tens-of-kilobytes digit/hex run as the version; the real
+    # string is 8193.37.17.26c6e573.S.11.0.RX, so six digits and
+    # sixteen hex chars per component is generous headroom. The
+    # lookarounds refuse a match that is merely the tail/head of
+    # a longer alphanumeric run.
+    if "error" not in info:
+        import re as _re
+        m = _re.search(
+            rb"(?<![0-9A-Za-z.])8193\.\d{1,6}\.\d{1,6}"
+            rb"\.[0-9a-f]{1,16}\.S\.\d{1,6}\.\d{1,6}\.RX"
+            rb"(?![0-9A-Za-z])",
+            packet[pos:])
+        if m:
+            info["version"] = m.group(0).decode("ascii")
     return info
 
 
