@@ -204,7 +204,15 @@ class Daemon:
                     continue
                 try:
                     msg = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
+                    # A deeply nested line raises
+                    # RecursionError, not ValueError: it
+                    # fell into the outer except, which
+                    # marks the server dead and exits the
+                    # serving daemon - one stray line
+                    # killed the seat driver, the same
+                    # fate the non-object refusal below
+                    # already prevents.
                     continue
                 if not isinstance(msg, dict):
                     # A valid-JSON non-object line crashed
@@ -445,9 +453,10 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
         raise DriverError("daemon sent no reply")
     try:
         resp = json.loads(data.decode())
-    except ValueError as e:
-        # An invalid-JSON or invalid-UTF-8 reply raised
-        # bare JSONDecodeError / UnicodeDecodeError.
+    except (ValueError, RecursionError) as e:
+        # An invalid-JSON, invalid-UTF-8, or deeply
+        # nested reply raised bare JSONDecodeError /
+        # UnicodeDecodeError / RecursionError.
         # Both are ValueError subclasses, so main()
         # caught them as the caller's own bad JSON
         # instead of a malformed daemon reply, and
@@ -667,7 +676,10 @@ def main(argv=None):
     except DriverError as e:
         print(f"dm_remote: {e}", file=sys.stderr)
         return 2
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
+        # RecursionError: deeply nested --args / rpc
+        # JSON, bad input like any other bad JSON
+        # instead of a traceback.
         print(f"dm_remote: bad JSON: {e}", file=sys.stderr)
         return 2
     return 0

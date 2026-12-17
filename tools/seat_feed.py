@@ -93,7 +93,12 @@ def read_events(path, since):
             continue
         try:
             ev = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # A deeply nested line raises RecursionError,
+            # not ValueError: uncaught it poisoned the
+            # file, crashing every /events and /health
+            # read instead of being skipped like a
+            # mid-write line.
             continue
         if not isinstance(ev, dict):
             # A valid-JSON non-object line (123, "x", [..],
@@ -208,7 +213,11 @@ def make_handler(seat, events_file, driver_config=None,
                 if not isinstance(tool, str) or \
                         not isinstance(args, dict):
                     raise ValueError("tool/args shape")
-            except (ValueError, KeyError, UnicodeDecodeError):
+            except (ValueError, KeyError, UnicodeDecodeError,
+                    RecursionError):
+                # RecursionError: deeply nested JSON
+                # inside the body cap, same parse-refusal
+                # shape instead of a dropped connection.
                 self._json(400, {
                     "ok": False,
                     "error": "body must be JSON "
