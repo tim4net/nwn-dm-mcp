@@ -43,11 +43,12 @@ class FakeSocket:
     """Scripted UDP socket: each recvfrom pops one queued item,
     raising socket.timeout when the queue runs dry."""
 
-    def __init__(self, queue):
+    def __init__(self, queue, on_recv=None):
         self.queue = list(queue)
         self.sent = []
         self.closed = False
         self.timeouts = []
+        self.on_recv = on_recv
 
     def settimeout(self, value):
         self.timeouts.append(value)
@@ -58,19 +59,29 @@ class FakeSocket:
     def recvfrom(self, bufsize):
         if not self.queue:
             raise real_socket.timeout("queue empty")
-        return self.queue.pop(0)
+        item = self.queue.pop(0)
+        if self.on_recv is not None:
+            self.on_recv()
+        return item
 
     def close(self):
         self.closed = True
 
 
-def run_poll(queue, resolved=None, timeout=3.0):
-    fake = FakeSocket(queue)
+def run_poll(queue, resolved=None, timeout=3.0, host=HOST,
+             resolutions=None, clock=None, on_recv=None,
+             holder=None):
+    fake = FakeSocket(queue, on_recv=on_recv)
+    if holder is not None:
+        holder.append(fake)
     addrs = resolved if resolved is not None else [GOOD]
+    calls = []
 
-    def fake_getaddrinfo(host, port, family, socktype):
+    def fake_getaddrinfo(h, port, family, socktype):
+        calls.append(h)
+        seq = resolutions[len(calls) - 1] if resolutions else addrs
         return [(real_socket.AF_INET, real_socket.SOCK_DGRAM, 17,
-                 "", addr) for addr in addrs]
+                 "", addr) for addr in seq]
 
     namespace = types.SimpleNamespace(
         socket=lambda family, socktype: fake,
@@ -80,11 +91,17 @@ def run_poll(queue, resolved=None, timeout=3.0):
         getaddrinfo=fake_getaddrinfo,
     )
     real = poll.socket
+    real_time = poll.time
     poll.socket = namespace
+    if clock is not None:
+        poll.time = types.SimpleNamespace(
+            monotonic=lambda: clock[0])
     try:
-        result = poll.poll_server(HOST, PORT, timeout=timeout)
+        result = poll.poll_server(host, PORT, timeout=timeout)
     finally:
         poll.socket = real
+        poll.time = real_time
+    fake.resolve_calls = calls
     return result, fake
 
 
@@ -142,11 +159,73 @@ def test_timeout_budget_not_extended_by_spoofs():
         raise AssertionError("timeout not raised")
 
 
+def test_single_resolution_survives_dns_flip():
+    # Glimmer minor on #205: the expected set came from one
+    # getaddrinfo while sendto re-resolved the hostname, so a DNS
+    # flip between them sent to an address outside the expected
+    # set and the genuine reply failed closed. One resolution must
+    # now feed both: a second lookup (which here would flip to a
+    # different address) must never happen, and both sends must go
+    # to the resolved IP, not the hostname.
+    flipped = ("192.0.2.77", PORT)
+    queue = [
+        (bner("Real Name"), GOOD),
+        (bnxr("RealModule"), GOOD),
+    ]
+    result, fake = run_poll(
+        queue, host="poll.example.invalid",
+        resolutions=[[GOOD], [flipped], [flipped]])
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    assert fake.resolve_calls == ["poll.example.invalid"], \
+        fake.resolve_calls
+    assert [addr for _data, addr in fake.sent] == [GOOD, GOOD], \
+        fake.sent
+
+
+def test_nonzero_budget_not_extended_by_spoofs():
+    # Glimmer minor on #205: the zero-budget case does not prove a
+    # nonzero budget holds. Fake clock: each spoofed datagram
+    # arrives 0.4 s after the previous wait started, against a
+    # 1.0 s budget. The per-recv timeout must shrink with the
+    # remaining budget (never reset to 1.0), and once the deadline
+    # passes the poll must raise without consuming the genuine
+    # reply queued behind the spoofs.
+    clock = [100.0]
+
+    def advance():
+        clock[0] += 0.4
+
+    queue = [(bner("Spoofed Name"), WRONG_IP)] * 3 + [
+        (bner("Real Name"), GOOD)]
+    holder = []
+    try:
+        run_poll(queue, timeout=1.0, clock=clock, on_recv=advance,
+                 holder=holder)
+    except real_socket.timeout:
+        pass
+    else:
+        raise AssertionError("timeout not raised")
+    fake = holder[0]
+    # Waits shrink with the remaining budget, never reset: a
+    # budget-extending implementation would re-arm 1.0 s per spoof.
+    assert len(fake.timeouts) == 3, fake.timeouts
+    for got, want in zip(fake.timeouts, [1.0, 0.6, 0.2]):
+        assert abs(got - want) < 1e-9, fake.timeouts
+    # Exactly the three spoofs were consumed; the genuine reply
+    # queued behind them arrived after the deadline and was not
+    # accepted.
+    assert fake.queue == [(bner("Real Name"), GOOD)], fake.queue
+    assert abs(clock[0] - 101.2) < 1e-9, clock
+
+
 def main():
     test_spoofed_replies_ignored_both_phases()
     test_only_spoofed_replies_time_out()
     test_hostname_second_resolved_addr_accepted()
     test_timeout_budget_not_extended_by_spoofs()
+    test_single_resolution_survives_dns_flip()
+    test_nonzero_budget_not_extended_by_spoofs()
     print("poll source addr OK")
 
 
