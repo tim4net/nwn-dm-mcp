@@ -95,6 +95,39 @@ def _no_dup_object(pairs):
     return obj
 
 
+def _finite_json_float(text):
+    # Non-finite JSON numbers: Python json.loads
+    # accepts the non-standard constants NaN /
+    # Infinity / -Infinity, and an overflowing
+    # exponent (1e999) silently becomes inf. Neither
+    # is legal JSON, and both poison downstream:
+    # a NaN request id echoes back through
+    # json.dumps as bare NaN, which a strict MCP
+    # client cannot parse - the tool already ran
+    # but its reply reads as lost, inviting a retry
+    # of a destructive verb; in dm_remote a NaN
+    # reply id never matches its response slot
+    # (nan != nan), so the caller times out on a
+    # call that executed; a NaN event field or
+    # daemon reply re-dumps as invalid JSON for
+    # every strict reader. Refuse at parse, as a
+    # ValueError, landing in the parse-error shape
+    # each site already produces (#107). Finite
+    # floats, however large (1e308), parse as
+    # before; per-verb validators still bound them.
+    out = float(text)
+    if out != out or out in (float("inf"),
+                             float("-inf")):
+        raise ValueError(
+            f"non-finite JSON number: {text!r}")
+    return out
+
+
+def _refuse_json_constant(name):
+    raise ValueError(
+        f"non-finite JSON constant: {name!r}")
+
+
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
     (events, last_seq). A missing or partially written file
@@ -114,7 +147,10 @@ def read_events(path, since):
             continue
         try:
             ev = json.loads(
-                line, object_pairs_hook=_no_dup_object)
+                line,
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
         except (ValueError, RecursionError):
             # A deeply nested line raises RecursionError,
             # not ValueError: uncaught it poisoned the
@@ -215,7 +251,9 @@ def make_handler(seat, events_file, driver_config=None,
                     raise ValueError("body too large")
                 body = json.loads(
                     self.rfile.read(length).decode("utf-8"),
-                    object_pairs_hook=_no_dup_object)
+                    object_pairs_hook=_no_dup_object,
+                    parse_float=_finite_json_float,
+                    parse_constant=_refuse_json_constant)
                 if not isinstance(body, dict):
                     # A valid-JSON non-object body crashed
                     # body["tool"] with a bare TypeError

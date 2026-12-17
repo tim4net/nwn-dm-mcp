@@ -105,6 +105,39 @@ def _no_dup_object(pairs):
     return obj
 
 
+def _finite_json_float(text):
+    # Non-finite JSON numbers: Python json.loads
+    # accepts the non-standard constants NaN /
+    # Infinity / -Infinity, and an overflowing
+    # exponent (1e999) silently becomes inf. Neither
+    # is legal JSON, and both poison downstream:
+    # a NaN request id echoes back through
+    # json.dumps as bare NaN, which a strict MCP
+    # client cannot parse - the tool already ran
+    # but its reply reads as lost, inviting a retry
+    # of a destructive verb; in dm_remote a NaN
+    # reply id never matches its response slot
+    # (nan != nan), so the caller times out on a
+    # call that executed; a NaN event field or
+    # daemon reply re-dumps as invalid JSON for
+    # every strict reader. Refuse at parse, as a
+    # ValueError, landing in the parse-error shape
+    # each site already produces (#107). Finite
+    # floats, however large (1e308), parse as
+    # before; per-verb validators still bound them.
+    out = float(text)
+    if out != out or out in (float("inf"),
+                             float("-inf")):
+        raise ValueError(
+            f"non-finite JSON number: {text!r}")
+    return out
+
+
+def _refuse_json_constant(name):
+    raise ValueError(
+        f"non-finite JSON constant: {name!r}")
+
+
 class DriverError(Exception):
     pass
 
@@ -228,7 +261,9 @@ class Daemon:
                 try:
                     msg = json.loads(
                         line,
-                        object_pairs_hook=_no_dup_object)
+                        object_pairs_hook=_no_dup_object,
+                        parse_float=_finite_json_float,
+                        parse_constant=_refuse_json_constant)
                 except (ValueError, RecursionError):
                     # A deeply nested line raises
                     # RecursionError, not ValueError: it
@@ -395,7 +430,9 @@ class Daemon:
                 conn, MAX_REQUEST_LINE_BYTES)
             req = json.loads(
                 data.decode(),
-                object_pairs_hook=_no_dup_object)
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
             if not isinstance(req, dict):
                 raise DriverError(
                     "request must be a JSON object")
@@ -481,7 +518,9 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     try:
         resp = json.loads(
             data.decode(),
-            object_pairs_hook=_no_dup_object)
+            object_pairs_hook=_no_dup_object,
+            parse_float=_finite_json_float,
+            parse_constant=_refuse_json_constant)
     except (ValueError, RecursionError) as e:
         # An invalid-JSON, invalid-UTF-8, or deeply
         # nested reply raised bare JSONDecodeError /
