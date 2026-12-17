@@ -118,15 +118,21 @@ def _resolve_addrs(host: str, port: int) -> list:
     return addrs
 
 
-def _recv_from_expected(sock, expected: set, timeout: float):
-    """Receive one datagram from an expected source address.
+def _recv_from_expected(sock, expected: set, timeout: float,
+                        magic: bytes):
+    """Receive one datagram from an expected source address whose
+    payload carries this phase's magic (BNER, then BNXR).
 
     Returns (data, addr) so the caller can aim the next phase at
     the address that actually answered. Datagrams from any other
-    sender are ignored and the wait continues until the timeout
-    budget for this phase expires, so a stray or spoofed
-    BNER/BNXR cannot pose as the polled server. Raises
-    socket.timeout if no expected sender answers in time."""
+    sender, and datagrams from an expected sender carrying the
+    wrong magic, are ignored and the wait continues until the
+    timeout budget for this phase expires, so a stray or spoofed
+    reply cannot pose as the polled server and a duplicate BNER
+    (BNES goes to every resolved address, so a second address
+    may answer too, or the server may retransmit) cannot be
+    consumed as the BNXR reply and lose the module fields.
+    Raises socket.timeout if no matching reply arrives in time."""
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
@@ -135,9 +141,11 @@ def _recv_from_expected(sock, expected: set, timeout: float):
                 "no reply from polled server within timeout")
         sock.settimeout(remaining)
         data, addr = sock.recvfrom(65535)
-        if (addr[0], addr[1]) in expected:
+        if (addr[0], addr[1]) in expected \
+                and data[:4] == magic:
             return data, (addr[0], addr[1])
-        # Mismatched source: drop it and keep waiting.
+        # Mismatched source or wrong-phase magic: drop it and
+        # keep waiting within the same budget.
 
 
 def poll_server(host: str, port: int, account: str = "dm",
@@ -178,13 +186,13 @@ def poll_server(host: str, port: int, account: str = "dm",
         if not sent:
             raise last_error
         data, responder = _recv_from_expected(
-            sock, expected, timeout)
+            sock, expected, timeout, b"BNER")
         name = parse_bner(data)
         if name is not None:
             result["server_name"] = name
         sock.sendto(bnxi, responder)
         data, _responder = _recv_from_expected(
-            sock, expected, timeout)
+            sock, expected, timeout, b"BNXR")
         result.update(parse_bnxi_reply(data))
         return result
     finally:

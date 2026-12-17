@@ -281,6 +281,59 @@ def test_all_bnes_sends_fail_raises():
     assert holder[0].closed
 
 
+def test_duplicate_bner_not_consumed_as_bnxi_reply():
+    # BNES goes to every resolved address (#210), so a second
+    # address may also answer: its BNER sits in the receive queue
+    # ahead of the BNXR reply to BNXI. Phase waits must match on
+    # magic, not just source, or the duplicate BNER is consumed
+    # as the BNXR reply and the module fields are lost.
+    second = ("192.0.2.11", PORT)
+    queue = [
+        (bner("Real Name"), GOOD),
+        (bner("Real Name"), second),
+        (bnxr("RealModule", count=2), GOOD),
+    ]
+    result, fake = run_poll(queue, resolved=[GOOD, second])
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    assert result["count_byte"] == 2, result
+    assert "error" not in result, result
+    assert fake.closed
+
+
+def test_wrong_magic_from_expected_source_ignored():
+    # Junk or wrong-phase datagrams from the polled address
+    # itself must not end either phase wait early: a stray BNXR
+    # before the BNER, and a retransmitted BNER before the BNXR,
+    # are dropped within the same budget.
+    queue = [
+        (bnxr("StaleModule"), GOOD),
+        (b"JUNK" + b"\x00" * 20, GOOD),
+        (bner("Real Name"), GOOD),
+        (bner("Real Name"), GOOD),
+        (bnxr("RealModule", count=2), GOOD),
+    ]
+    result, fake = run_poll(queue)
+    assert result["server_name"] == "Real Name", result
+    assert result["module"] == "RealModule", result
+    assert result["count_byte"] == 2, result
+    assert len(fake.sent) == 2, fake.sent
+    assert fake.closed
+
+
+def test_only_wrong_magic_times_out():
+    queue = [
+        (bnxr("StaleModule"), GOOD),
+        (b"JUNK" + b"\x00" * 20, GOOD),
+    ]
+    try:
+        run_poll(queue)
+    except real_socket.timeout:
+        pass
+    else:
+        raise AssertionError("timeout not raised")
+
+
 def main():
     test_spoofed_replies_ignored_both_phases()
     test_only_spoofed_replies_time_out()
@@ -291,6 +344,9 @@ def main():
     test_fallback_when_first_resolved_silent()
     test_send_error_on_first_addr_falls_back()
     test_all_bnes_sends_fail_raises()
+    test_duplicate_bner_not_consumed_as_bnxi_reply()
+    test_wrong_magic_from_expected_source_ignored()
+    test_only_wrong_magic_times_out()
     print("poll source addr OK")
 
 
