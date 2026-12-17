@@ -326,25 +326,43 @@ def _refuse_json_constant(name):
         f"non-finite JSON constant: {name!r}")
 
 
-def parse_feed_reply(raw):
+def _bounded_json_int(text):
+    # No field of a legal reply is an int; extra
+    # fields are ignored, so bound ints at int64
+    # width instead of letting a giant integer in
+    # an extra field refuse only via Python
+    # conversion limit (#107).
+    if len(text.lstrip("-")) > 19:
+        raise ValueError(
+            f"JSON integer over 19 digits: "
+            f"{text[:24]!r}...")
+    return int(text)
+
+
+def parse_feed_reply(raw, tool):
     """Strict seat_feed /call reply -> (text, is_error).
 
     seat_feed always answers {"ok", "tool", "text": str,
-    "is_error": bool}; anything else is a wrong or
-    wedged endpoint, and witnessing legs off it could
-    PASS on evidence no seat produced. Refuse loudly
-    (SystemExit, the allowlist shape) instead: a
-    non-object reply crashed .get with a bare
-    AttributeError, a non-str text flowed into the
-    perception regexes, is_error "false" coerced
-    truthy, and a lone-surrogate text crashed the
-    first print/encode downstream (#107).
+    "is_error": bool} on 200, echoing the requested
+    tool; its 400/502 shapes raise HTTPError in
+    Feed.call before this parse. Anything else is a
+    wrong or wedged endpoint, and witnessing legs
+    off it could PASS on evidence no seat produced.
+    Refuse loudly (SystemExit, the allowlist shape)
+    instead: a non-object reply crashed .get with a
+    bare AttributeError, a non-str text flowed into
+    the perception regexes, is_error "false" coerced
+    truthy, a lone-surrogate text crashed the first
+    print/encode downstream, and an unchecked tool
+    echo let a reply for a different tool witness
+    this leg as success (#107).
     """
     try:
         out = json.loads(
             raw,
             object_pairs_hook=_no_dup_object,
             parse_float=_finite_json_float,
+            parse_int=_bounded_json_int,
             parse_constant=_refuse_json_constant)
     except (ValueError, RecursionError) as e:
         raise SystemExit(
@@ -352,6 +370,11 @@ def parse_feed_reply(raw):
     if not isinstance(out, dict):
         raise SystemExit(
             "REFUSED: feed reply is not a JSON object")
+    if out.get("tool") != tool:
+        raise SystemExit(
+            f"REFUSED: feed reply tool "
+            f"{out.get('tool')!r} does not echo "
+            f"requested tool {tool!r}")
     text = out.get("text")
     is_error = out.get("is_error")
     if not isinstance(text, str) or \
@@ -385,7 +408,7 @@ class Feed:
                 f"REFUSED: feed reply over "
                 f"{MAX_FEED_REPLY_BYTES} bytes; not "
                 "witnessing a leg off an unbounded reply")
-        return parse_feed_reply(raw)
+        return parse_feed_reply(raw, tool)
 
 
 def check(name, ok, evidence, row):
