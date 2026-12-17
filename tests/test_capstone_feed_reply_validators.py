@@ -31,9 +31,9 @@ cap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cap)
 
 
-def refused(raw):
+def refused(raw, tool="player_status"):
     try:
-        cap.parse_feed_reply(raw)
+        cap.parse_feed_reply(raw, tool)
     except SystemExit as e:
         assert "REFUSED" in str(e), e
         return
@@ -43,16 +43,61 @@ def refused(raw):
 def test_legal_reply_unchanged():
     raw = (b'{"ok": true, "tool": "player_status",'
            b' "text": "in-world", "is_error": false}')
-    assert cap.parse_feed_reply(raw) == ("in-world", False)
-    raw = b'{"text": "boom", "is_error": true}'
-    assert cap.parse_feed_reply(raw) == ("boom", True)
+    assert cap.parse_feed_reply(raw, "player_status") == ("in-world", False)
+    raw = (b'{"tool": "player_status",'
+           b' "text": "boom", "is_error": true}')
+    assert cap.parse_feed_reply(raw, "player_status") == ("boom", True)
     # Same key in sibling objects is legal.
-    raw = (b'{"text": "x", "is_error": false,'
+    raw = (b'{"tool": "player_status",'
+           b' "text": "x", "is_error": false,'
            b' "extra": {"text": "y"}}')
-    assert cap.parse_feed_reply(raw) == ("x", False)
+    assert cap.parse_feed_reply(raw, "player_status") == ("x", False)
     # Surrogate PAIR decodes to one codepoint: legal.
-    raw = b'{"text": "\\ud83d\\udd25", "is_error": false}'
-    assert cap.parse_feed_reply(raw) == ("\U0001f525", False)
+    raw = (b'{"tool": "player_status",'
+           b' "text": "\\ud83d\\udd25", "is_error": false}')
+    assert cap.parse_feed_reply(raw, "player_status") == ("\U0001f525", False)
+
+
+def test_tool_echo_must_match_request():
+    # seat_feed 200 always echoes the requested tool
+    # (tools/seat_feed.py); its 400/502 shapes raise
+    # HTTPError in Feed.call before this parse, so a
+    # missing/non-str/mismatched echo is a wrong or
+    # wedged endpoint - a reply for another tool
+    # must not witness this leg (#107).
+    ok = (b'{"ok": true, "tool": "player_perception",'
+          b' "text": "seen", "is_error": false}')
+    assert cap.parse_feed_reply(
+        ok, "player_perception") == ("seen", False)
+    refused(ok)  # requested player_status
+    refused(b'{"text": "x", "is_error": false}')
+    refused(b'{"tool": null, "text": "x",'
+            b' "is_error": false}')
+    refused(b'{"tool": 7, "text": "x",'
+            b' "is_error": false}')
+    refused(b'{"tool": ["player_status"],'
+            b' "text": "x", "is_error": false}')
+    # Through Feed.call: mismatched echo refused.
+    try:
+        _call_with(b'{"ok": true,'
+                   b' "tool": "player_perception",'
+                   b' "text": "seen", "is_error": false}')
+    except SystemExit as e:
+        assert "does not echo" in str(e), e
+    else:
+        raise AssertionError("mismatched tool accepted")
+
+
+def test_giant_int_extra_field_refused():
+    refused(b'{"tool": "player_status", "text": "x",'
+            b' "is_error": false, "n": '
+            + b"9" * 100 + b"}")
+    # int64-width extra int stays legal (ignored).
+    raw = (b'{"tool": "player_status", "text": "x",'
+           b' "is_error": false,'
+           b' "n": 9223372036854775807}')
+    assert cap.parse_feed_reply(
+        raw, "player_status") == ("x", False)
 
 
 def test_duplicate_keys_refused():
@@ -107,7 +152,8 @@ def _call_with(payload):
 
 
 def test_over_cap_reply_refused_bounded():
-    big = (b'{"text": "' + b"A" * (cap.MAX_FEED_REPLY_BYTES + 1)
+    big = (b'{"tool": "player_status", "text": "'
+           + b"A" * (cap.MAX_FEED_REPLY_BYTES + 1)
            + b'", "is_error": false}')
     try:
         _call_with(big)
@@ -117,7 +163,8 @@ def test_over_cap_reply_refused_bounded():
         raise AssertionError("over-cap reply accepted")
     # At-cap legal reply still witnesses.
     pad = cap.MAX_FEED_REPLY_BYTES - 64
-    ok = (b'{"text": "' + b"A" * pad
+    ok = (b'{"tool": "player_status", "text": "'
+          + b"A" * pad
           + b'", "is_error": false}')
     assert len(ok) <= cap.MAX_FEED_REPLY_BYTES
     text, err = _call_with(ok)
