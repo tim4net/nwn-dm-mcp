@@ -77,6 +77,15 @@ POLL_TICK_S = 0.1
 # streaming scan of the file for that call.
 MAX_CACHED_EVENTS = 1000
 
+# One event line bound (excluding its newline), matching
+# the stdio line cap: chat/join/party events are a few KB
+# at the outside. Without it a giant newline-less partial
+# line was re-read whole - and held whole as tail_raw - on
+# every 100 ms poll. An over-cap line is skipped like a
+# malformed one; the scan for its newline resumes where
+# the last poll stopped instead of re-reading it (#107).
+MAX_EVENT_LINE_BYTES = 1024 * 1024
+
 # A /call body is one tool name plus its args object - a few
 # KB at the outside. The cap refuses a declared length the
 # handler would otherwise park a thread (and buffer) on.
@@ -302,7 +311,8 @@ def _fresh_tail(dev, ino):
     return {"dev": dev, "ino": ino, "offset": 0, "last": None,
             "events": deque(maxlen=MAX_CACHED_EVENTS),
             "evicted_max": None,
-            "tail_raw": None, "tail_ev": None}
+            "tail_raw": None, "tail_ev": None,
+            "oversized_scanned": None}
 
 
 def _record_tail_event(state, ev):
@@ -343,24 +353,64 @@ def _refresh_tail(path):
                 _tail_cache.clear()
             state = _fresh_tail(st.st_dev, st.st_ino)
             _tail_cache[key] = state
-        f.seek(state["offset"])
         while True:
-            line = f.readline()
+            scanned = state["oversized_scanned"]
+            if scanned is not None:
+                if st.st_size < scanned:
+                    # The over-cap partial shrank under
+                    # the scan point (in-place rewrite):
+                    # restart it from the consumed offset.
+                    state["oversized_scanned"] = None
+                    continue
+                # Resume hunting the over-cap line's
+                # newline where the last poll stopped;
+                # only bytes appended since are read.
+                f.seek(scanned)
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        state["oversized_scanned"] = scanned
+                        state["tail_raw"] = None
+                        state["tail_ev"] = None
+                        return state
+                    nl = chunk.find(b"\n")
+                    if nl >= 0:
+                        state["offset"] = scanned + nl + 1
+                        state["oversized_scanned"] = None
+                        state["tail_raw"] = None
+                        state["tail_ev"] = None
+                        break
+                    scanned += len(chunk)
+                continue
+            f.seek(state["offset"])
+            line = f.readline(MAX_EVENT_LINE_BYTES + 2)
             if not line:
                 state["tail_raw"] = None
                 state["tail_ev"] = None
                 break
-            if not line.endswith(b"\n"):
-                if line != state["tail_raw"]:
-                    state["tail_raw"] = line
-                    state["tail_ev"] = _parse_event_line(line)
-                break
-            state["offset"] += len(line)
-            state["tail_raw"] = None
-            state["tail_ev"] = None
-            ev = _parse_event_line(line)
-            if ev is not None:
-                _record_tail_event(state, ev)
+            if line.endswith(b"\n"):
+                state["offset"] += len(line)
+                state["tail_raw"] = None
+                state["tail_ev"] = None
+                if len(line) - 1 > MAX_EVENT_LINE_BYTES:
+                    continue
+                ev = _parse_event_line(line)
+                if ev is not None:
+                    _record_tail_event(state, ev)
+                continue
+            if len(line) > MAX_EVENT_LINE_BYTES:
+                # Over-cap line, newline not yet seen:
+                # never held or parsed; the chunk scan
+                # above takes it from here.
+                state["oversized_scanned"] = \
+                    state["offset"] + len(line)
+                state["tail_raw"] = None
+                state["tail_ev"] = None
+                continue
+            if line != state["tail_raw"]:
+                state["tail_raw"] = line
+                state["tail_ev"] = _parse_event_line(line)
+            break
     return state
 
 
@@ -375,7 +425,25 @@ def _scan_events(path, since):
     except OSError:
         return events, last
     with f:
-        for line in f:
+        while True:
+            line = f.readline(MAX_EVENT_LINE_BYTES + 2)
+            if not line:
+                break
+            if len(line) - (1 if line.endswith(b"\n")
+                            else 0) > MAX_EVENT_LINE_BYTES:
+                # Over-cap line: skip it without holding
+                # it whole, draining to its newline in
+                # chunks when it runs past the cap read.
+                if not line.endswith(b"\n"):
+                    while True:
+                        chunk = f.read(65536)
+                        if not chunk:
+                            break
+                        nl = chunk.find(b"\n")
+                        if nl >= 0:
+                            f.seek(nl + 1 - len(chunk), 1)
+                            break
+                continue
             ev = _parse_event_line(line)
             if ev is None:
                 continue
@@ -401,21 +469,32 @@ def read_events(path, since):
             return [], since
         if state["evicted_max"] is not None and \
                 since < state["evicted_max"]:
-            return _scan_events(path, since)
-        events = [{"idx": e["idx"], "event": dict(e["event"])}
-                  for e in state["events"]
-                  if e["idx"] > since]
-        last = since
-        if state["last"] is not None and state["last"] > last:
-            last = state["last"]
-        tail = state["tail_ev"]
-        if tail is not None:
-            if tail["seq"] > last:
-                last = tail["seq"]
-            if tail["seq"] > since:
-                events.append({"idx": tail["seq"],
-                               "event": dict(tail)})
-        return events, last
+            stale = True
+        else:
+            stale = False
+            events = [{"idx": e["idx"],
+                       "event": dict(e["event"])}
+                      for e in state["events"]
+                      if e["idx"] > since]
+            last = since
+            if state["last"] is not None and \
+                    state["last"] > last:
+                last = state["last"]
+            tail = state["tail_ev"]
+            if tail is not None:
+                if tail["seq"] > last:
+                    last = tail["seq"]
+                if tail["seq"] > since:
+                    events.append({"idx": tail["seq"],
+                                   "event": dict(tail)})
+    if stale:
+        # The whole-file scan runs OUTSIDE the tail lock:
+        # holding it stalled every other poll and /health
+        # behind one stale cursor rescan. The writer
+        # appends without the lock either way, so the
+        # scan loses no atomicity it ever provided (#107).
+        return _scan_events(path, since)
+    return events, last
 
 
 def read_last_seq(path):

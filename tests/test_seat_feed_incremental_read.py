@@ -158,6 +158,79 @@ def test_old_cursor_falls_back_to_scan():
         assert parses == 0, parses
 
 
+def test_oversized_partial_bounded_and_skipped():
+    old = seat_feed.MAX_EVENT_LINE_BYTES
+    seat_feed.MAX_EVENT_LINE_BYTES = 64
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "events.jsonl")
+            write_events(path, [1])
+            # Giant newline-less partial: not served, not
+            # held whole as the provisional tail.
+            with open(path, "a") as f:
+                f.write("x" * 100000)
+            events, last = seat_feed.read_events(path, 1)
+            assert events == [] and last == 1, (events, last)
+            state = seat_feed._tail_cache[
+                os.path.abspath(path)]
+            assert state["tail_raw"] is None, state
+            assert state["oversized_scanned"] == \
+                os.path.getsize(path), state
+            # A repeat poll re-reads none of it: the scan
+            # point already sits at EOF.
+            events, last = seat_feed.read_events(path, 1)
+            assert events == [] and last == 1, (events, last)
+            # More partial bytes, then the newline and a
+            # real event: the over-cap line is skipped and
+            # the stream resumes after it.
+            with open(path, "a") as f:
+                f.write("y" * 5000 + "\n")
+            write_events(path, [2], mode="a")
+            events, last = seat_feed.read_events(path, 1)
+            assert [e["idx"] for e in events] == [2], events
+            assert last == 2, last
+            assert seat_feed.read_last_seq(path) == 2
+            # An over-cap COMPLETE line mid-file (the
+            # stale-cursor scan path) is skipped too.
+            with open(path, "a") as f:
+                f.write("z" * 100000 + "\n")
+            write_events(path, [3], mode="a")
+            events, last = seat_feed._scan_events(path, 0)
+            assert [e["idx"] for e in events] == [1, 2, 3], \
+                events
+            assert last == 3, last
+    finally:
+        seat_feed.MAX_EVENT_LINE_BYTES = old
+
+
+def test_stale_scan_does_not_hold_tail_lock():
+    total = seat_feed.MAX_CACHED_EVENTS + 25
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "events.jsonl")
+        write_events(path, range(1, total + 1))
+        seat_feed.read_events(path, total)
+        orig = seat_feed._scan_events
+        lock_free = []
+
+        def spy(p, since):
+            got = seat_feed._tail_lock.acquire(
+                blocking=False)
+            lock_free.append(got)
+            if got:
+                seat_feed._tail_lock.release()
+            return orig(p, since)
+
+        seat_feed._scan_events = spy
+        try:
+            events, last = seat_feed.read_events(path, 0)
+        finally:
+            seat_feed._scan_events = orig
+        assert lock_free == [True], lock_free
+        assert [e["idx"] for e in events] == list(
+            range(1, total + 1)), last
+        assert last == total, last
+
+
 def main():
     test_poll_at_cursor_parses_nothing()
     print("poll at cursor parses nothing: PASS")
@@ -167,6 +240,10 @@ def main():
     print("malformed + truncation: PASS")
     test_old_cursor_falls_back_to_scan()
     print("old cursor scan fallback: PASS")
+    test_oversized_partial_bounded_and_skipped()
+    print("oversized partial bounded + skipped: PASS")
+    test_stale_scan_does_not_hold_tail_lock()
+    print("stale scan does not hold tail lock: PASS")
     print("test_seat_feed_incremental_read: PASS")
     return 0
 
