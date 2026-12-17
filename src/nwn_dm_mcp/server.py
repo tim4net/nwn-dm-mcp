@@ -6542,7 +6542,14 @@ def run_http(bind: str, port: int) -> int:
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 msg = json.loads(raw.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError,
+                    RecursionError):
+                # Deeply nested JSON inside the body cap
+                # (100k open brackets is 200 KB) raises
+                # RecursionError from the C scanner, not
+                # ValueError: it escaped the parse-error
+                # shape and dropped the handler thread
+                # with no JSON answer.
                 self._send_json(400, {
                     "jsonrpc": "2.0", "id": None,
                     "error": {"code": -32700,
@@ -6629,7 +6636,12 @@ def run_stdio() -> int:
             continue
         try:
             msg = json.loads(line)
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError,
+                RecursionError):
+            # Same nested-JSON RecursionError as the HTTP
+            # transport, worse here: uncaught it killed
+            # the whole stdio server loop, not one
+            # handler thread.
             resp = {"jsonrpc": "2.0", "id": None,
                     "error": {"code": -32700,
                               "message": "parse error"}}
