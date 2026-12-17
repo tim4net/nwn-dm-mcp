@@ -437,7 +437,17 @@ class Daemon:
                     slot = self.responses.get(
                         _rpc_slot_key(mid))
                 if slot is not None:
-                    slot[1].append(msg)
+                    # First reply wins; duplicates for
+                    # the same id are dropped, not
+                    # buffered. Appending every copy
+                    # let a spewing peer grow one slot
+                    # without bound (each line up to
+                    # the 16 MiB reply cap) in the
+                    # window before the caller popped
+                    # it, and forever in a slot leaked
+                    # by a timed-out request.
+                    if not slot[1]:
+                        slot[1].append(msg)
                     slot[0].set()
         except Exception:
             pass
@@ -484,17 +494,30 @@ class Daemon:
                     f"rpc id {mid!r} already in flight")
             self.responses[key] = (event, buf)
         try:
-            with self.wlock:
-                self.proc.stdin.write(data)
-                self.proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            raise DriverError("server stdin closed")
-        if not event.wait(REQUEST_TIMEOUT):
-            raise DriverError(
-                f"no response to {msg.get('method')} within "
-                f"{REQUEST_TIMEOUT:.0f} s")
-        with self.lock:
-            self.responses.pop(key, None)
+            try:
+                with self.wlock:
+                    self.proc.stdin.write(data)
+                    self.proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                raise DriverError("server stdin closed")
+            if not event.wait(REQUEST_TIMEOUT):
+                raise DriverError(
+                    f"no response to {msg.get('method')} "
+                    f"within {REQUEST_TIMEOUT:.0f} s")
+        finally:
+            # Every exit path releases the slot. The
+            # timeout and write-failure raises used to
+            # skip the pop, leaking one responses entry
+            # per failed call for the life of this
+            # long-lived daemon (call_tool ids are
+            # monotonic, so nothing ever reclaimed
+            # them) and leaving a dead buffer for late
+            # or duplicate replies to accumulate in.
+            # Identity check: only remove our own slot.
+            with self.lock:
+                if self.responses.get(key) is not None and \
+                        self.responses[key][0] is event:
+                    del self.responses[key]
         if not buf:
             raise DriverError(self.dead or "server closed the session")
         return buf[0]
