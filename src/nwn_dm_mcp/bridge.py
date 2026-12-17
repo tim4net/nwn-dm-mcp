@@ -161,9 +161,11 @@ class BridgeQueue:
             self._conn = sqlite3.connect(db_path)
             self._conn.execute(CREATE_TABLE_SQL)
             self._conn.commit()
-        except sqlite3.Error as e:
+        except (sqlite3.Error, UnicodeEncodeError) as e:
+            # A lone-surrogate path raises
+            # UnicodeEncodeError, not sqlite3.Error.
             raise BridgeError(
-                f"cannot open bridge DB {db_path}: {e}") from e
+                f"cannot open bridge DB {db_path!r}: {e}") from e
 
     def enqueue(self, action: str, actor_tag: str = "",
                 target_tag: str = None, location: str = None,
@@ -180,7 +182,11 @@ class BridgeQueue:
                 (created_at, actor_tag, action, target_tag,
                  location, message, param))
             self._conn.commit()
-        except sqlite3.Error as e:
+        except (sqlite3.Error, UnicodeEncodeError) as e:
+            # A lone-surrogate field raises
+            # UnicodeEncodeError from the sqlite
+            # parameter binding, not sqlite3.Error:
+            # it escaped every BridgeError wrap.
             raise BridgeError(f"bridge insert failed: {e}") from e
         return cur.lastrowid
 

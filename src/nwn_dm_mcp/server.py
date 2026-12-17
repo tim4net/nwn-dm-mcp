@@ -2085,6 +2085,34 @@ def _finite_arg(args, key, tool, default=None,
     return out
 
 
+def _refuse_lone_surrogates(value, tool, key):
+    # JSON can carry a lone surrogate escape
+    # (a high surrogate with no low partner) that
+    # json.loads happily turns into a str no UTF-8
+    # encoder accepts. Such a string passed every
+    # isinstance check, then detonated downstream:
+    # dm_say/player_say queued it and reported
+    # success, and the hold loop encode raised
+    # UnicodeEncodeError, which the hold loop
+    # outer handler turned into a disconnected
+    # seat - one ill-formed chat killed the DM
+    # session. Bridge tags/resrefs hit the same
+    # wall as a bare UnicodeEncodeError from the
+    # sqlite insert (not sqlite3.Error, so it
+    # escaped the BridgeError wrap). Refuse at
+    # the validator, before any queue/row/state
+    # is touched. Valid Unicode - astral planes
+    # included, a JSON surrogate PAIR decodes to
+    # one codepoint - is untouched.
+    if any(0xD800 <= ord(c) <= 0xDFFF
+           for c in value):
+        raise ToolError(
+            f"{tool} {key!r} must be valid Unicode "
+            f"text (no lone surrogates - it cannot "
+            f"be encoded for the wire or the bridge "
+            f"DB), got {value!r}")
+
+
 def _str_arg(args, key, tool):
     # Connect-family string fields: a non-string
     # truthy value (123, [], True) flowed into
@@ -2100,6 +2128,7 @@ def _str_arg(args, key, tool):
         raise ToolError(
             f"{tool} {key!r} must be a string, "
             f"got {value!r}")
+    _refuse_lone_surrogates(value, tool, key)
     return value
 
 
@@ -4065,6 +4094,7 @@ def _check_location_arg(args, tool):
             f"with numeric coordinates (the consumer "
             f"refuses any other shape outright); "
             f"got {location!r}")
+    _refuse_lone_surrogates(location, tool, "location")
 
 
 def _tag_arg(args, key, tool):
@@ -4100,6 +4130,7 @@ def _tag_arg(args, key, tool):
             f"got {value!r} - a non-string tag coerces "
             "in the TEXT row column to a tag the "
             "caller never named")
+    _refuse_lone_surrogates(value, tool, key)
     return value
 
 
@@ -4178,6 +4209,7 @@ def _check_resref_arg(args, tool, what):
             f"{tool} 'resref' must be a string of at most "
             f"16 characters (the consumer refuses longer "
             f"resrefs outright); got {resref!r}")
+    _refuse_lone_surrogates(resref, tool, "resref")
 
 
 def tool_spawn(args):
@@ -4193,6 +4225,9 @@ def tool_spawn(args):
         raise ToolError("dm_spawn 'target_tag' must be a "
                         "non-empty string when given (omit it "
                         "for the consumer default tag)")
+    if target_tag is not None:
+        _refuse_lone_surrogates(
+            target_tag, "dm_spawn", "target_tag")
     _check_location_arg(args, "dm_spawn")
     actor = _tag_arg(args, "actor_tag", "dm_spawn") or ""
     db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
