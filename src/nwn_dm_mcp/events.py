@@ -147,7 +147,11 @@ class EventSink:
     must never die because the events file did. With path
     None the sink keeps events in memory only (tests).
     The in-memory mirror is bounded (MAX_MEMORY_EVENTS,
-    recent tail); the file keeps the full stream.
+    recent tail); the file keeps the full stream. Mirror
+    evictions are counted separately (`evicted` in stats):
+    eviction is not a drop - a file-backed sink loses
+    nothing when the mirror rolls - so it must not inflate
+    `dropped`, which counts failed file writes only.
     """
 
     def __init__(self, path=None):
@@ -156,9 +160,10 @@ class EventSink:
         self._seq = 0
         self.emitted = 0
         self.dropped = 0
+        self.evicted = 0
         # Memory mode / test mirror, bounded to the recent
         # tail; seq/emitted still count every event.
-        self.events = deque(maxlen=MAX_MEMORY_EVENTS)
+        self._events = deque(maxlen=MAX_MEMORY_EVENTS)
         if self.path:
             try:
                 os.makedirs(os.path.dirname(self.path) or ".",
@@ -182,7 +187,12 @@ class EventSink:
             stamped["seq"] = self._seq
             stamped["ts"] = round(ts if ts is not None
                                   else time.time(), 3)
-            self.events.append(stamped)
+            if len(self._events) == MAX_MEMORY_EVENTS:
+                # The append below evicts the oldest mirror
+                # entry; count it so the roll is observable
+                # instead of silent (#107).
+                self.evicted += 1
+            self._events.append(stamped)
             if self.path:
                 try:
                     with open(self.path, "a") as f:
@@ -194,10 +204,23 @@ class EventSink:
             self.emitted += 1
             return stamped
 
+    @property
+    def events(self):
+        """Snapshot of the in-memory mirror as a plain list
+        (oldest first). A list, not the live deque: callers
+        can json.dumps() it for diagnostics, iterate it
+        while the hold thread emits, and mutate their copy
+        without touching the sink."""
+        with self._lock:
+            return list(self._events)
+
     def stats(self):
         with self._lock:
             return {"file": self.path, "emitted": self.emitted,
                     "dropped": self.dropped,
+                    "evicted": self.evicted,
+                    "mirrored": len(self._events),
+                    "mirror_cap": MAX_MEMORY_EVENTS,
                     "last_seq": self._seq}
 
 
