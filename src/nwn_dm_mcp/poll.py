@@ -27,6 +27,10 @@ _CLIENT_TAG = b"\xca\xa0"  # per-client constant seen in BNES/BNXI/BNLM
 
 
 def _lp(s: bytes) -> bytes:
+    if len(s) > 255:
+        raise ValueError(
+            f"length-prefixed poll field is {len(s)} bytes; "
+            "the one-byte length prefix caps it at 255")
     return bytes([len(s)]) + s
 
 
@@ -54,6 +58,11 @@ def parse_bner(packet: bytes):
     if len(packet) < 9 or packet[:4] != b"BNER":
         return None
     n = struct.unpack_from("<I", packet, 5)[0]
+    if 9 + n > len(packet):
+        # Declared name length overruns the datagram: refuse
+        # rather than present a truncated name as the server
+        # name.
+        return None
     return packet[9:9 + n].decode("utf-8", "replace")
 
 
@@ -68,8 +77,14 @@ def parse_bnxi_reply(packet: bytes) -> dict:
     pos = 19
     if pos < len(packet):
         n = packet[pos]
-        info["module"] = packet[pos + 1:pos + 1 + n].decode(
-            "utf-8", "replace")
+        if pos + 1 + n > len(packet):
+            # Declared module length overruns the datagram:
+            # refuse the field rather than present a truncated
+            # module name as fact.
+            info["error"] = "truncated BNXR module record"
+        else:
+            info["module"] = packet[pos + 1:pos + 1 + n].decode(
+                "utf-8", "replace")
         pos += 1 + n
     # Remaining records are tag/length framed loosely; the version
     # string is a printable run - extract it directly by pattern.
@@ -129,18 +144,23 @@ def poll_server(host: str, port: int, account: str = "dm",
     (BNXR). Only replies whose UDP source address matches the
     polled host and port are accepted; others are ignored.
     Raises socket.timeout if nothing answers."""
+    # Build both packets before resolving or sending, so an
+    # oversize account/public_id fails cleanly up front instead
+    # of after the BNES datagram is already on the wire.
+    bnes = build_bnes()
+    bnxi = build_bnxi(account, public_id)
     resolved = _resolve_addrs(host, port)
     addr = resolved[0]
     expected = set(resolved)
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         result = {"host": host, "port": port}
-        sock.sendto(build_bnes(), addr)
+        sock.sendto(bnes, addr)
         data = _recv_from_expected(sock, expected, timeout)
         name = parse_bner(data)
         if name is not None:
             result["server_name"] = name
-        sock.sendto(build_bnxi(account, public_id), addr)
+        sock.sendto(bnxi, addr)
         data = _recv_from_expected(sock, expected, timeout)
         result.update(parse_bnxi_reply(data))
         return result
