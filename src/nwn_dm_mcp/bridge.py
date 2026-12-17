@@ -357,6 +357,21 @@ def _has_unconsumed_slot_label(result, match):
             or _has_unconsumed_label(result, match, "nth=", "nth"))
 
 
+# The area form consumes neither area= nor pos=:
+# area_tag comes from tag= and position is None. An
+# area=/pos= label on an area row was crossed by the
+# nth hunt (or sat before the done marker / past
+# nth=) and dropped silently, presenting position
+# None though the row carries a place. A tag= plus a
+# full area=/pos= tail is worse: it matches the
+# creature done form first, presenting the tail area
+# and dropping tag=, witnessing a different area
+# than the row named. Refuse any area-form row
+# carrying either label, wherever it sits.
+def _has_area_form_position_label(result):
+    return re.search(r"\b(?:area|pos)=", result) is not None
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -366,7 +381,12 @@ def _parse_inspect_result_str(result):
     # decimal digits covers int32).
     m2 = _INSPECT_DONE_RE.search(result)
     if m2 is not None and (_has_duplicate_done_field(result)
-                           or _has_unconsumed_slot_label(result, m2)):
+                           or _has_unconsumed_slot_label(result, m2)
+                           # type=area + tag= is the area
+                           # form; an area=/pos= tail that
+                           # let it match here drops tag=.
+                           or (m2.group("type") == "area"
+                               and re.search(r"\btag=", result))):
         return None
     if m2 is not None:
         return {
@@ -383,7 +403,8 @@ def _parse_inspect_result_str(result):
         }
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None and (_has_duplicate_done_field(result)
-                           or _has_unconsumed_slot_label(result, m3)):
+                           or _has_unconsumed_slot_label(result, m3)
+                           or _has_area_form_position_label(result)):
         return None
     if m3 is not None:
         return {
