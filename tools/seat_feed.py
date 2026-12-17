@@ -141,6 +141,36 @@ def _refuse_json_constant(name):
         f"non-finite JSON constant: {name!r}")
 
 
+def _content_length(headers):
+    # Content-Length framing: headers.get returns the
+    # FIRST of duplicate headers, so a request
+    # carrying two lengths was framed by whichever
+    # came first here while any other reader of the
+    # same bytes (a proxy, a logger, a second parser)
+    # could frame it by the other - the classic
+    # request-smuggling split, and the leftover bytes
+    # then parse as the next request on a kept-alive
+    # connection. int() also accepts spellings no
+    # HTTP peer sends: "1_0", "+10", and non-ASCII
+    # digits all parse as 10. Refuse duplicates and
+    # anything but plain ASCII digits as a
+    # ValueError, landing in the 400 shape the length
+    # cap already produces (#107). A missing header
+    # stays 0 (the empty-body parse error), leading
+    # zeros stay legal, and the cap check at the call
+    # site is unchanged. Same helper as server.py.
+    values = headers.get_all("Content-Length", [])
+    if len(values) > 1:
+        raise ValueError("duplicate content-length")
+    if not values:
+        return 0
+    text = values[0].strip()
+    if not text or not text.isascii() \
+            or not text.isdigit():
+        raise ValueError("content-length shape")
+    return int(text)
+
+
 def read_events(path, since):
     """All events in the JSONL stream with seq > since, as
     (events, last_seq). A missing or partially written file
@@ -249,8 +279,7 @@ def make_handler(seat, events_file, driver_config=None,
                     # as the next request.
                     self.close_connection = True
                     raise ValueError("transfer encoding")
-                length = int(
-                    self.headers.get("Content-Length") or 0)
+                length = _content_length(self.headers)
                 if length < 0:
                     # read(-1) reads to EOF: a negative
                     # length parked the handler thread
@@ -292,6 +321,14 @@ def make_handler(seat, events_file, driver_config=None,
                 # RecursionError: deeply nested JSON
                 # inside the body cap, same parse-refusal
                 # shape instead of a dropped connection.
+                # Close: a framing refusal (duplicate /
+                # malformed / over-cap length) leaves the
+                # body unread, and on a keep-alive
+                # connection those bytes would parse as
+                # the next request; after a body-shape
+                # refusal the body was read and closing
+                # is harmless. server.py already closes.
+                self.close_connection = True
                 self._json(400, {
                     "ok": False,
                     "error": "body must be JSON "

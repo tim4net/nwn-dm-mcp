@@ -6442,6 +6442,36 @@ def _refuse_json_constant(name):
         f"non-finite JSON constant: {name!r}")
 
 
+def _content_length(headers):
+    # Content-Length framing: headers.get returns the
+    # FIRST of duplicate headers, so a request
+    # carrying two lengths was framed by whichever
+    # came first here while any other reader of the
+    # same bytes (a proxy, a logger, a second parser)
+    # could frame it by the other - the classic
+    # request-smuggling split, and the leftover bytes
+    # then parse as the next request on a kept-alive
+    # connection. int() also accepts spellings no
+    # HTTP peer sends: "1_0", "+10", and non-ASCII
+    # digits all parse as 10. Refuse
+    # duplicates and anything but plain ASCII digits
+    # as a ValueError, landing in the parse-error
+    # shape the length cap already produces (#107).
+    # A missing header stays 0 (the empty-body parse
+    # error), leading zeros stay legal, and the cap
+    # check at the call site is unchanged.
+    values = headers.get_all("Content-Length", [])
+    if len(values) > 1:
+        raise ValueError("duplicate content-length")
+    if not values:
+        return 0
+    text = values[0].strip()
+    if not text or not text.isascii() \
+            or not text.isdigit():
+        raise ValueError("content-length shape")
+    return int(text)
+
+
 # ------------------------------------------------------------------ JSON-RPC
 
 
@@ -6664,8 +6694,7 @@ def run_http(bind: str, port: int) -> int:
                     # kept-alive connection. Refuse up
                     # front instead.
                     raise ValueError("transfer encoding")
-                length = int(self.headers.get("Content-Length")
-                             or 0)
+                length = _content_length(self.headers)
                 if length < 0 or \
                         length > MAX_HTTP_BODY_BYTES:
                     # Refuse before any body read: an
