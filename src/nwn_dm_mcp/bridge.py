@@ -123,7 +123,11 @@ _INSPECT_RESULT_RE = re.compile(
 # oid 0x1a, first-wins), and the nth hunt crossed an
 # oid: label after pos=/tag= - outside its documented
 # slot right after type= - dropping it to None, the
-# absent-oid shape. oid is the identity the row
+# absent-oid shape. The area hunt is tempered against
+# nth= for the mirror reason: nth= before area= was
+# crossed and dropped to None, the absent-nth shape,
+# though the row carries an index outside its slot
+# after pos=. oid is the identity the row
 # witnesses, so a present oid label the slot did not
 # consume refuses the row. The no-nth alternative
 # likewise succeeds only when the tail carries neither
@@ -133,7 +137,7 @@ _INSPECT_DONE_RE = re.compile(
     r"done: inspect type=(?P<type>\S+)(?=\s|$)"
     r"(?:\s+oid:(?P<oid>[0-9a-fA-F]+)(?=\s|$)"
     r"|(?!\s+oid:))"
-    r"(?:(?!\barea=|\boid:).)*?\barea=(?P<area>\S*)"
+    r"(?:(?!\barea=|\boid:|\bnth=).)*?\barea=(?P<area>\S*)"
     r"\s+pos=\((?P<x>-?\d+(?:\.\d+)?),"
     r"(?P<y>-?\d+(?:\.\d+)?),(?P<z>-?\d+(?:\.\d+)?)\)"
     r"(?=\s|$)"

@@ -450,6 +450,32 @@ def test_done_duplicate_type_refused_not_first_wins():
     assert r["type"] == "area"
 
 
+def test_done_nth_before_area_refused_not_dropped():
+    # The area hunt was tempered against area=/oid: but
+    # not nth=: a misplaced nth= before area= was crossed
+    # by the hunt and dropped to None - the absent-nth
+    # shape - even though the row carries an index
+    # (nth=3 ... area=A presented nth None). nth names
+    # which duplicate-tag object the row witnessed, so a
+    # label outside its documented slot after pos=
+    # refuses the row, as in the area form (nth before
+    # tag already refuses).
+    assert p("done: inspect type=creature oid:1a nth=3 "
+             "area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "nth=3 area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "name=Bob nth=3 area=A pos=(1,2,3)") is None
+    # nth in its documented slot, and absent nth (older
+    # consumers), still parse.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=3")
+    assert r["nth"] == 3 and r["area_tag"] == "A"
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=A pos=(1,2,3) hp=5/5")
+    assert r["nth"] is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -468,4 +494,5 @@ if __name__ == "__main__":
     test_result_duplicate_or_misplaced_labels_refused()
     test_done_duplicate_fields_refused_not_first_wins()
     test_done_duplicate_type_refused_not_first_wins()
+    test_done_nth_before_area_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
