@@ -41,6 +41,7 @@ PART_B_LEN = 20
 PART_C_LEN = 7
 PAYLOAD_LEN = PART_A_LEN + PART_B_LEN + PART_C_LEN  # 35
 STORED_LEN = 41  # 35 payload + 6 dashes
+MAX_GENERATE_COUNT = 10000  # CLI bound; keys are test identities
 
 # ------------------------------------------------------------ CRC
 
@@ -63,7 +64,18 @@ def crc32_raw(data: bytes) -> int:
 
 def encode_base(value: int, length: int = PART_C_LEN) -> str:
     """CDUtil::EncodeBase: value as `length` base-26 digits,
-    most significant first, in ALPHABET."""
+    most significant first, in ALPHABET. Out-of-range values
+    are refused rather than silently truncated/wrapped."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("value must be an int")
+    if isinstance(length, bool) or not isinstance(length, int):
+        raise TypeError("length must be an int")
+    if length < 1:
+        raise ValueError("length must be at least 1")
+    if not 0 <= value < BASE ** length:
+        raise ValueError(
+            f"value must be in 0..{BASE ** length - 1} "
+            f"for length {length}")
     chars = [ALPHABET[0]] * length
     v = value
     for i in range(length - 1, -1, -1):
@@ -72,8 +84,28 @@ def encode_base(value: int, length: int = PART_C_LEN) -> str:
     return "".join(chars)
 
 
+def _check_part(name: str, part, length: int,
+                alphabet_only: bool) -> None:
+    if not isinstance(part, str):
+        raise ValueError(f"part {name} must be a string")
+    if len(part) != length:
+        raise ValueError(f"part {name} must be {length} chars")
+    if alphabet_only:
+        bad = sorted(set(part) - set(ALPHABET))
+        if bad:
+            raise ValueError(
+                f"part {name} chars outside the key alphabet: "
+                + "".join(bad))
+    elif not part.isascii():
+        raise ValueError(f"part {name} must be ASCII")
+
+
 def checksum_part(a: str, b: str) -> str:
-    """Part C for payload parts A and B."""
+    """Part C for payload parts A and B. Lengths are enforced
+    (8/20); content only has to be ASCII, mirroring the
+    charset-free validation in CDUtil."""
+    _check_part("A", a, PART_A_LEN, alphabet_only=False)
+    _check_part("B", b, PART_B_LEN, alphabet_only=False)
     return encode_base(crc32_raw((a + b).encode("ascii")))
 
 
@@ -146,10 +178,12 @@ _ORDER = _emission_order()
 
 def scramble(a: str, b: str, c: str) -> str:
     """Assemble the stored 41-char key from parts A, B, C
-    (dashes inserted every 5 payload chars)."""
-    if len(a) != PART_A_LEN or len(b) != PART_B_LEN \
-            or len(c) != PART_C_LEN:
-        raise ValueError("part lengths must be 8/20/7")
+    (dashes inserted every 5 payload chars). Parts must be
+    8/20/7 chars drawn from ALPHABET, so the result always
+    round-trips through unscramble()."""
+    _check_part("A", a, PART_A_LEN, alphabet_only=True)
+    _check_part("B", b, PART_B_LEN, alphabet_only=True)
+    _check_part("C", c, PART_C_LEN, alphabet_only=True)
     parts = {"A": a, "B": b, "C": c}
     payload = "".join(parts[name][idx] for name, idx in _ORDER)
     return "-".join(payload[i:i + 5]
@@ -160,6 +194,8 @@ def unscramble(key: str):
     """Split a stored key into its (A, B, C) parts. Dashes are
     skipped wherever they appear (as in CDUtil::UnScrambleKey);
     the stored form must be 41 chars with 35 payload chars."""
+    if not isinstance(key, str):
+        raise ValueError("stored key must be a string")
     s = key.upper()
     if len(s) != STORED_LEN:
         raise ValueError(f"stored key must be {STORED_LEN} chars")
@@ -178,21 +214,23 @@ def unscramble(key: str):
 
 def validate(key: str) -> bool:
     """CDUtil::ValidateKey: unscramble, recompute the checksum
-    part from A||B, compare with C."""
-    try:
-        a, b, c = unscramble(key)
-    except (ValueError, AttributeError):
+    part from A||B, compare with C. Non-str input is simply
+    invalid, never an exception."""
+    if not isinstance(key, str):
         return False
     try:
+        a, b, c = unscramble(key)
         return c == checksum_part(a, b)
-    except UnicodeEncodeError:
+    except ValueError:
         return False
 
 
 def public_id(key: str) -> str:
     """The public CD key id: part A of the unscrambled key
     (equivalently, every 2nd char of the first 16 payload
-    chars)."""
+    chars). Pure extraction, like CDUtil; the CLI refuses
+    checksum-invalid keys so a typo cannot silently become
+    a wrong identity."""
     a, _b, _c = unscramble(key)
     return a
 
@@ -248,7 +286,9 @@ def main(argv=None) -> int:
                     "(test tooling; see CDKEY.md)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("generate")
-    g.add_argument("--count", type=int, default=1)
+    g.add_argument("--count", type=int, default=1,
+                   help=f"keys to generate "
+                        f"(1..{MAX_GENERATE_COUNT})")
     g.add_argument("--seed", type=int, default=None,
                    help="seed for reproducible test keys "
                         "(default: system randomness)")
@@ -262,6 +302,11 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "generate":
+        if not 1 <= args.count <= MAX_GENERATE_COUNT:
+            print(f"cdkey_gen: --count must be in "
+                  f"1..{MAX_GENERATE_COUNT}, got {args.count}",
+                  file=sys.stderr)
+            return 2
         rng = random.Random(args.seed) if args.seed is not None \
             else random.SystemRandom()
         for _ in range(args.count):
@@ -272,10 +317,19 @@ def main(argv=None) -> int:
         print("valid" if ok else "invalid")
         return 0 if ok else 1
     if args.cmd == "public-id":
+        if not validate(args.key):
+            print("cdkey_gen: key does not validate "
+                  "(malformed or bad checksum); refusing to "
+                  "derive a public id", file=sys.stderr)
+            return 1
         print(public_id(args.key))
         return 0
     if args.cmd == "unscramble":
-        a, b, c = unscramble(args.key)
+        try:
+            a, b, c = unscramble(args.key)
+        except ValueError as exc:
+            print(f"cdkey_gen: {exc}", file=sys.stderr)
+            return 1
         print(f"A (public id): {a}")
         print(f"B (payload):   {b}")
         print(f"C (checksum):  {c}")
