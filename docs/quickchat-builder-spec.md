@@ -216,3 +216,61 @@ record naming the actor oid by mask and group bytes against
 the standing baseline; the group that appears/changes only
 while seated is the pin. Until that capture, sit stays
 queue+arrival PARTIAL; no parser guess ships.
+
+## Batch 0 desk wire pin (#278, 2026-12-18 Lane A)
+
+Split from #129; census unchanged at 55 = 40 works /
+11 partial / 2 missing / 2 not exercised. This pin
+flips nothing; it names the wire forms and makes the
+owed second-seat witness capturable from the tool
+surface.
+
+Wire-form verdict, from in-repo evidence only:
+
+- Emotes: voice emotes are QuickChat (22, 0) WORD,
+  live-verified 2026-12-16 for voice_id 34 (hello)
+  and 7 (flee) by observer bark in player_chat
+  (#129 comment 7776267852). Text emotes are the
+  chat channels (9,1) talk, (9,2) shout, (9,6)
+  party. No animation-emote input verb exists in
+  the pinned (6,x) input family, and no sit entry
+  exists in the VOICE_CHAT_* 0..48 table.
+- Sit: no dedicated sit verb. The only route is
+  player_use (6, 0x0B) left-click form 0xA8 on a
+  seat placeable, whose module OnUsed/animation
+  handling seats the creature. Queue plus arrival
+  are witnessed (Leg C above); seated state is not
+  parsed. A chat text line is not a sit witness.
+
+Witness-surface gap found and closed desk-side:
+parse_object_update dropped the position group
+opaque bytes and the mask-0x40 ff group, and the
+session retained raw object_update_events only for
+mask-0x40 records, so a seated-state record on any
+other mask vanished and the Leg C capture recipe
+could not diff seated against standing from tool
+output. Now update_object records retain
+position_opaque_hex, ff_group_hex, and exact
+record_hex; the perception entry carries last_mask
+plus those groups; witness events retain mask-0x40
+and unknown-mask (outside decoded 0x47) records.
+Known position-only movement (0x07) still does not
+flood the witness deque. Pins:
+tests/test_sit_emote_witness_surface.py.
+
+Two-seat witness recipe (exact, next multi-seat
+window): deploy at/past this change; actor and
+observer placed in perception range of a seat
+placeable; observer baseline player_perception
+(actor entry last_mask, position_opaque_hex,
+ff_group_hex) plus player_chat seq; actor
+player_use on the seat placeable, wait seated
+30 s, observer snapshot again; actor stands by
+moving, observer snapshot again. Pass bar: a mask,
+opaque, ff-group, record, or tail difference naming
+the actor oid that appears only while seated and
+reverts on stand, or a quickchat bark for the
+emote leg. Send-ok, queue witness, arrival, and
+text echo do not flip the row. Flip partial to
+works only in the PR that updates docs/census.md
+with recount arithmetic stated.

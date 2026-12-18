@@ -1581,10 +1581,19 @@ def parse_object_update(payload: bytes):
          "target": (x, y) | None,
          "action_target_id": int | None,
          "action_target_wire_oid": int | None,
-         "action_group_hex": str | None}
+         "action_group_hex": str | None,
+         "position_opaque_hex": str | None,
+         "ff_group_hex": str | None,
+         "record_hex": str}
          (action_* decode the mask-0x42 action-state
          group - see the walk below; None when the
-         record carries no such group)
+         record carries no such group. The opaque
+         position bytes, the mask-0x40 ff group, and
+         the exact consumed record bytes are retained
+         verbatim: a seated/animation state (#278) can
+         only ride undecoded bytes like these, and a
+         witness surface that drops them cannot diff
+         seated against standing)
         {"kind": "player_update", "object_id", "wire_oid",
          "rest_len", "rest_hex", "mask", "body_len",
          "bundled_hex"}  (rest = every byte after the
@@ -1843,7 +1852,10 @@ def parse_object_update(payload: bytes):
                "position": None, "target": None,
                "action_target_id": None,
                "action_target_wire_oid": None,
-               "action_group_hex": None}
+               "action_group_hex": None,
+               "position_opaque_hex": None,
+               "ff_group_hex": None,
+               "record_hex": None}
         p = pos + 10
         ok = True
         if mask & 0x07 == 0x07:
@@ -1860,6 +1872,8 @@ def parse_object_update(payload: bytes):
                     "<f", body, p + 7)
                 if 0.05 < scale < 20.0:
                     rec["position"] = _obj_word_pos(body, p)
+                rec["position_opaque_hex"] = \
+                    body[p + 4:p + 7].hex()
                 p += 11
         # Optional groups, in either order, each at most
         # once and only when the mask calls for it: the
@@ -1914,6 +1928,8 @@ def parse_object_update(payload: bytes):
                 if mask & 0x40 and not seen_ff \
                         and p + 6 <= end:
                     seen_ff = True
+                    rec["ff_group_hex"] = \
+                        body[p:p + 6].hex()
                     p += 6
                     continue
                 break
@@ -1932,6 +1948,7 @@ def parse_object_update(payload: bytes):
                     p += 5
                 continue
             break
+        rec["record_hex"] = body[pos:p].hex()
         records.append(rec)
         if not ok or p <= pos:
             if p < end:

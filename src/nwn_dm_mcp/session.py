@@ -2495,6 +2495,19 @@ class DMSession:
                                 list(rec["target"])
                                 if rec["target"] is not None
                                 else None)
+                        if rec["kind"] == "update_object":
+                            # Last-seen undecoded groups
+                            # (#278): an observer diffing
+                            # seated vs standing needs the
+                            # mask and candidate bytes on
+                            # the entry itself, not only in
+                            # the evictable witness deque.
+                            entry["last_mask"] = rec["mask"]
+                            entry["position_opaque_hex"] = \
+                                rec.get(
+                                    "position_opaque_hex")
+                            entry["ff_group_hex"] = \
+                                rec.get("ff_group_hex")
                         if rec["kind"] == "bundled_add":
                             # Spawn Add bundled after a
                             # PlayerUpdate (#39): the
@@ -2517,10 +2530,16 @@ class DMSession:
                 # census so a queued use can check whether
                 # the record named its target (the oid rides
                 # inside the undecoded group; INTERACT.md
-                # pass 3).
+                # pass 3). Unknown mask bits (outside the
+                # decoded 0x47) retain too (#278): a seated
+                # state riding an undecoded bit must not
+                # vanish for lacking 0x40. Known position-
+                # only movement (0x07) stays out, so the
+                # deque is not flooded by plain walks.
                 for rec in records:
                     if rec["kind"] == "update_object" \
-                            and rec["mask"] & 0x40:
+                            and (rec["mask"] & 0x40
+                                 or rec["mask"] & ~0x47):
                         oids = set()
                         for i in range(7, len(raw) - 3):
                             (v,) = struct.unpack_from(
@@ -2532,6 +2551,13 @@ class DMSession:
                             "mask": rec["mask"],
                             "action_target_id":
                                 rec.get("action_target_id"),
+                            "position_opaque_hex":
+                                rec.get(
+                                    "position_opaque_hex"),
+                            "ff_group_hex":
+                                rec.get("ff_group_hex"),
+                            "record_hex":
+                                rec.get("record_hex"),
                             "header_hex": raw[:7].hex(),
                             "raw_hex": raw.hex(),
                             "oids": oids})
@@ -3457,9 +3483,9 @@ class PlayerSession(DMSession):
 
     def quickchat(self, voice_id: int):
         """Send a QuickChat voice line (wire (22, 0)).
-        Desk-built per docs/quickchat-builder-spec.md;
-        NOT live-verified - Leg B observer witness
-        pending (#129). Id range is enforced at the
+        Live-verified 2026-12-16 for voice_id 34 and 7
+        (#129 Leg B observer bark); other ids stay
+        table candidates. Id range is enforced at the
         tool layer; the builder guards the WORD."""
         self._check_in_world("send quickchat")
         self._raw_queue.put(build_player_quickchat(voice_id))
