@@ -1114,7 +1114,9 @@ def test_aux_int_values_must_fit_int32():
     # creatures=9999999999) still parsed: NWScript
     # ints are int32, and nth/type already refuse
     # past that range. Same bound for hp parts and
-    # area counts; int32-edge values stay legal.
+    # area counts; hp int32-edge values stay legal
+    # (area counts are further bounded by the count
+    # loop cap, below).
     def done(t, tail):
         return ("done: inspect type=" + t +
                 " oid:1a tag=x name=\"N\" resref=r "
@@ -1135,7 +1137,7 @@ def test_aux_int_values_must_fit_int32():
                      "hp=2147483647/2147483647 pc=0"),
                 done("creature", "hp=-2147483648/5 pc=0"),
                 area.replace("creatures=3",
-                             "creatures=2147483647")):
+                             "creatures=995")):
         assert p(row) is not None, row
 
 
@@ -1533,6 +1535,41 @@ def test_area_form_nonzero_nth_refused():
         assert p(row) is not None, row
 
 
+def test_area_counts_over_count_loop_cap_refused():
+    # The DoDmInspect area count loop
+    # (rgx_bridge_dm.nss) stops at nSeen < 1000 and
+    # counts every object in the area toward nSeen,
+    # with creatures/placeables as subsets, so each
+    # count and their sum are at most 1000. Past
+    # that - creatures=1001, placeables=1001, a pair
+    # summing over - parsed as a complete witness
+    # though no consumer writes it. Refuse it; the
+    # boundary 1000 (either count alone, or a pair
+    # summing to it, leading zeros included), absent
+    # counts (older consumers), and the same words
+    # inside a quoted name stay legal.
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=\"Hall\" ")
+    for row in (area + "creatures=1001 placeables=0 nth=0",
+                area + "creatures=0 placeables=1001 nth=0",
+                area + "creatures=600 placeables=401 nth=0",
+                area + "creatures=1000 placeables=1 nth=0",
+                area + "creatures=0001001 placeables=0 nth=0",
+                area + "creatures=2147483647 placeables=0 nth=0",
+                area + "placeables=1001 nth=0"):
+        assert p(row) is None, row
+    for row in (area + "creatures=1000 placeables=0 nth=0",
+                area + "creatures=0 placeables=1000 nth=0",
+                area + "creatures=600 placeables=400 nth=0",
+                area + "creatures=01000 placeables=000 nth=0",
+                area + "creatures=1000 nth=0",
+                area + "nth=0",
+                area.replace("name=\"Hall\"",
+                             "name=\"creatures=1001\"")
+                + "creatures=3 placeables=2 nth=0"):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1575,4 +1612,5 @@ if __name__ == "__main__":
     test_tag_like_charset_and_length_refused()
     test_dm_pc_contradiction_and_zero_hp_max_refused()
     test_area_form_nonzero_nth_refused()
+    test_area_counts_over_count_loop_cap_refused()
     print("test_bridge_inspect_result_bounds: OK")
