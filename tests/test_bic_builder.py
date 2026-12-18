@@ -9,7 +9,9 @@ through the repo's unmodified GFF parser.
 Run: python3 tests/test_bic_builder.py
 """
 import os
+import struct
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tools"))
@@ -17,7 +19,8 @@ sys.path.insert(0, os.path.join(HERE, "..", "src"))
 
 from gff_dump import GFF, Dumper  # noqa: E402
 from bic_builder import (  # noqa: E402
-    build_character, build_wizard_rig)
+    build_character, build_wizard_rig, main as builder_main)
+from gff_edit import Editor  # noqa: E402
 
 
 def root_fields(g):
@@ -161,6 +164,127 @@ def main():
         pass
     else:
         raise AssertionError("druid template accepted")
+
+    # --- audit regressions (2026-12-18) ---
+    def refused(fn, kinds=(ValueError, TypeError)):
+        try:
+            fn()
+        except kinds:
+            return
+        raise AssertionError("accepted, want refusal")
+
+    # A nameless fresh character and a nonsense class id
+    # are refused, not written: empty/None first name,
+    # negative / fractional / bool / oversized class
+    # (LvlStatClass is a BYTE, so >255 used to die as a
+    # cryptic struct.error halfway through the edit).
+    refused(lambda: build_character(template, ""))
+    refused(lambda: build_character(template, None))
+    refused(lambda: build_character(template, "X",
+                                    class_id=-5))
+    refused(lambda: build_character(template, "X",
+                                    class_id=4.9))
+    refused(lambda: build_character(template, "X",
+                                    class_id=True))
+    refused(lambda: build_character(template, "X",
+                                    class_id=99999))
+    refused(lambda: build_wizard_rig(wiz_template,
+                                     first_name=""))
+
+    # Duplicate root labels: _fields is last-win, so a
+    # second Experience field earlier in the struct used
+    # to keep its XP while the zeroed copy verified.
+    data = bytearray(template)
+    g0d = GFF(template)
+    root0 = {}
+    for fi in g0d.struct_field_indices(0):
+        ft, li, doo = g0d.fields[fi]
+        root0[g0d.labels[li]] = (fi, ft, doo, li)
+    cand = next(fi for lab, (fi, ft, doo, li) in root0.items()
+                if ft == 4 and lab not in ("Experience", "Gold"))
+    rec = g0d.field_off + cand * 12
+    struct.pack_into("<I", data, rec + 4,
+                     root0["Experience"][3])
+    struct.pack_into("<I", data, rec + 8, 7777)
+    refused(lambda: build_character(bytes(data), "X"))
+
+    # A FirstName with a live TLK strref: keeping the
+    # strref makes the game show the TLK string, not the
+    # new name, while lang-0 readback verifies. The
+    # rename must clear the strref to -1.
+    data = bytearray(template)
+    _fi, _ft, doo = root0["FirstName"][:3]
+    struct.pack_into("<I", data,
+                     g0d.field_data_off + doo + 4, 12345)
+    out = build_character(bytes(data), "NewName")
+    g = GFF(out)
+    _ft, doo = root_fields(g)["FirstName"]
+    strref, subs = g.locstring_value(doo)
+    assert strref == 0xFFFFFFFF, strref
+    assert subs == [(0, "NewName")], subs
+
+    # Wizard rig: a Con so low the level-1 HP lands at
+    # 0 or below, and a Will save with nothing to rewind,
+    # are refused instead of written as a dead rig.
+    for con in (3, 1):
+        ed = Editor(wiz_template)
+        ed.set_scalar("Con", con)
+        refused(lambda ed=ed: build_wizard_rig(bytes(ed.data)))
+    ed = Editor(wiz_template)
+    ed.set_scalar("WillSaveThrow", 0)
+    refused(lambda: build_wizard_rig(bytes(ed.data)))
+
+    # Wizard rig with no MemorizedList fields at all is
+    # already unmemorized, not a KeyError crash.
+    gw = GFF(wiz_template)
+    rootw = {}
+    for fi in gw.struct_field_indices(0):
+        ft, li, doo = gw.fields[fi]
+        rootw[gw.labels[li]] = (ft, doo)
+    first = gw.list_struct_indices(rootw["ClassList"][1])[0]
+    data = bytearray(wiz_template)
+    spare = [gw.labels.index("FirstName"),
+             gw.labels.index("LastName")]
+    for fi in gw.struct_field_indices(first):
+        ft, li, doo = gw.fields[fi]
+        if gw.labels[li] in ("MemorizedList0",
+                             "MemorizedList1"):
+            struct.pack_into("<I", data,
+                             gw.field_off + fi * 12 + 4,
+                             spare.pop())
+    out = build_wizard_rig(bytes(data))
+    assert name_of(GFF(out), "FirstName") == "Rig"
+
+    # CLI: missing option value, bad --class, missing
+    # template, --class beside --wizard-rig (silently
+    # ignored before), duplicate options, and writing
+    # over the template itself all fail cleanly with a
+    # nonzero return, never a traceback or a silent win.
+    tpl = os.path.join(HERE, "..", "fixtures", "bic",
+                       "legalplayer1.bic")
+    wiz_tpl = os.path.join(HERE, "..", "fixtures", "bic",
+                           "glimmer-20261207-0011.bic")
+    with tempfile.TemporaryDirectory() as td:
+        dst = os.path.join(td, "out.bic")
+        assert builder_main(["bic_builder.py", tpl, dst,
+                             "--first"]) == 2
+        assert builder_main(["bic_builder.py", tpl, dst,
+                             "--first", "X", "--class",
+                             "abc"]) == 2
+        assert builder_main(["bic_builder.py",
+                             os.path.join(td, "nope.bic"),
+                             dst, "--first", "X"]) == 1
+        assert builder_main(["bic_builder.py", wiz_tpl, dst,
+                             "--wizard-rig", "--class",
+                             "4"]) == 2
+        assert builder_main(["bic_builder.py", tpl, dst,
+                             "--first", "A", "--first",
+                             "B"]) == 2
+        assert builder_main(["bic_builder.py", tpl, tpl,
+                             "--first", "X"]) == 2
+        assert builder_main(["bic_builder.py", tpl, dst,
+                             "--first", ""]) == 1
+        assert not os.path.exists(dst)
 
     print("test_bic_builder: PASS")
 

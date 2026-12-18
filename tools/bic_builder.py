@@ -17,7 +17,10 @@ character needs:
       the new LocString payload is appended to the
       field-data block and the field is repointed (the
       append-and-shift mechanics of gff_edit's --tag);
-      other language entries and the strref are kept.
+      other language entries are kept, but the strref
+      is cleared to -1: a live TLK strref would make
+      the game show the TLK string instead of the new
+      name while lang-0 readback still verified.
 
   --class ID
       Set the character's class: ClassList[0].Class and
@@ -85,12 +88,51 @@ file (names, class, XP, and the file's struct / field /
 label counts against the template's).
 """
 
+import os
 import struct
 import sys
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from gff_dump import GFF  # noqa: E402
 from gff_edit import Editor, parse_path  # noqa: E402
+
+
+def _validate_first_name(first_name):
+    if not isinstance(first_name, str) or not first_name:
+        raise ValueError("first name must be a non-empty "
+                         "string, got %r" % (first_name,))
+
+
+def _validate_class_id(class_id):
+    # LvlStatClass is a BYTE field, so the writable range
+    # is 0..255; anything else used to die as a cryptic
+    # struct.error after ClassList[0].Class (an INT) had
+    # already taken the bad value. bool/float/str are
+    # refused rather than silently coerced by int().
+    if isinstance(class_id, bool) \
+            or not isinstance(class_id, int) \
+            or not 0 <= class_id <= 255:
+        raise ValueError("class id must be an int in "
+                         "0..255, got %r" % (class_id,))
+    return class_id
+
+
+def _check_no_duplicate_labels(ed, struct_idx, what):
+    """Refuse duplicate field labels in a struct we edit.
+
+    Editor._fields is last-win, so with a duplicated
+    label the earlier copy keeps its old value (banked
+    XP, gold, a class) while edits and readback verify
+    against the later copy only."""
+    seen = set()
+    for fi in ed.gff.struct_field_indices(struct_idx):
+        label = ed.gff.labels[ed.gff.fields[fi][1]]
+        if label in seen:
+            raise ValueError("%s has duplicate %r fields; "
+                             "refusing to guess which one "
+                             "the server reads"
+                             % (what, label))
+        seen.add(label)
 
 
 class Builder(Editor):
@@ -116,8 +158,12 @@ class Builder(Editor):
 
     def set_name(self, field_label, new_name):
         """Replace the language-0 entry of a root
-        CExoLocString field, keeping the strref and any
-        other language entries. Any byte length."""
+        CExoLocString field, keeping any other language
+        entries and clearing the strref (see the module
+        docstring). Any byte length."""
+        if not isinstance(new_name, str):
+            raise TypeError("%s must be a string, got %r"
+                            % (field_label, new_name))
         g = self.gff
         fields = self._fields(0)
         if field_label not in fields:
@@ -126,7 +172,7 @@ class Builder(Editor):
         if ftype != 12:
             raise TypeError("%s is not a CExoLocString"
                             % field_label)
-        strref, subs = g.locstring_value(doo)
+        _strref, subs = g.locstring_value(doo)
         old = next((t for lang, t in subs if lang == 0),
                    None)
         entries = []
@@ -139,7 +185,7 @@ class Builder(Editor):
                 entries.append((lang, text))
         if not replaced:
             entries.insert(0, (0, new_name))
-        body = struct.pack("<II", strref, len(entries))
+        body = struct.pack("<II", 0xFFFFFFFF, len(entries))
         for lang, text in entries:
             raw = text.encode("utf-8")
             body += struct.pack("<II", lang, len(raw)) + raw
@@ -158,8 +204,12 @@ def build_character(template, first_name, last_name="",
     """Return the bytes of a fresh level-1 character
     built from the template .bic bytes. See the module
     docstring for what is and is not changed."""
+    _validate_first_name(first_name)
+    if class_id is not None:
+        class_id = _validate_class_id(class_id)
     ed = Builder(template)
     g = ed.gff
+    _check_no_duplicate_labels(ed, 0, "template root")
     root = ed._fields(0)
 
     def list_len(label):
@@ -176,6 +226,11 @@ def build_character(template, first_name, last_name="",
             "each); refusing to guess at a level reset")
     _fi, _ft, doo = root["ClassList"]
     first_class = g.list_struct_indices(doo)[0]
+    _check_no_duplicate_labels(ed, first_class,
+                               "ClassList[0]")
+    _fi, _ft, doo = root["LvlStatList"]
+    _check_no_duplicate_labels(
+        ed, g.list_struct_indices(doo)[0], "LvlStatList[0]")
     lvl = ed.gff.scalar_value(
         *ed._fields(first_class)["ClassLevel"][1:])
     if lvl != 1:
@@ -185,9 +240,9 @@ def build_character(template, first_name, last_name="",
     ed.set_name("FirstName", first_name)
     ed.set_name("LastName", last_name)
     if class_id is not None:
-        ed.set_scalar("ClassList[0].Class", int(class_id))
+        ed.set_scalar("ClassList[0].Class", class_id)
         ed.set_scalar("LvlStatList[0].LvlStatClass",
-                      int(class_id))
+                      class_id)
     ed.set_scalar("Experience", 0)
     ed.set_scalar("Gold", 0)
     if tag is not None:
@@ -231,10 +286,15 @@ def build_character(template, first_name, last_name="",
                 raise AssertionError("%s was not emptied"
                                      % label)
     if class_id is not None:
-        fi, ftype, doo = root2.resolve(
-            parse_path("ClassList[0].Class"))
-        if g2.scalar_value(ftype, doo) != int(class_id):
-            raise AssertionError("class was not set")
+        for path in ("ClassList[0].Class",
+                     "LvlStatList[0].LvlStatClass"):
+            fi, ftype, doo = root2.resolve(parse_path(path))
+            if g2.scalar_value(ftype, doo) != class_id:
+                raise AssertionError("%s was not set" % path)
+    if tag is not None:
+        _fi, _ft, doo = f2["Tag"]
+        if g2.string_value(doo) != tag:
+            raise AssertionError("Tag was not set")
     if (g2.struct_count, g2.field_count, g2.label_count) \
             != (g.struct_count, g.field_count,
                 g.label_count):
@@ -292,7 +352,9 @@ def build_wizard_rig(template, first_name="Rig",
     downgraded from a genuine Wizard-2 template sheet.
     See the module docstring for exactly what is rewound
     and what is kept as chargen wrote it."""
+    _validate_first_name(first_name)
     ed = Builder(template)
+    _check_no_duplicate_labels(ed, 0, "template root")
     if len(_list_members(ed, "ClassList")) != 1:
         raise ValueError("template must be single-class")
     if _scalar(ed, "ClassList[0].Class") != WIZARD_CLASS:
@@ -321,6 +383,21 @@ def build_wizard_rig(template, first_name="Rig",
     lvl1_points = _scalar(ed, "LvlStatList[0].SkillPoints")
     con_mod = (_scalar(ed, "Con") - 10) // 2
     hp = 4 + con_mod  # Wizard d4, max at level 1
+    if hp < 1:
+        raise ValueError("template Con %d gives level-1 "
+                         "HP %d; refusing to build a dead "
+                         "rig" % (_scalar(ed, "Con"), hp))
+    will = _scalar(ed, "WillSaveThrow")
+    if will < 1:
+        raise ValueError("template WillSaveThrow %d has "
+                         "nothing to rewind to level 1; "
+                         "not a genuine Wizard-2 sheet"
+                         % will)
+    _check_no_duplicate_labels(
+        ed, _list_members(ed, "ClassList")[0], "ClassList[0]")
+    class_labels = set(ed._fields(
+        _list_members(ed, "ClassList")[0]))
+    root_labels = set(ed._fields(0))
 
     ed.set_name("FirstName", first_name)
     ed.set_name("LastName", last_name)
@@ -335,8 +412,7 @@ def build_wizard_rig(template, first_name="Rig",
     ed.set_scalar("BaseAttackBonus", 0)
     # Will base 3 (Wizard 2) -> 2 (Wizard 1); Fort/Ref
     # bases are 0 at both levels, so they stand.
-    ed.set_scalar("WillSaveThrow",
-                  _scalar(ed, "WillSaveThrow") - 1)
+    ed.set_scalar("WillSaveThrow", will - 1)
     # Played-save faction does not carry into a fresh
     # upload; 9 is the value the other rig fixtures and
     # the genuine chargen upload carry.
@@ -365,8 +441,10 @@ def build_wizard_rig(template, first_name="Rig",
         ("ClassList[0].Class", WIZARD_CLASS),
         ("ClassList[0].ClassLevel", 1),
         ("Experience", 0), ("Gold", 0),
-        ("CurrentHitPoints", hp), ("MaxHitPoints", hp),
+        ("CurrentHitPoints", hp), ("HitPoints", hp),
+        ("MaxHitPoints", hp),
         ("BaseAttackBonus", 0), ("SkillPoints", lvl1_points),
+        ("WillSaveThrow", will - 1), ("FactionID", 9),
     ]
     for path, want in checks:
         got = _scalar(ed2, path)
@@ -381,12 +459,28 @@ def build_wizard_rig(template, first_name="Rig",
     if _list_field_values(ed2, "SkillList", "Rank") \
             != lvl1_ranks:
         raise AssertionError("root SkillList not rewound")
-    for label in ("MemorizedList0", "MemorizedList1",
-                  "ItemList", "Equip_ItemList"):
-        path = ("ClassList[0]." + label
-                if label.startswith("Memorized") else label)
-        if len(_list_members(ed2, path)) != 0:
+    # A list the template does not carry at all is
+    # already empty; only verify the ones present.
+    for label in ("MemorizedList0", "MemorizedList1"):
+        if label in class_labels and len(_list_members(
+                ed2, "ClassList[0]." + label)) != 0:
             raise AssertionError("%s was not emptied" % label)
+    for label in ("ItemList", "Equip_ItemList"):
+        if label in root_labels and len(
+                _list_members(ed2, label)) != 0:
+            raise AssertionError("%s was not emptied" % label)
+    f2 = ed2._fields(0)
+    for label, want in (("FirstName", first_name),
+                        ("LastName", last_name)):
+        _sr, subs = g2.locstring_value(f2[label][2])
+        got = next((t for lang, t in subs if lang == 0),
+                   None)
+        if got != want:
+            raise AssertionError("%s reads %r, want %r"
+                                 % (label, got, want))
+    if tag is not None and g2.string_value(
+            f2["Tag"][2]) != tag:
+        raise AssertionError("Tag was not set")
     return bytes(ed.data)
 
 
@@ -395,45 +489,75 @@ def main(argv):
         print(__doc__, file=sys.stderr)
         return 2
     src, dst = argv[1], argv[2]
+    if os.path.realpath(src) == os.path.realpath(dst):
+        print("output must not overwrite the template %r"
+              % src, file=sys.stderr)
+        return 2
     opts = {}
     i = 3
     while i < len(argv):
         op = argv[i]
         if op in ("--first", "--last", "--class", "--tag"):
+            if op[2:] in opts:
+                print("duplicate option %r" % op,
+                      file=sys.stderr)
+                return 2
+            if i + 1 >= len(argv):
+                print("option %r needs a value" % op,
+                      file=sys.stderr)
+                return 2
             opts[op[2:]] = argv[i + 1]
             i += 2
         elif op == "--wizard-rig":
+            if "wizard-rig" in opts:
+                print("duplicate option %r" % op,
+                      file=sys.stderr)
+                return 2
             opts["wizard-rig"] = True
             i += 1
         else:
             print("unknown option %r" % op, file=sys.stderr)
             return 2
-    with open(src, "rb") as fh:
-        template = fh.read()
-    if opts.get("wizard-rig"):
-        out = build_wizard_rig(
-            template, opts.get("first", "Rig"),
-            opts.get("last", "Wizard"),
-            tag=opts.get("tag", "RGX_WIZ1"))
-        with open(dst, "wb") as fh:
-            fh.write(out)
-        print("wrote %s (%d bytes) from %s: wizard rig, "
-              "Wizard 1, XP 0" % (dst, len(out), src))
-        return 0
-    if "first" not in opts:
+    if opts.get("wizard-rig") and "class" in opts:
+        print("--class does not apply to --wizard-rig",
+              file=sys.stderr)
+        return 2
+    class_id = None
+    if "class" in opts:
+        try:
+            class_id = _validate_class_id(
+                int(opts["class"], 0))
+        except ValueError:
+            print("--class must be an int in 0..255, got %r"
+                  % opts["class"], file=sys.stderr)
+            return 2
+    if not opts.get("wizard-rig") and "first" not in opts:
         print("--first is required", file=sys.stderr)
         return 2
-    out = build_character(
-        template, opts["first"], opts.get("last", ""),
-        class_id=int(opts["class"], 0) if "class" in opts
-        else None,
-        tag=opts.get("tag"))
-    with open(dst, "wb") as fh:
-        fh.write(out)
-    print("wrote %s (%d bytes) from %s: %s %s, class %s, "
-          "XP 0" % (dst, len(out), src, opts["first"],
-                    opts.get("last", ""),
-                    opts.get("class", "(template)")))
+    try:
+        with open(src, "rb") as fh:
+            template = fh.read()
+        if opts.get("wizard-rig"):
+            out = build_wizard_rig(
+                template, opts.get("first", "Rig"),
+                opts.get("last", "Wizard"),
+                tag=opts.get("tag", "RGX_WIZ1"))
+            what = "wizard rig, Wizard 1, XP 0"
+        else:
+            out = build_character(
+                template, opts["first"], opts.get("last", ""),
+                class_id=class_id, tag=opts.get("tag"))
+            what = "%s %s, class %s, XP 0" % (
+                opts["first"], opts.get("last", ""),
+                opts.get("class", "(template)"))
+        with open(dst, "wb") as fh:
+            fh.write(out)
+    except (OSError, ValueError, KeyError, IndexError,
+            TypeError, struct.error) as exc:
+        print("bic_builder: %s" % exc, file=sys.stderr)
+        return 1
+    print("wrote %s (%d bytes) from %s: %s"
+          % (dst, len(out), src, what))
     return 0
 
 
