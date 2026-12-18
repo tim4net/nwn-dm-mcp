@@ -52,6 +52,7 @@ the transport fails.
 """
 import argparse
 import json
+import math
 import os
 import socket
 import subprocess
@@ -279,18 +280,66 @@ def load_config(path):
     path = os.path.expanduser(path)
     try:
         with open(path) as f:
-            cfg = json.load(f)
+            cfg = json.load(
+                f,
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
     except OSError as e:
         raise DriverError(f"cannot read driver config {path}: {e}")
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise DriverError(f"driver config {path} is not JSON: {e}")
-    if not cfg.get("ssh_command") or not cfg.get("remote_launcher"):
+    # Shape: a non-object config crashed cfg.get bare
+    # (AttributeError traceback out of main, which only
+    # catches DriverError/ValueError), a string
+    # ssh_command was split by list() in start_server
+    # into single-character argv, non-string argv /
+    # launcher / state_dir crashed Popen/expanduser
+    # bare, and a non-object bridge_db_by_port crashed
+    # call_tool .get -- all after ensure_daemon had
+    # already spawned. Refuse the shape here, as
+    # DriverError, before anything starts. Duplicate
+    # keys and NaN/Infinity refuse at parse above,
+    # same strictness as every other JSON surface.
+    if not isinstance(cfg, dict):
+        raise DriverError(
+            f"driver config {path} must be a JSON object")
+    ssh_command = cfg.get("ssh_command")
+    if not isinstance(ssh_command, list) or not ssh_command \
+            or not all(isinstance(a, str) and a
+                       for a in ssh_command):
+        raise DriverError(
+            f"driver config {path} ssh_command must be a "
+            "non-empty list of strings")
+    if not isinstance(cfg.get("remote_launcher"), str) \
+            or not cfg["remote_launcher"]:
         raise DriverError(
             f"driver config {path} must set ssh_command and "
             "remote_launcher")
+    state_dir = cfg.setdefault(
+        "state_dir", "~/.cache/nwn-dm-driver")
+    if not isinstance(state_dir, str) or not state_dir:
+        raise DriverError(
+            f"driver config {path} state_dir must be a "
+            "non-empty string")
+    cfg["state_dir"] = os.path.expanduser(state_dir)
+    port = cfg.get("default_port")
+    if port is not None and (isinstance(port, bool)
+                             or not isinstance(port, int)
+                             or not 1 <= port <= 65535):
+        raise DriverError(
+            f"driver config {path} default_port must be "
+            "an integer 1-65535")
+    bridge = cfg.get("bridge_db_by_port")
+    if bridge is not None and (
+            not isinstance(bridge, dict)
+            or not all(isinstance(k, str)
+                       and isinstance(v, str) and v
+                       for k, v in bridge.items())):
+        raise DriverError(
+            f"driver config {path} bridge_db_by_port "
+            "must map port strings to path strings")
     cfg["_path"] = path
-    cfg.setdefault("state_dir", "~/.cache/nwn-dm-driver")
-    cfg["state_dir"] = os.path.expanduser(cfg["state_dir"])
     return cfg
 
 
@@ -315,14 +364,31 @@ def read_heartbeat(state_dir):
     except OSError:
         return None
     try:
-        return {"pid": int(parts[0]), "epoch": float(parts[1])}
+        pid, epoch = int(parts[0]), float(parts[1])
     except (IndexError, ValueError):
         return None
+    # A nan/inf epoch (corrupt or hand-written file)
+    # classified fresh forever -- every age comparison
+    # against nan is False -- so stale-check never
+    # fired on the wedged daemon it exists to catch.
+    # Same for a non-positive pid: not a daemon.
+    if pid <= 0 or not math.isfinite(epoch):
+        return None
+    return {"pid": pid, "epoch": epoch}
 
 
 def classify_staleness(heartbeat, now,
                        max_age=DEFAULT_MAX_HEARTBEAT_AGE):
     """Return (verdict, age_s): fresh, stale, or missing."""
+    # --max-age nan/inf read every daemon fresh and a
+    # negative one read every daemon stale; refuse the
+    # bound instead of silently disabling the check.
+    if isinstance(max_age, bool) \
+            or not isinstance(max_age, (int, float)) \
+            or not math.isfinite(max_age) or max_age < 0:
+        raise DriverError(
+            f"max heartbeat age must be finite and >= 0, "
+            f"got {max_age!r}")
     if heartbeat is None:
         return "missing", None
     age = now - heartbeat["epoch"]
@@ -416,6 +482,20 @@ class Daemon:
                     # marks the server dead and exits the
                     # serving daemon - one stray line
                     # killed the seat driver.
+                    continue
+                if "id" not in msg or "method" in msg:
+                    # A server notification (no id key)
+                    # or server-initiated request
+                    # (method + id) is not a response.
+                    # msg.get("id") conflated a
+                    # notification with an id:null
+                    # reply: it landed in the null slot,
+                    # the caller collected it as its
+                    # response, and the real reply was
+                    # dropped as a duplicate. Valid
+                    # protocol traffic, so it stamps
+                    # last_rx; it just routes nowhere.
+                    self.last_rx = time.time()
                     continue
                 mid = msg.get("id")
                 if not _valid_rpc_id(mid):
@@ -892,6 +972,31 @@ def main(argv=None):
             else:
                 print("daemon not running")
             return 0
+        # Parse caller JSON strictly BEFORE
+        # ensure_daemon: bad input used to start the
+        # daemon (an SSH session side effect) and only
+        # then fail, and plain json.loads collapsed
+        # duplicate keys / accepted NaN before the
+        # daemon strict parser ever saw them -- the
+        # tool executed with the second spelling.
+        targs = msg = None
+        if args.cmd == "call":
+            targs = json.loads(
+                args.args,
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
+            if not isinstance(targs, dict):
+                raise DriverError("--args must be a JSON object")
+        elif args.cmd == "rpc":
+            msg = json.loads(
+                args.message,
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
+            if not isinstance(msg, dict):
+                raise DriverError(
+                    "rpc message must be a JSON object")
         ensure_daemon(cfg)
         if args.cmd == "status":
             resp = send_op(cfg, {"op": "call", "name": "dm_status",
@@ -906,9 +1011,6 @@ def main(argv=None):
             return 1 if (is_error
                          or response_is_error(resp)) else 0
         if args.cmd == "call":
-            targs = json.loads(args.args)
-            if not isinstance(targs, dict):
-                raise DriverError("--args must be a JSON object")
             resp = send_op(cfg, {"op": "call", "name": args.name,
                                  "args": targs})
             if "driver_error" in resp:
@@ -924,7 +1026,6 @@ def main(argv=None):
             print(text)
             return 1 if is_error else 0
         if args.cmd == "rpc":
-            msg = json.loads(args.message)
             resp = send_op(cfg, {"op": "rpc", "message": msg})
             if "driver_error" in resp:
                 raise DriverError(resp["driver_error"])
