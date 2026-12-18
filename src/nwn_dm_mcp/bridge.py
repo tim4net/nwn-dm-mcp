@@ -317,8 +317,15 @@ def parse_inspect_result(result):
 # too: a second type= after the oid slot was crossed
 # by the area hunt and dropped, presenting the first
 # type (type=creature ... type=door -> creature).
+# The auxiliary labels (hp=/pc=/name=/resref=/
+# creatures=) are the same: neither form consumes
+# them into the result, so a second one dropped
+# silently wherever it sat, presenting the consumed
+# fields though the row carries two values for one
+# field. Single auxiliary labels stay legal.
 _DONE_FIELD_LABELS = ("type=", "tag=", "area=", "pos=",
-                      "nth=")
+                      "nth=", "hp=", "pc=", "name=",
+                      "resref=", "creatures=")
 
 
 def _has_duplicate_done_field(result):
@@ -396,9 +403,14 @@ def _has_unconsumed_slot_label(result, match):
 # creature done form first, presenting the tail area
 # and dropping tag=, witnessing a different area
 # than the row named. Refuse any area-form row
-# carrying either label, wherever it sits.
+# carrying either label, wherever it sits. hp=/pc=
+# are creature vitals the area form never writes:
+# on an area row they were crossed by the nth hunt
+# (or sat before the done marker / past nth=) and
+# dropped the same way, so they refuse too.
 def _has_area_form_position_label(result):
-    return re.search(r"\b(?:area|pos)=", result) is not None
+    return re.search(r"\b(?:area|pos|hp|pc)=",
+                     result) is not None
 
 
 def _parse_inspect_result_str(result):
