@@ -1,11 +1,37 @@
 # Mode-toggle witness contract — combat modes, search (detect), stealth acceptance
 
-Census rows in scope (#129): **combat modes**, **search mode**,
-and the acceptance leg of **stealth**. All three stay PARTIAL
-until the effect witnesses below land live; this doc plus
-`toggle_mode_witnessed` close the desk gap that was actually
-open: the demonstrated acceptance discriminator was not in
-code, and the tool text still claimed no witness exists.
+Census rows in scope (#281, split from #129): **combat
+modes**, **search mode**, and **stealth**. All three stay
+PARTIAL at 55 = 40 works / 11 partial / 2 missing /
+2 not exercised until the effect witnesses below land
+live; this doc plus `toggle_mode_witnessed` close the
+desk gaps: first the demonstrated acceptance
+discriminator was not in code, then (#281 desk pin,
+2026-12-18) the mode-state diff surface was not
+readable from the tool result (see below).
+
+## Verdict: distinct verbs, search contract is detect
+
+- Combat modes / stealth / search-detect are one
+  distinct verb, ToggleMode (6, 0x0A) BYTE mode:
+  0 detect, 1 stealth (Hide/Move Silently gated),
+  2 parry (ungated), 3/4 power attack (feats 28/19),
+  5 counterspell (only mode carrying an OBJECTID),
+  6 flurry (204), 7 rapid shot (30), 8/9 expertise
+  (389/390), 10 defensive cast, 11 dirty fighting
+  (425) — handler + CNWSCreature::ToggleMode pinned
+  in protocol.py. Not a composition; no other builder
+  toggles a mode.
+- UseSkill search (6, 0x07, skill 14, ground
+  OBJECT_INVALID + Vec3) is a separate verb that
+  stayed silent in both live legs. GUI search is
+  detect mode, so the search row contract is detect
+  (mode 0); the skill leg is the negative control
+  that settles no-op vs effect at the same staging,
+  never the flip leg alone.
+- QuickChat voices 27 SEARCH / 28 HIDE are voice
+  lines, not mode verbs (docs/quickchat-builder-
+  spec.md), same as flee voice 7.
 
 ## What live evidence already showed
 
@@ -84,17 +110,65 @@ contamination (stream moves, own entry does not), own-entry
 acceptance, the stream-only fallback, timeout=0 /
 bad-timeout refusal, targeted target-entry witnessing
 (own refresh alone does not witness), and the
-absent-target witness limit. Authored, not run in the
-landing sessions (fetched-code execution gate); run with
-the deploy-window test gate.
+absent-target witness limit.
+
+## Mode-state diff surface (#281 desk pin)
+
+Acceptance counts alone could not pin mode state: the
+accepted refresh live was the own position record, and
+position-only (mask 0x07) records are excluded from
+`object_update_events` (anti-flood), the stream entry
+retained no `record_hex`, and the toggle result
+returned counts only — so the on/off record diff was
+lost to the next movement update, a detectable
+appearing during a detect toggle left no attributable
+marker, a stealth perceiver saw only a silently popped
+entry, and a PlayerUpdate riding the toggle could not
+be told from one that predated it. Now:
+
+- Stream entries retain `last_record_hex` beside
+  `last_mask` / `position_opaque_hex` / `ff_group_hex`.
+- `toggle_mode_witnessed` results carry
+  `entry_before` / `entry_after` / `entry_records`
+  (each watched-entry state observed in the window;
+  `entry_records_truncated` names poll-cadence loss),
+  `appeared_object_ids` / `disappeared_object_ids`,
+  and Delete / PlayerUpdate totals bracketing the
+  send. `player_toggle_mode` text renders the
+  before/after mask/opaque/ff/record diff.
+- Delete tombstones: perception snapshot carries
+  `stream.object_stream_deletes` (last 20: oid,
+  was_present, age) plus
+  `object_stream_deletes_total`; both perception
+  tools render them. Stealth lose = tombstone for
+  the stealthed oid on the perceiver seat; reacquire
+  = the entry returning.
+- Pins: `tests/test_mode_toggle_witness_surface.py`
+  (fails pre, passes post).
+
+Candidate mode-state carriers in the diff, in order:
+position-group opaque 3 bytes, mask bits outside
+0x47, ff group, a PlayerUpdate mask/rest change
+(samples total brackets the send). A byte that flips
+on toggle-on, flips back on toggle-off, and stays
+flat through the feat-gated refusal control is the
+parse pin; anything else is movement noise.
 
 ## Flip bars (effect witnesses still owed, staging-gated)
 
-Staging constraint (#129 comment 7765139578): held seats
-carry none of the required feats/ranks and no vault
-character carries knockdown/disarm; these legs piggyback
-only when a feat/ranks seat is staged before the window.
-Abort conditions from that comment apply unchanged.
+Staging (deploy-window step 11b): rogue/trap rig
+Hide/MS/Search 4 staged for stealth/search, parry
+ungated; power_attack/expertise feats are on no seat,
+so a combat-modes flip on parry effect alone is a
+coordinator/census call named in the recount. Abort
+conditions from #129 comment 7765139578 apply
+unchanged. Exact order per mode: baseline perception
+(entry record + deletes/PlayerUpdate totals), toggle
+on (acceptance + entry diff + appeared/disappeared),
+effect read, toggle off (acceptance + diff reverts),
+effect reverts. One mode at a time; do not walk
+between on and off (movement overwrites the position
+record and confounds the opaque-byte diff).
 
 - **Combat modes**: feat-bearing seat (parry is ungated;
   power_attack feat 28, expertise feat 389 per protocol.py
@@ -122,7 +196,8 @@ Abort conditions from that comment apply unchanged.
   about stealth and must not be quoted as progress on the
   row beyond the send path.
 
-No census flip on this landing: census stays 36 works /
-13 partial / 4 missing / 2 not exercised until an effect
+No census flip on this landing: census stays 40 works /
+11 partial / 2 missing / 2 not exercised until an effect
 witness above lands, flipping one row at a time with the
-recount stated in that PR.
+recount stated in that PR (each row alone from the
+current floor: 40/11 -> 41/10; all three: 43/8).

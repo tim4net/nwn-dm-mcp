@@ -1289,6 +1289,14 @@ class DMSession:
         # only meaningful if eviction cannot hide one).
         self.object_update_events = deque(maxlen=100)
         self.object_update_events_total = 0
+        # Delete tombstones (#281): a popped entry alone
+        # cannot witness a disappearance - stealth
+        # perceiver lose/reacquire and a detectable
+        # vanishing both read as the Delete itself, so
+        # retain it (bounded, total counts eviction).
+        self.object_stream_deletes = deque(maxlen=100)
+        self.object_stream_deletes_total = 0
+        self.object_stream_player_update_samples_total = 0
         # Post-AreaLoaded housekeeping ticks (54, 2),
         # counted by _record_server_messages. The stream
         # starts only after the client answers (4, 3); the
@@ -1418,6 +1426,14 @@ class DMSession:
         self.repository_items_by_tag = {}
         self.object_update_events = deque(maxlen=100)
         self.object_update_events_total = 0
+        # Delete tombstones (#281): a popped entry alone
+        # cannot witness a disappearance - stealth
+        # perceiver lose/reacquire and a detectable
+        # vanishing both read as the Delete itself, so
+        # retain it (bounded, total counts eviction).
+        self.object_stream_deletes = deque(maxlen=100)
+        self.object_stream_deletes_total = 0
+        self.object_stream_player_update_samples_total = 0
         self.stream_ticks = 0
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
@@ -2453,8 +2469,14 @@ class DMSession:
                         # creature does not linger in
                         # perception. Never creates an
                         # entry for an unknown oid.
-                        self.object_stream.pop(
-                            rec["object_id"], None)
+                        was_present = self.object_stream.pop(
+                            rec["object_id"], None) \
+                            is not None
+                        self.object_stream_deletes.append({
+                            "received_at": now,
+                            "object_id": rec["object_id"],
+                            "was_present": was_present})
+                        self.object_stream_deletes_total += 1
                         continue
                     if rec["kind"] == "player_update":
                         self.object_stream_player_update_samples\
@@ -2473,6 +2495,7 @@ class DMSession:
                                 "header_hex":
                                     raw[:7].hex(),
                                 "raw_hex": raw.hex()})
+                        self.object_stream_player_update_samples_total += 1
                     if rec["kind"] == "area_object":
                         oid = rec["object_id"]
                         entry = self.object_stream.get(oid)
@@ -2516,6 +2539,14 @@ class DMSession:
                                     "position_opaque_hex")
                             entry["ff_group_hex"] = \
                                 rec.get("ff_group_hex")
+                            # Exact last record (#281): the
+                            # accepted mode-toggle refresh is
+                            # a position-only record, excluded
+                            # from the witness deque, so the
+                            # on/off mode-state diff needs the
+                            # bytes on the entry itself.
+                            entry["last_record_hex"] = \
+                                rec.get("record_hex")
                         if rec["kind"] == "bundled_add":
                             # Spawn Add bundled after a
                             # PlayerUpdate (#39): the
@@ -2589,6 +2620,26 @@ class DMSession:
             "ff_group_hex": e.get("ff_group_hex"),
             "record_hex": e.get("record_hex"),
             "age_s": round(now - e["received_at"], 1)}
+
+    @staticmethod
+    def _entry_witness_summary(entry):
+        """Mode-state diff view of one stream entry
+        (#281): mask, candidate bytes, exact record.
+        None for an absent entry; .get throughout so a
+        hand-built entry (tests, area sync) still reads."""
+        if entry is None:
+            return None
+        return {
+            "object_id": entry.get("object_id"),
+            "kind": entry.get("kind"),
+            "updates": entry.get("updates"),
+            "position": entry.get("position"),
+            "last_mask": entry.get("last_mask"),
+            "position_opaque_hex":
+                entry.get("position_opaque_hex"),
+            "ff_group_hex": entry.get("ff_group_hex"),
+            "last_record_hex":
+                entry.get("last_record_hex")}
 
     def object_stream_snapshot(self) -> list:
         """The decoded object stream: one dict per object
@@ -2812,6 +2863,16 @@ class DMSession:
                 for e in list(self.object_update_events)[-20:]]
             action_events_total = \
                 self.object_update_events_total
+            deletes = [{
+                "object_id": e["object_id"],
+                "was_present": e["was_present"],
+                "age_s": round(now - e["received_at"], 1)}
+                for e in
+                list(self.object_stream_deletes)[-20:]]
+            deletes_total = \
+                self.object_stream_deletes_total
+            player_update_total = \
+                self.object_stream_player_update_samples_total
         return {
             "state": self.state,
             "server_name": self.server_name,
@@ -2860,6 +2921,11 @@ class DMSession:
                            action_events,
                        "object_update_events_total":
                            action_events_total,
+                       "object_stream_deletes": deletes,
+                       "object_stream_deletes_total":
+                           deletes_total,
+                       "player_update_rest_samples_total":
+                           player_update_total,
                        "repository_items": (
                            {"age_s": round(
                                now - self.repository_items[
@@ -4131,6 +4197,15 @@ class PlayerSession(DMSession):
         over-cap timeouts raise ValueError before
         anything is sent.
 
+        The result also carries the mode-state diff
+        surface (#281): entry_before / entry_after /
+        entry_records (mask, candidate bytes, exact
+        record per watched-entry state observed in the
+        window), appeared/disappeared oids, and Delete
+        / PlayerUpdate totals bracketing the send.
+        Acceptance still is not mode-state proof; these
+        fields are what a live on/off diff pins it from.
+
         target_updates_delta is a true window delta:
         against the baseline count when the entry was
         known at baseline, and appearance-anchored
@@ -4183,9 +4258,15 @@ class PlayerSession(DMSession):
                             break
                 return (self.object_stream_messages,
                         entry.get("updates")
-                        if entry else None)
+                        if entry else None,
+                        self._entry_witness_summary(entry),
+                        set(self.object_stream),
+                        self.object_stream_deletes_total,
+                        self.object_stream_player_update_samples_total)
 
-        base_stream, base_target = snapshot()
+        (base_stream, base_target, entry_before,
+         base_oids, deletes_before,
+         player_updates_before) = snapshot()
         target_known = base_target is not None
         witness_limit = None
         if targeted and not target_known:
@@ -4200,8 +4281,25 @@ class PlayerSession(DMSession):
         self.toggle_mode(mode, object_id)
         deadline = t0 + timeout
         appearance_base = None
+        entry_records = []
+        last_recorded_updates = base_target
         while True:
-            stream_now, target_now = snapshot()
+            (stream_now, target_now, entry_now,
+             oids_now, deletes_now,
+             player_updates_now) = snapshot()
+            # Capture each watched-entry state observed in
+            # the window (#281): the accepted refresh is
+            # a position-only record the witness deque
+            # excludes, and the entry is overwritten by
+            # the next movement update, so the on/off
+            # mode-state diff exists only if captured
+            # here. Poll-cadence capture can miss records
+            # landing inside one 0.1 s poll; that loss is
+            # named by entry_records_truncated, not hidden.
+            if entry_now is not None \
+                    and target_now != last_recorded_updates:
+                entry_records.append(entry_now)
+                last_recorded_updates = target_now
             stream_delta = stream_now - base_stream
             if base_target is not None \
                     and target_now is not None:
@@ -4244,6 +4342,32 @@ class PlayerSession(DMSession):
                         None if targeted
                         else target_delta),
                     "own_object_id": own,
+                    # Mode-state diff surface (#281):
+                    # baseline vs after vs each record
+                    # observed in the window, oids that
+                    # appeared/disappeared (search
+                    # detectable, stealth lose), and
+                    # Delete / PlayerUpdate totals
+                    # bracketing the send so a record
+                    # riding the toggle is attributable.
+                    "entry_before": entry_before,
+                    "entry_after": entry_now,
+                    "entry_records": entry_records,
+                    "entry_records_truncated": bool(
+                        base_target is not None
+                        and target_delta is not None
+                        and target_delta
+                        > len(entry_records)),
+                    "appeared_object_ids": sorted(
+                        oids_now - base_oids),
+                    "disappeared_object_ids": sorted(
+                        base_oids - oids_now),
+                    "deletes_before": deletes_before,
+                    "deletes_after": deletes_now,
+                    "player_update_samples_before":
+                        player_updates_before,
+                    "player_update_samples_after":
+                        player_updates_now,
                     "elapsed_s": round(
                         time.time() - t0, 1)}
             time.sleep(0.1)
