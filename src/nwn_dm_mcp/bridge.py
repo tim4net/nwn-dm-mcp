@@ -363,10 +363,19 @@ def _has_unconsumed_slot_label(result, match):
     # marker / past nth=) and dropped, presenting the
     # done-form type/area/position though the row
     # carries a second, conflicting type/place. Any
-    # RESULT-spelling witness label refuses.
+    # RESULT-spelling witness label refuses. The
+    # remaining witness labels in the opposite
+    # punctuation had the same hole: oid= (the slot
+    # consumes oid:) and tag:/area:/pos: (the forms
+    # consume tag=/area=/pos=) dropped silently
+    # wherever they sat, presenting the consumed
+    # identity/object/place though the row carries a
+    # second one in that spelling. Neither spelling
+    # is ever consumed here, so any refuses.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
             or _has_unconsumed_label(result, match, "nth=", "nth")
-            or re.search(r"\b(?:nth|type|loc):",
+            or re.search(r"\b(?:nth|type|loc|tag|area|pos):"
+                         r"|\boid=",
                          result) is not None)
 
 
@@ -465,10 +474,17 @@ def _parse_inspect_result_str(result):
     # presenting the RESULT fields (or oid alone,
     # type/area/position None) though the row names
     # another type/object/place. None is ever consumed
-    # here, so any outside the span refuses.
+    # here, so any outside the span refuses. The
+    # opposite-punctuation spellings oid= and
+    # tag:/area:/pos: are consumed by no form at all
+    # and dropped the same way outside the span (a
+    # second identity/object/place presented as the
+    # consumed fields), so they refuse too; inside
+    # the span they are the consumed loc: area tag
+    # spelling a label and stay legal.
     outside = result[:m.start()] + result[m.end():]
-    if re.search(r"\b(?:oid|type|loc|nth):"
-                 r"|\b(?:type|tag|area|pos|nth)=", outside):
+    if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos):"
+                 r"|\b(?:oid|type|tag|area|pos|nth)=", outside):
         return None
     pos = None
     if m.group("x") is not None:
