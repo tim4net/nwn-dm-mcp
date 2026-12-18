@@ -3152,11 +3152,59 @@ def tool_player_store(args):
                 "unpinned, census #40).")
         item = _loot_oid(args, "item_id", "player_store")
         if action == "identify":
-            CTX.player.store_identify(item)
-            return _text(
+            res = CTX.player.store_identify_witnessed(
+                item, timeout=timeout)
+            lines = [
                 f"Store identify sent (wire 7/7, item "
-                f"0x{item:08x}). No direct reply is "
-                "pinned; witness gold/item state.")
+                f"0x{item:08x}); watched the full "
+                f"{timeout:g} s window (#105). The store "
+                "is implicit - it must already be open "
+                "server-side (script/dialog; no client "
+                "open verb)."]
+            for e in res.get("new_server_texts", []):
+                fid = e.get("feedback_id")
+                lines.append(
+                    "Server text"
+                    + (f" feedback {fid}"
+                       + (f" {e['feedback_name']}"
+                          if e.get("feedback_name")
+                          else "")
+                       if fid is not None else "")
+                    + f": {e.get('text', '')}")
+            for e in res.get("new_store_replies", []):
+                lines.append(
+                    f"Store reply ({e['major']}, "
+                    f"{e['minor']}): {e.get('parsed')}")
+            for e in res.get("new_examine_replies", []):
+                lines.append(
+                    f"Examine panel {e.get('kind')} for "
+                    f"0x{e.get('target_oid', 0):08x}: "
+                    + " | ".join(
+                        t for _o, t in e.get("strings", [])
+                        if t.strip()))
+            lines.append(
+                f"Item in streamed repository: before="
+                f"{res.get('item_present_before')} after="
+                f"{res.get('item_present_after')}.")
+            if res.get("traffic_seen"):
+                lines.append(
+                    "Traffic in the window is attributable "
+                    "to this send, but it is NOT a success "
+                    "witness: identified state and own "
+                    "gold are not readable on this surface "
+                    "- confirm Identified=1 and the gold "
+                    "fee in the saved character after "
+                    "logout (docs/identify-witness.md).")
+            else:
+                lines.append(
+                    "No traffic in the window. That is "
+                    "not proof of failure (no store open, "
+                    "insufficient gold, already "
+                    "identified, or wrong oid are all "
+                    "silent candidates) and not a success "
+                    "witness either - check the saved "
+                    "character after logout.")
+            return _text("\n".join(lines))
         if action == "buy":
             x = _int_arg(args, "x", "player_store",
                          default=0, lo=0, hi=0xFF)
@@ -3474,19 +3522,18 @@ def tool_player_examine(args):
         f"0x{reply.get('target_oid', 0):08x}, arrived "
         f"within {res['elapsed_s']} s.")
     panel = reply.get("panel")
-    if panel:
-        if panel.get("name"):
-            lines.append(f"Name: {panel['name']}")
-        if panel.get("description"):
-            lines.append(
-                f"Description: {panel['description']}")
-        if panel.get("portrait"):
-            lines.append(
-                f"Portrait: {panel['portrait']} "
-                f"(marker 0x{panel['marker']:04x}, tail "
-                f"{panel.get('tail_hex', '')} - tail "
-                "semantics open, INTERACT.md pass 13)")
-    else:
+    if panel and panel.get("name"):
+        lines.append(f"Name: {panel['name']}")
+    if panel and panel.get("description"):
+        lines.append(
+            f"Description: {panel['description']}")
+    if panel and panel.get("portrait"):
+        lines.append(
+            f"Portrait: {panel['portrait']} "
+            f"(marker 0x{panel['marker']:04x}, tail "
+            f"{panel.get('tail_hex', '')} - tail "
+            "semantics open, INTERACT.md pass 13)")
+    if not (panel and panel.get("name")):
         strings = [t for _off, t in reply.get("strings", [])
                    if t.strip()]
         if strings:
@@ -3495,6 +3542,26 @@ def tool_player_examine(args):
         lines.append(
             f"Raw body ({len(reply['raw']) // 2} bytes): "
             f"{reply['raw']}")
+    if reply.get("kind") == "item":
+        lines.append(
+            "Identified state: undecoded (no ItemData "
+            "flag offset pinned, #105) - the panel "
+            "strings are the lore-identify witness.")
+    changed = res.get("strings_changed")
+    if changed is None:
+        lines.append(
+            "No previous panel for this target this "
+            "session - this reply is the baseline.")
+    elif changed:
+        lines.append(
+            "Panel strings CHANGED vs previous reply "
+            f"for this target: added="
+            f"{res.get('strings_added')} removed="
+            f"{res.get('strings_removed')}.")
+    else:
+        lines.append(
+            "Panel strings unchanged vs previous reply "
+            "for this target.")
     return _text("\n".join(lines))
 
 
@@ -5914,7 +5981,12 @@ TOOLS = [
                        "Buy/sell watch for the (7, 3) "
                        "confirm (item + store gold, "
                        "no success flag - witness "
-                       "gold/inventory). Requires the "
+                       "gold/inventory). Identify "
+                       "watches the full window and "
+                       "brackets feedback/replies/"
+                       "repository presence; traffic "
+                       "is not a success witness "
+                       "(#105). Requires the "
                        "player session in-world.",
         "inputSchema": {
             "type": "object",

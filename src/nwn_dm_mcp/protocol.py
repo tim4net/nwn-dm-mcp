@@ -3624,6 +3624,34 @@ def parse_examine_creature_panel(body: bytes):
     return out
 
 
+def parse_examine_item_panel(body: bytes):
+    """Structured view of an ExamineGui item-panel body
+    (major 0x1B, minor 0x02; #105 identify desk pin).
+
+    No captured ItemData fixture pins the per-field
+    layout past the leading target OBJECTID, so this
+    does NOT invent an identified-flag offset:
+    identified_state is explicitly "undecoded" and the
+    witness is the panel strings themselves -- the
+    lore route (UseLoreOnItem runs server-side before
+    ItemData, INTERACT.md examine pass) flips the
+    name/description strings on a pass, so a baseline
+    vs post-roll strings diff is the readable signal
+    (examine_witnessed computes it). Strings carry
+    their body offsets so the first live ItemData
+    capture can pin fields against them. Returns None
+    when the body is too short for the target oid."""
+    if len(body) < 4:
+        return None
+    return {
+        "target_oid": int.from_bytes(body[0:4], "little"),
+        "strings": [{"offset": off, "text": text}
+                    for off, text in _scan_exo_strings(body)],
+        "identified_state": "undecoded",
+        "body_len": len(body),
+    }
+
+
 def parse_examine_reply(payload: bytes):
     """Parse one ExamineGui reply message (major 0x1B,
     full payload including the dir byte). Every sender's
@@ -3634,8 +3662,11 @@ def parse_examine_reply(payload: bytes):
     layouts are decoded as far as the fixtures pin them -
     the target oid and every CExoString-shaped field are
     extracted, the remainder stays available as raw hex,
-    and the creature (0x03) form additionally carries a
-    "panel" dict from parse_examine_creature_panel.
+    the creature (0x03) form additionally carries a
+    "panel" dict from parse_examine_creature_panel, and
+    the item (0x02) form a "panel" dict from
+    parse_examine_item_panel (#105: strings are the
+    identify witness, no flag offset is pinned).
     Returns None for a non-examine payload."""
     if len(payload) < 7 or payload[1] != 0x1B:
         return None
@@ -3650,6 +3681,10 @@ def parse_examine_reply(payload: bytes):
     out["strings"] = _scan_exo_strings(body)
     if minor == 0x03:
         panel = parse_examine_creature_panel(body)
+        if panel is not None:
+            out["panel"] = panel
+    elif minor == 0x02:
+        panel = parse_examine_item_panel(body)
         if panel is not None:
             out["panel"] = panel
     return out
