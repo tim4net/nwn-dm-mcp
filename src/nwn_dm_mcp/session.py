@@ -1280,8 +1280,15 @@ class DMSession:
         # pass 3) and decides witness matches exactly;
         # oids (every DWORD in the message body masked to
         # roster form) is the fallback census for action
-        # shapes the parser does not decode yet.
+        # shapes the parser does not decode yet. The
+        # total counts every retained event this
+        # connection so deque eviction is gap-detectable
+        # on the perception surface (#279 flee witness:
+        # break-combat reads as no new actor action
+        # event during/after the drive-away, which is
+        # only meaningful if eviction cannot hide one).
         self.object_update_events = deque(maxlen=100)
+        self.object_update_events_total = 0
         # Post-AreaLoaded housekeeping ticks (54, 2),
         # counted by _record_server_messages. The stream
         # starts only after the client answers (4, 3); the
@@ -1410,6 +1417,7 @@ class DMSession:
         self.repository_items = None
         self.repository_items_by_tag = {}
         self.object_update_events = deque(maxlen=100)
+        self.object_update_events_total = 0
         self.stream_ticks = 0
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
@@ -2561,6 +2569,26 @@ class DMSession:
                             "header_hex": raw[:7].hex(),
                             "raw_hex": raw.hex(),
                             "oids": oids})
+                        self.object_update_events_total += 1
+
+    @staticmethod
+    def _action_event_summary(e, now=None):
+        """Tool-surface view of one object_update_event:
+        actor, mask, decoded action target, candidate
+        bytes, age. Raw frame and the DWORD census stay
+        internal (bulk, and the census is a fallback
+        matcher, not a witness read)."""
+        if now is None:
+            now = time.time()
+        return {
+            "object_id": e["object_id"],
+            "mask": e["mask"],
+            "action_target_id": e.get("action_target_id"),
+            "position_opaque_hex":
+                e.get("position_opaque_hex"),
+            "ff_group_hex": e.get("ff_group_hex"),
+            "record_hex": e.get("record_hex"),
+            "age_s": round(now - e["received_at"], 1)}
 
     def object_stream_snapshot(self) -> list:
         """The decoded object stream: one dict per object
@@ -2771,6 +2799,19 @@ class DMSession:
                 "age_s": round(now - e["received_at"], 1)}
                 for e in
                 self.object_stream_player_update_samples]
+            # Action-state witness events (#279): the
+            # mask-0x40 / unknown-mask records were
+            # retained but never exposed, so break-combat
+            # (no new actor action event naming the
+            # attacker during/after a flee drive) and
+            # re-engage (one appears) were unreadable
+            # from the tool surface. Last 20 plus the
+            # connection total for eviction detection.
+            action_events = [
+                self._action_event_summary(e, now)
+                for e in list(self.object_update_events)[-20:]]
+            action_events_total = \
+                self.object_update_events_total
         return {
             "state": self.state,
             "server_name": self.server_name,
@@ -2815,6 +2856,10 @@ class DMSession:
                            unparsed_samples,
                        "player_update_rest_samples":
                            player_update_samples,
+                       "object_update_events":
+                           action_events,
+                       "object_update_events_total":
+                           action_events_total,
                        "repository_items": (
                            {"age_s": round(
                                now - self.repository_items[
@@ -5014,7 +5059,16 @@ class PlayerSession(DMSession):
         No start position raises before firing: no blind
         direction, no stuck-at-origin verdict. Result is
         the move_to shape plus area_oid / area_source /
-        word / byte1 / byte2 / sends."""
+        word / byte1 / byte2 / sends / witness. The
+        witness markers (#279 flee) bracket the drive
+        with action-event and server-text totals and
+        list action events that arrived during it, so
+        break-combat (arrived away, no during-drive
+        actor event naming the attacker) vs re-engage
+        (one appears) reads from this one result. The
+        handler ClearAllActions on pass is what breaks
+        the queued attack; AbortDriveControl alone is
+        not a combat break."""
         self._check_in_world("drive")
         for name, val, hi in (("word", word, 0xFFF),
                               ("byte1", byte1, 0xFF),
@@ -5080,6 +5134,12 @@ class PlayerSession(DMSession):
                 state["pos"] = pos
             return pos
 
+        with self._state_lock:
+            witness_before = {
+                "action_events_before":
+                    self.object_update_events_total,
+                "server_texts_before":
+                    self.server_messages_total}
         thread = threading.Thread(target=sender, daemon=True)
         thread.start()
         try:
@@ -5091,12 +5151,32 @@ class PlayerSession(DMSession):
             thread.join(timeout=2.0)
             self._raw_queue.put(
                 build_input_abort_drive_control())
+        with self._state_lock:
+            action_after = self.object_update_events_total
+            delta = action_after - witness_before[
+                "action_events_before"]
+            during = [self._action_event_summary(e)
+                      for e in list(
+                          self.object_update_events)[
+                              -delta:] if delta > 0]
+            witness = {
+                **witness_before,
+                "action_events_after": action_after,
+                "server_texts_after":
+                    self.server_messages_total,
+                "action_events_during": during,
+                # Eviction can only shrink the during
+                # list below delta; name it, never pose
+                # a truncated list as complete.
+                "action_events_during_truncated":
+                    len(during) < delta}
         res.update({"area_oid": area_oid,
                     "area_source": area_source,
                     "word": (word if word is not None
                              else heading_of(start)),
                     "byte1": byte1, "byte2": byte2,
-                    "sends": state["sends"]})
+                    "sends": state["sends"],
+                    "witness": witness})
         return res
 
     def drive_abort(self):

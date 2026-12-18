@@ -785,6 +785,35 @@ def _player_update_lines(snap):
             f"{e['age_s']} s ago bundled: {bundled_s}")
     return lines
 
+def _action_event_lines(snap):
+    """#279 flee / action-state witness: recent mask-0x40
+    and unknown-mask UpdateObject records. Break-combat
+    reads as no new actor event naming the attacker
+    during/after a flee drive; one appearing is the
+    re-engage discriminator. Total is connection-wide
+    so deque eviction cannot hide an event silently."""
+    stream = snap.get("stream") or {}
+    events = stream.get("object_update_events") or []
+    total = stream.get("object_update_events_total")
+    if not events and not total:
+        return []
+    lines = [f"Action-state witness events (last "
+             f"{min(len(events), 10)} of {total} this "
+             f"connection; mask-0x40 / unknown-mask "
+             f"(5, 1) records - #279):"]
+    for e in events[-10:]:
+        target = e.get("action_target_id")
+        lines.append(
+            f"- actor 0x{e['object_id']:08x} "
+            f"mask 0x{e['mask']:04x} "
+            f"action_target "
+            f"{f'0x{target:08x}' if target is not None else '?'} "
+            f"{e['age_s']} s ago "
+            f"ff {e.get('ff_group_hex') or '-'} "
+            f"record {e.get('record_hex') or '-'}")
+    return lines
+
+
 _REPOSITORY_TAG_LABELS = {
     "C": "container", "R": "inventory",
     "I": "equipped slots", "M": "store",
@@ -940,6 +969,7 @@ def tool_dm_perception(args):
     lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_player_update_lines(snap))
+    lines.extend(_action_event_lines(snap))
     lines.append(
         "Witness note: server texts are the (18, 0x0b) "
         "module/server text channel - on-enter notices, "
@@ -1770,6 +1800,7 @@ def tool_player_perception(args):
     lines.extend(_repository_items_lines(snap))
     lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_player_update_lines(snap))
+    lines.extend(_action_event_lines(snap))
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 
@@ -1931,7 +1962,20 @@ def tool_player_drive(args):
         f"byte1 {res['byte1']}, byte2 {res['byte2']}; "
         "live-proven form 2026-12-12, INTERACT.md). "
         "'stuck' with a correct area oid points at the "
-        "creature+0xec / +0x8a4 gates, not the wire.")
+        "creature+0xec / +0x8a4 gates, not the wire. "
+        f"Witness (#279): action events "
+        f"{res.get('witness', {}).get('action_events_before')} "
+        f"-> "
+        f"{res.get('witness', {}).get('action_events_after')} "
+        f"({len(res.get('witness', {}).get('action_events_during') or [])} "
+        f"during drive), server texts "
+        f"{res.get('witness', {}).get('server_texts_before')} "
+        f"-> "
+        f"{res.get('witness', {}).get('server_texts_after')}; "
+        "read the during-drive events in player_perception "
+        "action-state lines - none naming the attacker on "
+        "an arrived drive-away is the break-combat shape, "
+        "one appearing is re-engage.")
 
 
 def tool_player_follow_drive(args):
@@ -5492,18 +5536,31 @@ TOOLS = [
                        "wire=true), whose MoveToPoint "
                        "starves awaiting client "
                        "locomotion on a protocol seat. "
+                       "The handler ClearAllActions on "
+                       "pass, then queues action 51 - "
+                       "so a drive-away is also the "
+                       "flee composition (#279: no "
+                       "distinct flee verb; QuickChat "
+                       "voice_id 7 is a voice line). "
                        "The handler gate requires the "
                        "exact current area oid; by "
                        "default it resolves from the "
-                       "latest area_object stream "
-                       "record and refuses to fire if "
-                       "none has been seen (a wrong oid "
-                       "queues nothing, silently). Pass "
-                       "'area_oid' to override. 'word' "
-                       "(12-bit) / 'byte1' / 'byte2' "
-                       "meanings are unpinned; zeroed "
-                       "defaults are the first live "
-                       "discriminator. Watches position "
+                       "latest (4, 1) ClientArea oid "
+                       "masked (never a perception "
+                       "area_object record, which is "
+                       "not a wire oid) and refuses to "
+                       "fire if none has been seen (a "
+                       "wrong oid queues nothing, "
+                       "silently). Pass 'area_oid' to "
+                       "override. Live-proven form: "
+                       "unit direction vector, 'word' "
+                       "heading degrees x10, byte1 0 / "
+                       "byte2 1 engages locomotion; "
+                       "word/byte overrides are "
+                       "discriminators only. Result "
+                       "carries before/after action-"
+                       "event and server-text witness "
+                       "markers. Watches position "
                        "to arrived / stuck / timeout / "
                        "unverifiable like player_move. "
                        "Ported to main 2026-12-15 from "
