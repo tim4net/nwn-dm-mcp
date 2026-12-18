@@ -142,3 +142,72 @@ window (expect refusal, record the exact reply); death
 without logout (vault unchanged — already pinned
 desk-side, live-confirm only if a death leg is staged
 anyway).
+
+## Batch 0 desk pin (#280, 2026-12-18 Lane A)
+
+Split from #129; census unchanged at 55 = 40 works /
+11 partial / 2 missing / 2 not exercised (main
+`cae5413`). This pin flips nothing; it makes the owed
+logout .bic diff executable in one shot. The Dec 16
+mutation leg failed (drop not persisted clean, #129
+comment cited in #280), so the live leg below is
+still owed in full — negative control, logout diff,
+reload — and #280 stays open for it.
+
+Verdict, from in-repo evidence only: no mid-session
+export verb exists (no player_export / player_save /
+DM export tool; no scripted ExportSingleCharacter
+route in-module per INTERACT.md). The supported
+contract is logout-only persistence via
+player_disconnect, reap wait before same-key
+reconnect. Flip is documented-contract plus the
+dated .bic diff evidence, or an export verb landing.
+
+Witness-surface gap found and closed desk-side:
+tools/gff_dump.py rendered every List as count plus
+element field names only, so the checklist families
+below were invisible or ambiguous in a dump diff —
+ItemList / Equip_ItemList named no item (a
+StackSize-only mutation left the dump identical),
+and ClassList nested MemorizedListN / KnownListN
+Spell and Ready never rendered. Now every list
+element renders one diffable line with its direct
+field values, nested lists inline. Item VarTable
+renders count only: its entries carry owner stamps
+(docs/bic-dumps/DIFF-NOTES.md hygiene rule), so
+stamp names/values never reach a dump. Pins:
+tests/test_save_export_witness_surface.py.
+
+.bic diff checklist (exact fields, baseline dump vs
+post-logout dump; one mutation family per leg):
+
+- Inventory: ItemList and Equip_ItemList element
+  lines — Tag, TemplateResRef, StackSize, Charges,
+  Identified. Pickup/drop must add/remove exactly
+  the known Tag line; stack use must change exactly
+  that StackSize/Charges.
+- Location: AreaId, XPosition, YPosition,
+  ZPosition, XOrientation, YOrientation,
+  ZOrientation, NWNX_POS. Record from the diff
+  which of these move on logout after a known walk
+  — do not assume the vault file carries location
+  until the diff shows it.
+- Memorized spells: ClassList element inline
+  MemorizedList0..9 (Spell, Ready, SpellMetaMagic)
+  and KnownList0..9 (Spell). Memorize/rest leg
+  must show the known Spell entry with Ready flip.
+- Named churn, never silently accepted: Gold,
+  CurrentHitPoints, Experience, PerceptionList,
+  QBList, AnimationDay/Time, ObjectId renumbering
+  inside item lines. Anything else in the diff is
+  named in the witness comment or the leg fails.
+
+Fire order is the recipe above unchanged (baseline
+copy + sha256 + dump; negative control mid-session
+byte-identical; player_disconnect last; reap wait;
+dump and diff against this checklist; reconnect and
+confirm reload). Pass bar unchanged: all three legs
+dated, in the PR that flips docs/census.md with
+recount arithmetic stated (flip alone from the
+current floor: 40/11 -> 41/10). Send-ok, disconnect
+reply, and vault mtime alone do not flip the row.
