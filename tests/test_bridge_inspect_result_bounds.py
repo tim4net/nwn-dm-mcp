@@ -1104,6 +1104,37 @@ def test_unknown_type_and_malformed_aux_values_refused():
         assert p(row) is not None, row
 
 
+def test_aux_int_values_must_fit_int32():
+    # The aux-value patterns cap at 10 digits, but a
+    # 10-digit value past int32 (hp=9999999999/5,
+    # creatures=9999999999) still parsed: NWScript
+    # ints are int32, and nth/type already refuse
+    # past that range. Same bound for hp parts and
+    # area counts; int32-edge values stay legal.
+    def done(t, tail):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=x name=N resref=r "
+                "area=Hall pos=(1,2,3) " + tail +
+                " nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=Hall creatures=3 placeables=5 nth=0")
+    for row in (done("creature", "hp=9999999999/5 pc=0"),
+                done("creature", "hp=5/9999999999 pc=0"),
+                done("creature", "hp=-9999999999/5 pc=0"),
+                done("creature", "hp=2147483648/5 pc=0"),
+                area.replace("creatures=3",
+                             "creatures=9999999999"),
+                area.replace("placeables=5",
+                             "placeables=2147483648")):
+        assert p(row) is None, row
+    for row in (done("creature",
+                     "hp=2147483647/2147483647 pc=0"),
+                done("creature", "hp=-2147483648/5 pc=0"),
+                area.replace("creatures=3",
+                             "creatures=2147483647")):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1137,4 +1168,5 @@ if __name__ == "__main__":
     test_type_conditional_labels_refused_not_dropped()
     test_hp_pc_creature_only_labels_refused_not_dropped()
     test_unknown_type_and_malformed_aux_values_refused()
+    test_aux_int_values_must_fit_int32()
     print("test_bridge_inspect_result_bounds: OK")
