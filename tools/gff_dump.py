@@ -4,8 +4,14 @@
 Usage: python3 gff_dump.py <file.bic> [outfile.txt]
 
 Prints a readable field dump: full scalar values at the top level,
-nested structs/lists summarized by field label and type. Large binary
-or list payloads are recorded as label/type/size, not raw bytes.
+and every list element on one diffable line with its direct field
+values (nested lists inline, e.g. ClassList MemorizedListN Spell /
+Ready; ItemList Tag / TemplateResRef / StackSize) so a vault .bic
+before/after diff names the mutated record (#280). Nested struct
+contents stay label-only, and item VarTable renders count only:
+its entries carry owner stamps and must not render into a dump
+(docs/bic-dumps/DIFF-NOTES.md). Large
+binary payloads are recorded as label/type/size, not raw bytes.
 
 Integrity: header section offsets/counts and every field-data /
 indices offset are bounds-checked against the section they claim
@@ -32,8 +38,8 @@ SCALAR_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 8, 7: 8, 8: 4, 9: 8}
 SCALAR_FMT = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i",
               6: "<Q", 7: "<q", 8: "<f", 9: "<d"}
 
-MAX_LIST_ELEMENTS_FULL = 5
 MAX_DEPTH_FULL = 2
+MAX_INLINE_DEPTH = 3
 MAX_STRING = 200
 
 
@@ -307,24 +313,75 @@ class Dumper:
         elif ftype == 15:
             members = g.list_struct_indices(data_or_off)
             self.lines.append("%s%s [%s] count=%d" % (indent, label, tname, len(members)))
-            if depth < MAX_DEPTH_FULL and members and len(members) <= MAX_LIST_ELEMENTS_FULL:
-                for mi, m in enumerate(members):
-                    mtype, _, mcount = g.structs[m]
-                    mlabels = [g.labels[g.fields[fi][1]]
-                               if g.fields[fi][1] < g.label_count
-                               else "<label %d>" % g.fields[fi][1]
-                               for fi in g.struct_field_indices(m)]
-                    self.lines.append("%s  [%d] Struct #%d type=%d fields=%d (%s)" % (
-                        indent, mi, m, mtype, mcount, ", ".join(mlabels)))
-            elif members:
-                first = members[0]
-                mlabels = [g.labels[g.fields[fi][1]]
-                           if g.fields[fi][1] < g.label_count
-                           else "<label %d>" % g.fields[fi][1]
-                           for fi in g.struct_field_indices(first)]
-                self.lines.append("%s  element fields: %s" % (indent, ", ".join(mlabels)))
+            # Every element, values included (#280): a count
+            # plus field names cannot diff an inventory or
+            # memorized-spell mutation, and a stack-size-only
+            # change left the old dump byte-identical.
+            for mi, m in enumerate(members):
+                mtype, _, mcount = g.structs[m]
+                self.lines.append(
+                    "%s  [%d] Struct #%d type=%d fields=%d %s" % (
+                        indent, mi, m, mtype, mcount,
+                        self._element_values(m, 0)))
         else:
             self.lines.append("%s%s [%s] (unhandled type)" % (indent, label, tname))
+
+    def _element_values(self, struct_idx, depth):
+        g = self.gff
+        parts = []
+        for fi in g.struct_field_indices(struct_idx):
+            ftype, label_idx, data_or_off = g.fields[fi]
+            if label_idx >= g.label_count:
+                raise ValueError("field %d references label %d, "
+                                 "past the %d labels present"
+                                 % (fi, label_idx, g.label_count))
+            label = g.labels[label_idx]
+            if label == "VarTable" and ftype == 15:
+                # Owner stamps ride item VarTable entries;
+                # count only, never names/values (DIFF-NOTES
+                # hygiene rule, #280).
+                parts.append("VarTable=<list count=%d>" % len(
+                    g.list_struct_indices(data_or_off)))
+                continue
+            parts.append("%s=%s" % (
+                label,
+                self._inline_value(ftype, data_or_off, depth)))
+        return " ".join(parts)
+
+    def _inline_value(self, ftype, data_or_off, depth):
+        g = self.gff
+        if ftype in SCALAR_FMT:
+            return fmt_scalar(g.scalar_value(ftype, data_or_off),
+                              ftype)
+        if ftype == 10:
+            return repr(g.string_value(data_or_off)[:MAX_STRING])
+        if ftype == 11:
+            return repr(g.resref_value(data_or_off))
+        if ftype == 12:
+            strref, subs = g.locstring_value(data_or_off)
+            return "strref=%d(%s)" % (
+                strref, "; ".join(
+                    "lang%d=%r" % (lang, text[:MAX_STRING])
+                    for lang, text in subs))
+        if ftype == 13:
+            return "<void len=%d>" % len(g.void_value(data_or_off))
+        if ftype == 14:
+            # Contents unrendered on purpose: item VarTable
+            # carries owner stamps (DIFF-NOTES hygiene rule).
+            if not 0 <= data_or_off < g.struct_count:
+                raise ValueError("struct field references "
+                                 "struct %d, past the %d "
+                                 "structs present"
+                                 % (data_or_off, g.struct_count))
+            return "<struct fields=%d>" % g.structs[data_or_off][2]
+        if ftype == 15:
+            members = g.list_struct_indices(data_or_off)
+            if depth >= MAX_INLINE_DEPTH:
+                return "<list count=%d>" % len(members)
+            return "[%s]" % "; ".join(
+                self._element_values(m, depth + 1)
+                for m in members)
+        return "<type %d>" % ftype
 
 
 def main(argv):
