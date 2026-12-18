@@ -751,6 +751,44 @@ def test_alt_spelling_witness_labels_refused_not_dropped():
     assert r["area_tag"] == "pos"
 
 
+def test_area_type_area_pos_tail_without_tag_refused():
+    # The area-form area=/pos= refusal only fired when
+    # the row also carried tag=: with tag= present the
+    # creature done form matched first and the guard
+    # refused it, and without area=/pos= the area form
+    # matched and its position-label check refused.
+    # Omitting tag= slipped between the two: a
+    # type=area row with a full area=/pos= tail matched
+    # the creature done form and parsed as a live
+    # witness with area_tag taken from area= and a
+    # position - but the documented area form names
+    # itself with tag= and carries no position, and in
+    # the creature form area= is the containing area,
+    # not the object itself. Presenting area= as the
+    # witnessed area misattributes which area the row
+    # named. A type=area row that reaches the creature
+    # done form always carries area=/pos= (the pattern
+    # requires both), so it refuses outright; legit
+    # area rows never match that form.
+    assert p("done: inspect type=area oid:1a "
+             "area=Foo pos=(1,2,3) nth=0") is None
+    assert p("done: inspect type=area "
+             "area=Foo pos=(1,2,3)") is None
+    assert p("done: inspect type=area oid:1a "
+             "name=Foo area=Foo pos=(1,2,3) "
+             "creatures=3 nth=0") is None
+    # Legit area rows, and creature rows carrying
+    # their documented area=/pos=, still parse.
+    r = p("done: inspect type=area oid:1a tag=Foo "
+          "creatures=3 nth=0")
+    assert r["type"] == "area" and r["area_tag"] == "Foo"
+    assert r["position"] is None
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "area=Foo pos=(1,2,3) nth=0")
+    assert r["area_tag"] == "Foo"
+    assert r["position"] == (1.0, 2.0, 3.0)
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -776,4 +814,5 @@ if __name__ == "__main__":
     test_cross_form_nth_label_refused_not_dropped()
     test_cross_form_type_loc_done_labels_refused()
     test_alt_spelling_witness_labels_refused_not_dropped()
+    test_area_type_area_pos_tail_without_tag_refused()
     print("test_bridge_inspect_result_bounds: OK")
