@@ -72,6 +72,24 @@ def main():
     # one-character "garbage" fragments: bare feedback
     # ids render as their bit byte.)
     assert fb22["text"] == "a", snap
+    # Server-texts ring eviction is witnessed, not silent
+    # (#259): seq on every entry, total/dropped/truncated
+    # on the snapshot. Two texts so far: exact, no eviction.
+    assert snap["server_texts_total"] == 2, snap
+    assert snap["server_texts_dropped"] == 0, snap
+    assert snap["server_texts_truncated"] is False, snap
+    assert [t["seq"] for t in snap["server_texts"]] == [1, 2], snap
+    # Push past the 50-entry ring: 49 more = 51 total, the
+    # oldest evicted, and the snapshot must say so.
+    for _ in range(49):
+        s._handle_data_payload(FEEDBACK_22)
+    snap = s.perception_snapshot()
+    assert len(snap["server_texts"]) == 50, snap
+    assert snap["server_texts_total"] == 51, snap
+    assert snap["server_texts_dropped"] == 1, snap
+    assert snap["server_texts_truncated"] is True, snap
+    assert snap["server_texts"][0]["seq"] == 2, snap
+    assert snap["server_texts"][-1]["seq"] == 51, snap
     heard = snap["heard_positions"]
     assert len(heard) == 1, snap
     assert heard[0]["speaker_name"] == "Tharivol", heard

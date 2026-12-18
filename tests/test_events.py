@@ -175,6 +175,63 @@ def test_sink():
         sink = EventSink(os.path.join(blocker, "events.jsonl"))
         assert sink.emit({"seat": "s", "kind": "chat"}) is None
         assert sink.stats()["dropped"] == 1
+    # Partial last line on restart (#258): a writer died
+    # mid-write, leaving an unterminated tail. The next
+    # emit must isolate it with a separator, not fuse the
+    # new event onto it (which silently lost both).
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "events.jsonl")
+        with open(path, "wb") as f:
+            f.write(b'{"seq": 1, "kind": "chat"}\n')
+            f.write(b'{"seq": 2, "kind": "cha')
+        sink = EventSink(path)
+        ev = sink.emit({"seat": "s", "kind": "join"})
+        assert ev["seq"] == 3, ev
+        with open(path, "rb") as f:
+            raw_lines = f.read().split(b"\n")
+        parsed = []
+        for ln in raw_lines:
+            try:
+                parsed.append(json.loads(ln))
+            except ValueError:
+                pass
+        assert [e["seq"] for e in parsed] == [1, 3], parsed
+        # Complete-but-unterminated tail is preserved too.
+        path2 = os.path.join(d, "events2.jsonl")
+        with open(path2, "wb") as f:
+            f.write(b'{"seq": 1, "kind": "chat"}')
+        sink = EventSink(path2)
+        ev = sink.emit({"seat": "s", "kind": "join"})
+        assert ev["seq"] == 2, ev
+        with open(path2) as f:
+            lines = [json.loads(ln) for ln in f if ln.strip()]
+        assert [e["seq"] for e in lines] == [1, 2], lines
+    # Non-serializable field (#260): counted drop, no raise,
+    # seq/mirror/file unchanged, next good emit takes the
+    # immediately following seq (no gap, no reuse on reopen).
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "events.jsonl")
+        sink = EventSink(path)
+        assert sink.emit({"seat": "s", "kind": "chat"})["seq"] == 1
+        assert sink.emit({"seat": "s", "kind": "party",
+                          "body": b"\x01\x02"}) is None
+        st = sink.stats()
+        assert st["dropped"] == 1 and st["emitted"] == 1, st
+        assert st["last_seq"] == 1, st
+        assert [e["seq"] for e in sink.events] == [1]
+        assert sink.emit({"seat": "s", "kind": "join"})["seq"] == 2
+        sink2 = EventSink(path)
+        assert sink2.emit({"seat": "s", "kind": "chat"})["seq"] == 3
+        with open(path) as f:
+            lines = [json.loads(ln) for ln in f if ln.strip()]
+        assert [e["seq"] for e in lines] == [1, 2, 3], lines
+    # Memory-only mode rejects the same event the same way,
+    # so the mirror stays json.dumps()-able.
+    sink = EventSink()
+    assert sink.emit({"seat": "s", "body": {1, 2}}) is None
+    assert sink.stats()["dropped"] == 1
+    assert sink.events == []
+    json.dumps(sink.events)
 
 
 def test_config_from_env():
