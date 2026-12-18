@@ -371,10 +371,17 @@ def _has_unconsumed_slot_label(result, match):
     # wherever they sat, presenting the consumed
     # identity/object/place though the row carries a
     # second one in that spelling. Neither spelling
-    # is ever consumed here, so any refuses.
+    # is ever consumed here, so any refuses. The
+    # auxiliary labels in colon spelling (hp:/pc:/
+    # name:/resref:/creatures:) are the same: the
+    # done form writes them with =, so a colon one
+    # dropped silently wherever it sat, presenting
+    # the consumed fields though the row carries a
+    # second hp/name/etc. Never consumed, any refuses.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
             or _has_unconsumed_label(result, match, "nth=", "nth")
-            or re.search(r"\b(?:nth|type|loc|tag|area|pos):"
+            or re.search(r"\b(?:nth|type|loc|tag|area|pos"
+                         r"|hp|pc|name|resref|creatures):"
                          r"|\boid=",
                          result) is not None)
 
@@ -501,8 +508,14 @@ def _parse_inspect_result_str(result):
     # None is ever consumed here, so any outside the
     # span refuses; inside it they are the consumed
     # loc: area tag spelling a label and stay legal.
+    # The auxiliary labels in colon spelling (hp:/pc:/
+    # name:/resref:/creatures:) dropped the same way
+    # outside the span - consumed by no form at all -
+    # so they refuse too, with the same inside-span
+    # area-tag exemption.
     outside = result[:m.start()] + result[m.end():]
-    if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos):"
+    if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos"
+                 r"|hp|pc|name|resref|creatures):"
                  r"|\b(?:oid|type|tag|area|pos|nth|hp|pc"
                  r"|name|resref|creatures)=", outside):
         return None
