@@ -151,7 +151,15 @@ class EventSink:
     evictions are counted separately (`evicted` in stats):
     eviction is not a drop - a file-backed sink loses
     nothing when the mirror rolls - so it must not inflate
-    `dropped`, which counts failed file writes only.
+    `dropped`, which counts failed emits only (a write
+    failure, or an event that cannot be serialized - #260:
+    serialization is attempted before seq is consumed or
+    the mirror is touched, so a failed emit leaves seq,
+    mirror, and file mutually consistent and no seq is
+    reused after a restart). A file whose last line is
+    unterminated (writer died mid-write) gets a leading
+    separator newline on the next successful emit, so the
+    new event is never fused onto the partial line (#258).
     """
 
     def __init__(self, path=None):
@@ -164,13 +172,22 @@ class EventSink:
         # Memory mode / test mirror, bounded to the recent
         # tail; seq/emitted still count every event.
         self._events = deque(maxlen=MAX_MEMORY_EVENTS)
+        # True when the file does not end with a newline:
+        # the next emit must isolate that partial tail line
+        # with a separator instead of fusing onto it (#258).
+        self._needs_separator = False
         if self.path:
             try:
                 os.makedirs(os.path.dirname(self.path) or ".",
                             exist_ok=True)
                 if os.path.exists(self.path):
                     with open(self.path, "rb") as f:
-                        self._seq = sum(1 for _ in f)
+                        last = b""
+                        for line in f:
+                            self._seq += 1
+                            last = line[-1:]
+                        self._needs_separator = bool(
+                            self._seq and last != b"\n")
             except OSError:
                 # Unwritable path: emit() will count drops;
                 # construction must not fail the session.
@@ -182,27 +199,64 @@ class EventSink:
         `ts` lets the caller stamp the frame-parse time
         instead of the emit time."""
         with self._lock:
-            self._seq += 1
             stamped = dict(event)
-            stamped["seq"] = self._seq
+            stamped["seq"] = self._seq + 1
             stamped["ts"] = round(ts if ts is not None
                                   else time.time(), 3)
+            # Serialize (and UTF-8 encode, so lone surrogates
+            # fail here too) BEFORE consuming seq or touching
+            # the mirror: a non-serializable field raises
+            # TypeError, which must be counted as a drop, not
+            # escape emit() leaving a phantom mirror entry
+            # and a seq gap the file never saw (#260). This
+            # runs in memory-only mode too, so the mirror
+            # stays json.dumps()-able as documented.
+            try:
+                payload = (json.dumps(stamped) + "\n").encode(
+                    "utf-8")
+            except (TypeError, ValueError):
+                self.dropped += 1
+                return None
+            if self.path:
+                try:
+                    with open(self.path, "ab") as f:
+                        if self._needs_separator:
+                            f.write(b"\n")
+                        f.write(payload)
+                        f.flush()
+                except OSError:
+                    self.dropped += 1
+                    # A partial write may have left an
+                    # unterminated tail; re-check so the next
+                    # success isolates it instead of fusing.
+                    self._needs_separator = \
+                        self._tail_unterminated()
+                    return None
+                self._needs_separator = False
+            self._seq += 1
             if len(self._events) == MAX_MEMORY_EVENTS:
                 # The append below evicts the oldest mirror
                 # entry; count it so the roll is observable
                 # instead of silent (#107).
                 self.evicted += 1
             self._events.append(stamped)
-            if self.path:
-                try:
-                    with open(self.path, "a") as f:
-                        f.write(json.dumps(stamped) + "\n")
-                        f.flush()
-                except (OSError, ValueError):
-                    self.dropped += 1
-                    return None
             self.emitted += 1
             return stamped
+
+    def _tail_unterminated(self):
+        """True when the events file exists, is non-empty,
+        and does not end with a newline. Best-effort: any
+        OSError reads as False (the next emit will surface
+        the real failure as a counted drop)."""
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                if f.tell() == 0:
+                    return False
+                f.seek(-1, os.SEEK_END)
+                return f.read(1) != b"\n"
+        except OSError:
+            return False
 
     @property
     def events(self):

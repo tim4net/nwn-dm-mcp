@@ -1224,8 +1224,13 @@ class DMSession:
         # _record_server_messages. Part of the perception
         # record: the module layer can reach a protocol
         # seat with text even though no object stream
-        # follows (2026-12-03 census).
+        # follows (2026-12-03 census). The ring is bounded
+        # at 50, so every entry carries a monotonic seq and
+        # server_messages_total counts all received: ring
+        # eviction must be gap-detectable on the perception
+        # surface, never silent (#259, mirroring chat seq).
         self.server_messages = deque(maxlen=50)
+        self.server_messages_total = 0
         # The game-object stream (5, 1), decoded by
         # _record_object_stream into a per-object table:
         # object_id -> {kind, wire_oid, position, target,
@@ -1373,6 +1378,7 @@ class DMSession:
         self.bark_log = deque(maxlen=200)
         self._chat_seq = 0
         self.server_messages = deque(maxlen=50)
+        self.server_messages_total = 0
         self.object_stream = {}
         self.object_stream_messages = 0
         # Unparsed (5, 1) tails (#39 spawn witness): the
@@ -2303,6 +2309,8 @@ class DMSession:
                          "text": _printable_text(raw[7:]),
                          "raw": raw.hex()}
                 with self._state_lock:
+                    self.server_messages_total += 1
+                    entry["seq"] = self.server_messages_total
                     self.server_messages.append(entry)
             elif (maj, mino) == (0x36, 0x02):
                 self._note_stream_tick()
@@ -2665,6 +2673,7 @@ class DMSession:
         with self._state_lock:
             chat_entries = [dict(e) for e in self.chat_log]
             server_texts = [dict(e) for e in self.server_messages]
+            server_texts_total = self.server_messages_total
             ticks = self.stream_ticks
             area_loaded = self._area_loaded_sent
             area = (dict(self.current_area)
@@ -2685,6 +2694,8 @@ class DMSession:
         for e in server_texts:
             entry = {"text": e["text"],
                      "age_s": round(now - e["received_at"], 1)}
+            if e.get("seq") is not None:
+                entry["seq"] = e["seq"]
             # The (18, 0x0B) body starts after the 7-byte
             # frame header; its first WORD is the feedback
             # id. Casts #1-7 were judged on printable text
@@ -2757,6 +2768,15 @@ class DMSession:
             "objects": self.object_stream_snapshot(),
             "heard_positions": heard,
             "server_texts": texts,
+            # Ring-eviction witness (#259): total received
+            # this connection vs the bounded list above, so
+            # a truncated server_texts cannot pose as the
+            # complete record. dropped = evicted from ring.
+            "server_texts_total": server_texts_total,
+            "server_texts_dropped":
+                max(0, server_texts_total - len(texts)),
+            "server_texts_truncated":
+                server_texts_total > len(texts),
             "stream": {"area_loaded_sent": area_loaded,
                        "ticks_54_2": ticks,
                        "object_messages_5_1": stream_messages,

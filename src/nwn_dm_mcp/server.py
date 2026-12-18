@@ -699,6 +699,21 @@ def _server_text_line(t):
     return "- (%s s ago)%s %s" % (t["age_s"], tag, t["text"])
 
 
+def _server_texts_header(snap):
+    """Header for the server-texts block. When the bounded
+    ring has evicted older texts (#259) the header says so
+    with exact counts - a truncated list must not pose as
+    the complete witness. Older snapshots without the
+    counters render the plain header."""
+    total = snap.get("server_texts_total")
+    dropped = snap.get("server_texts_dropped") or 0
+    if total is not None and dropped:
+        return ("Server texts heard (showing %d of %d; %d "
+                "older evicted from the ring):"
+                % (len(snap["server_texts"]), total, dropped))
+    return "Server texts heard:"
+
+
 def tool_dm_chat(args):
     return _tool_chat(CTX.session, "DM", args)
 
@@ -906,7 +921,7 @@ def tool_dm_perception(args):
                 f"@ ({x}, {y}, {z}) via {h['channel']} "
                 f"{h['age_s']} s ago: \"{h['text']}\"")
     if snap["server_texts"]:
-        lines.append("Server texts heard:")
+        lines.append(_server_texts_header(snap))
         for t in snap["server_texts"]:
             lines.append(_server_text_line(t))
     else:
@@ -1739,7 +1754,7 @@ def tool_player_perception(args):
                 f"@ ({x}, {y}, {z}) via {h['channel']} "
                 f"{h['age_s']} s ago: \"{h['text']}\"")
     if snap["server_texts"]:
-        lines.append("Server texts heard:")
+        lines.append(_server_texts_header(snap))
         for t in snap["server_texts"]:
             lines.append(_server_text_line(t))
     lines.append(
