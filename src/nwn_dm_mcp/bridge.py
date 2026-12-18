@@ -505,14 +505,14 @@ _DONE_INSPECT_TYPES = ("creature", "door", "placeable",
 # it sits; absent labels (older consumers) and
 # well-formed singles stay legal.
 _AUX_VALUE_PATTERNS = (
-    ("hp", r"-?\d{1,10}/\d{1,10}"),
+    ("hp", r"(-?\d{1,10})/(\d{1,10})"),
     ("pc", r"[01]"),
     ("dm", r"[01]"),
     ("frozen", r"[01]"),
     ("locked", r"[01]"),
     ("open", r"[01]"),
-    ("creatures", r"\d{1,10}"),
-    ("placeables", r"\d{1,10}"),
+    ("creatures", r"(\d{1,10})"),
+    ("placeables", r"(\d{1,10})"),
 )
 
 
@@ -521,9 +521,21 @@ def _has_malformed_aux_value(result):
         seen = len(re.findall(r"\b" + label + "=", result))
         if not seen:
             continue
-        valid = len(re.findall(
-            r"\b" + label + "=" + pattern + r"(?=\s|$)",
-            result))
+        valid = 0
+        for m in re.finditer(
+                r"\b" + label + "=" + pattern + r"(?=\s|$)",
+                result):
+            # The 10-digit cap alone let a value past
+            # int32 parse (hp=9999999999/5,
+            # creatures=9999999999): NWScript ints are
+            # int32, the bound nth/type already enforce.
+            try:
+                for group in m.groups():
+                    _bounded_int(group, 10, 10,
+                                 _INT32_MIN, _INT32_MAX)
+            except ValueError:
+                continue
+            valid += 1
         if valid != seen:
             return True
     return False
