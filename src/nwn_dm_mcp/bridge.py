@@ -614,6 +614,28 @@ def _has_empty_tag_or_resref(result, type_word):
     return False
 
 
+# tag=/resref=/area= are GetTag/GetResRef output:
+# NWN tags and resrefs are toolset identifiers and
+# never contain "=". Only the empty value was
+# refused above, so tag=a=b parsed as a complete
+# witness (tag=locked=1 refused only incidentally
+# via the wrong-type locked= scan), and on the area
+# form / done area= the value rode into area_tag as
+# "a=b". A present tag/resref/area value containing
+# "=" refuses the row, wherever it sits; the RESULT
+# loc: area segment is the same identifier and is
+# checked at its parse site. Absent labels and
+# legit identifiers stay legal, and a label-shaped
+# quoted name is masked before this scan runs.
+def _has_equals_in_tag_like_value(result):
+    for label in ("tag", "resref", "area"):
+        for m in re.finditer(r"\b" + label + r"=(\S*)",
+                             result):
+            if "=" in m.group(1):
+                return True
+    return False
+
+
 # name= is QuoteName(GetName(...)) output
 # (rgx_bridge_dm.nss, both forms): always
 # double-quoted, embedded quotes stripped, capped
@@ -703,6 +725,7 @@ def _parse_inspect_result_str(result):
                                result, m2.group("type"))
                            or _has_empty_tag_or_resref(
                                result, m2.group("type"))
+                           or _has_equals_in_tag_like_value(result)
                            or _has_malformed_name(result)
                            or _has_empty_area(
                                result, m2.group("type"))
@@ -742,6 +765,7 @@ def _parse_inspect_result_str(result):
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m3)
+                           or _has_equals_in_tag_like_value(result)
                            or _has_malformed_aux_value(result)
                            or _has_malformed_name(result)
                            or _has_area_form_position_label(result)):
@@ -836,6 +860,11 @@ def _parse_inspect_result_str(result):
                _bounded_coord(m.group("z")))
     type_value = (_bounded_result_type(m.group("type"))
                   if m.group("type") is not None else None)
+    if m.group("area") is not None and "=" in m.group("area"):
+        # loc:a=b:... - the area segment is a GetTag
+        # identifier, never containing "=" (see
+        # _has_equals_in_tag_like_value).
+        return None
     if m.group("area") == "" and type_value in (1, 8, 32, 64):
         # loc:: empty area segment on an in-world
         # type: position with no area named (see
