@@ -55,8 +55,15 @@ class StubPlayer:
     def store_close(self):
         self.calls.append(("close",))
 
-    def store_identify(self, item):
-        self.calls.append(("identify", item))
+    def store_identify_witnessed(self, item, timeout=4.0):
+        self.calls.append(("identify", item, timeout))
+        return {"traffic_seen": False, "success": None,
+                "elapsed_s": timeout,
+                "new_server_texts": [],
+                "new_store_replies": [],
+                "new_examine_replies": [],
+                "item_present_before": True,
+                "item_present_after": True}
 
     def store_panel(self, minor, value):
         self.calls.append(("panel", minor, value))
@@ -163,7 +170,7 @@ def main():
         assert stub.calls[-1] == ("close",)
         server.tool_player_store(
             {"action": "identify", "item_id": ITEM})
-        assert stub.calls[-1] == ("identify", ITEM)
+        assert stub.calls[-1] == ("identify", ITEM, 4.0)
         server.tool_player_store(
             {"action": "panel", "minor": 5, "value": 3})
         assert stub.calls[-1] == ("panel", 5, 3)

@@ -3751,15 +3751,25 @@ class PlayerSession(DMSession):
         """Examine an object and wait for its ExamineGui
         reply (major 0x1B). Returns {"replied": bool,
         "reply": parsed reply dict or None, "elapsed_s",
-        "seen": new replies observed in the window}.
+        "seen": new replies observed in the window,
+        "previous_reply": latest earlier reply for the
+        same target or None, "strings_changed": bool or
+        None when there is no previous reply,
+        "strings_added"/"strings_removed": panel string
+        diff vs that previous reply}.
 
         A reply matches when its target oid equals the
         requested id modulo the wire high bit (the stream
         carries 0x7FFFFFF5-style ids, reply bodies the
-        0xFFFFFFF5 form). Creature replies carry the
-        parsed "panel" (protocol.parse_examine_reply);
+        0xFFFFFFF5 form). Creature and item replies carry
+        the parsed "panel" (protocol.parse_examine_reply);
         other kinds carry their extracted strings and raw
-        hex. No reply in the window is reported honestly
+        hex. The strings diff is the lore-identify
+        witness (#105): UseLoreOnItem runs server-side
+        before ItemData, so a pass flips the item panel
+        strings vs the baseline examine -- no identified
+        flag offset is pinned, and none is invented.
+        No reply in the window is reported honestly
         as replied=False - it is not proof the send
         failed (the frame queues on the hold loop), but
         examine replies are immediate when they come:
@@ -3768,6 +3778,15 @@ class PlayerSession(DMSession):
         self._check_in_world("examine an object")
         mark = len(self.examine_replies)
         want = object_id & 0x7FFFFFFF
+        previous = None
+        for rec in reversed(self.examine_replies[:mark]):
+            payload = (b"P\x1b" + bytes([rec["minor"]])
+                       + b"\x00\x00\x00\x00" + rec["body"])
+            parsed = parse_examine_reply(payload)
+            if parsed is not None and parsed.get(
+                    "target_oid", 0) & 0x7FFFFFFF == want:
+                previous = parsed
+                break
         t0 = time.time()
         self.examine(object_id)
         deadline = t0 + max(0.0, timeout)
@@ -3782,16 +3801,38 @@ class PlayerSession(DMSession):
                     continue
                 if parsed.get("target_oid", 0) \
                         & 0x7FFFFFFF == want:
+                    new_strings = [t for _o, t in
+                                   parsed.get("strings", [])]
+                    if previous is None:
+                        changed = None
+                        added, removed = [], []
+                    else:
+                        old_strings = [
+                            t for _o, t in
+                            previous.get("strings", [])]
+                        added = [t for t in new_strings
+                                 if t not in old_strings]
+                        removed = [t for t in old_strings
+                                   if t not in new_strings]
+                        changed = bool(added or removed)
                     return {
                         "replied": True, "reply": parsed,
                         "elapsed_s": round(
                             time.time() - t0, 1),
-                        "seen": len(fresh)}
+                        "seen": len(fresh),
+                        "previous_reply": previous,
+                        "strings_changed": changed,
+                        "strings_added": added,
+                        "strings_removed": removed}
             if time.time() >= deadline:
                 return {"replied": False, "reply": None,
                         "elapsed_s": round(
                             time.time() - t0, 1),
-                        "seen": len(fresh)}
+                        "seen": len(fresh),
+                        "previous_reply": previous,
+                        "strings_changed": None,
+                        "strings_added": [],
+                        "strings_removed": []}
             time.sleep(0.05)
 
     #: Kinds that arrive on their own cadence in-world and
@@ -4866,6 +4907,122 @@ class PlayerSession(DMSession):
         (wire (7, 7)). No direct reply pinned."""
         self._check_in_world("identify at a store")
         self._raw_queue.put(build_store_identify(item_id))
+
+    def _repository_item_bracket(self, item_id: int):
+        """{tag: item dict or None} for item_id across
+        the streamed repository tags, plus presence.
+        Item dicts are the parse_repository_items rows
+        (name/grid/base_item where decoded); identified
+        state is not in the repository stream, so this
+        brackets presence/name, never the flag."""
+        want = item_id & 0x7FFFFFFF
+        bracket = {}
+        with self._state_lock:
+            for tag, slot in \
+                    self.repository_items_by_tag.items():
+                item = slot["items"].get(want)
+                bracket[tag] = dict(item) if item else None
+        return bracket
+
+    def store_identify_witnessed(self, item_id: int,
+                                 timeout: float = 4.0) -> dict:
+        """Pay the open store to identify an item
+        (wire (7, 7) PayToIdentifyItem; #105) and
+        bracket the full window instead of returning
+        fire-and-forget: whatever the first live fire
+        generates -- feedback/server text, a (7, 3)/
+        (7, 4) store reply, an ItemData panel, a
+        repository delta -- lands inside the result
+        and is attributable to this send.
+
+        Waits the FULL timeout (effect traffic can land
+        after a first reply; an early return is how
+        the old surface lost it). Returns
+        {"traffic_seen": any new text/reply/panel in
+        the window, "success": always None -- traffic
+        is not an identified-state witness and own
+        gold is not readable on any surface, so success
+        stays the logout .bic Identified=1 + gold-fee
+        diff (docs/identify-witness.md),
+        "new_server_texts": [{text, seq, feedback_id,
+        feedback_name}], "new_store_replies": loot
+        events in window, "new_examine_replies": parsed
+        panels in window, "message_kinds": {(major,
+        minor): count} delta excluding the ambient
+        (5, 1)/(54, 2)/(22, 0) kinds,
+        "repository_before"/"repository_after": per-tag
+        item bracket, "item_present_before"/"_after",
+        "elapsed_s"}. Silence (traffic_seen False) is
+        not proof of failure: no store open,
+        insufficient gold, already identified and a
+        wrong oid are all silent candidates."""
+        self._check_in_world("identify at a store")
+        with self._state_lock:
+            text_mark = self.server_messages_total
+        loot_mark = len(self.loot_events)
+        examine_mark = len(self.examine_replies)
+        census_mark = len(self.message_events)
+        repo_before = self._repository_item_bracket(item_id)
+        t0 = time.time()
+        self._raw_queue.put(build_store_identify(item_id))
+        deadline = t0 + max(0.0, timeout)
+        while time.time() < deadline:
+            time.sleep(0.05)
+        with self._state_lock:
+            fresh_texts = [dict(e) for e in
+                           self.server_messages
+                           if e.get("seq", 0) > text_mark]
+        texts = []
+        for e in fresh_texts:
+            entry = {"text": e["text"], "seq": e.get("seq")}
+            raw = e.get("raw")
+            if raw:
+                try:
+                    fb = parse_feedback_message(
+                        bytes.fromhex(raw)[7:])
+                except Exception:
+                    fb = None
+                if fb is not None:
+                    entry["feedback_id"] = fb["id"]
+                    entry["feedback_name"] = fb.get("name")
+                    if fb.get("text"):
+                        entry["feedback_text"] = fb["text"]
+            texts.append(entry)
+        store_replies = [{
+            "major": e["major"], "minor": e["minor"],
+            "parsed": e["parsed"]}
+            for e in self.loot_events[loot_mark:]]
+        examine_replies = []
+        for rec in self.examine_replies[examine_mark:]:
+            payload = (b"P\x1b" + bytes([rec["minor"]])
+                       + b"\x00\x00\x00\x00" + rec["body"])
+            parsed = parse_examine_reply(payload)
+            if parsed is not None:
+                examine_replies.append(parsed)
+        kinds = {}
+        for e in list(self.message_events)[census_mark:]:
+            kind = (e["major"], e["minor"])
+            if kind in self.DIALOG_BASELINE_KINDS:
+                continue
+            key = f"{kind[0]},{kind[1]}"
+            kinds[key] = kinds.get(key, 0) + 1
+        repo_after = self._repository_item_bracket(item_id)
+        return {
+            "traffic_seen": bool(
+                texts or store_replies or examine_replies),
+            "success": None,
+            "elapsed_s": round(time.time() - t0, 1),
+            "new_server_texts": texts,
+            "new_store_replies": store_replies,
+            "new_examine_replies": examine_replies,
+            "message_kinds": kinds,
+            "repository_before": repo_before,
+            "repository_after": repo_after,
+            "item_present_before": any(
+                v for v in repo_before.values()),
+            "item_present_after": any(
+                v for v in repo_after.values()),
+        }
 
     def store_panel(self, minor: int, value: int):
         """Store panel selector byte (wire (7, 4)/(7, 5);
