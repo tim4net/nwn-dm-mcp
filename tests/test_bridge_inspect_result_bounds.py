@@ -1252,7 +1252,17 @@ def test_oid_minus_one_name_shape_empty_area_refused():
                 "oid:1a type:1 loc::1:2:3 nth:0",
                 "oid:1a type:8 loc::1:2:3 nth:0",
                 "oid:1a type:64 loc::1:2:3 nth:0",
-                "oid:1a type:32 loc::1:2:3 nth:0"):
+                "oid:1a type:32 loc::1:2:3 nth:0",
+                # #257: trigger / area_of_effect / store /
+                # encounter / sound are placed in an area
+                # the same way, so loc:: refuses for them
+                # too; item (2) and absent type below keep
+                # the omission shape.
+                "oid:1a type:4 loc::1:2:3 nth:0",
+                "oid:1a type:16 loc::1:2:3 nth:0",
+                "oid:1a type:128 loc::1:2:3 nth:0",
+                "oid:1a type:256 loc::1:2:3 nth:0",
+                "oid:1a type:512 loc::1:2:3 nth:0"):
         assert p(row) is None, row
     for row in (done("creature", "hp=5/5 pc=0", name='""'),
                 done("creature", "hp=5/5 pc=0",
@@ -1712,6 +1722,63 @@ def test_uppercase_resref_refused():
         assert p(row) is not None, row
 
 
+def test_unknown_uppercase_and_bare_tokens_refused():
+    # #255/#256: every label scan enumerated known
+    # lowercase labels only, and the forms were found
+    # with re.search over tempered hunts, so an
+    # uppercase/mixed-case or unknown label, and bare
+    # non-label words (prefix, hunt region, trailing,
+    # a second done marker), dropped silently and the
+    # row parsed as a complete witness. The consumer
+    # vocabulary is closed (rgx_bridge_dm.nss
+    # InspectObject + area form; RESULT form in
+    # bridge.py), so any token outside it refuses.
+    done = ("done: inspect type=creature oid:1a tag=x "
+            "name=\"Bob\" resref=commoner003 area=Hall "
+            "pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
+    res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
+    for row in (
+            # #255 uppercase / mixed-case / unknown labels
+            done + " HP=9/9", done + " Pc=1", done + " DM=1",
+            done + " HP:9/9", done + " HP=9/9 HP=1/1",
+            done + " level=20", done + " foo=bar",
+            "level=20 " + done,
+            done.replace("pos=(1,2,3)",
+                         "pos=(1,2,3) level=20"),
+            done + " OID:2b", done + " TYPE=door",
+            done + " TAG=Second",
+            res + " HP=9/9", res + " level=20",
+            "level=20 " + res,
+            area + " CREATURES=7", area + " level=20",
+            # #256 bare words: prefix / hunt / trailing /
+            # second marker, all three forms
+            "refused: no such target " + done,
+            done + " and then some words",
+            done.replace("pos=(1,2,3) hp=5/5",
+                         "pos=(1,2,3) banana split hp=5/5"),
+            done + " done: inspect",
+            "garbage " + res + " trailing words",
+            res + " trailing",
+            area + " trailing words",
+            "garbage " + area):
+        assert p(row) is None, row
+    # Legit rows still parse: all three forms, a
+    # label-shaped / bare-word quoted name (masked),
+    # a RESULT loc: area tag spelling a label, and
+    # absent optional labels (older consumers).
+    for row in (done, area, res,
+                "RESULT:" + res,
+                done.replace('name="Bob"',
+                             'name="HP=9/9 banana level=20"'),
+                "oid:1a type:1 loc:hp:1:2:3 nth:0",
+                "done: inspect type=creature tag=x "
+                "area=Hall pos=(1,2,3)",
+                "oid:1a"):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1758,4 +1825,5 @@ if __name__ == "__main__":
     test_pc_with_nonempty_resref_refused()
     test_dm_with_nonempty_resref_refused()
     test_uppercase_resref_refused()
+    test_unknown_uppercase_and_bare_tokens_refused()
     print("test_bridge_inspect_result_bounds: OK")

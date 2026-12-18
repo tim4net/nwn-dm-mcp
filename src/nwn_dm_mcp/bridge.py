@@ -765,9 +765,13 @@ def _has_malformed_name(result):
 # shape (an inventory/store object may have no
 # area), mirroring the resref carve-out above.
 # The RESULT-form loc:: is the same: refuse the
-# empty area segment for the in-world type bits
-# (creature 1, waypoint 32, placeable 64, door 8);
-# item/absent type keeps the omission shape.
+# empty area segment for every admitted in-world
+# type bit (creature 1, trigger 4, door 8,
+# area_of_effect 16, waypoint 32, placeable 64,
+# store 128, encounter 256, sound 512 - #257: the
+# four-bit enumeration let the other five present a
+# position with area_tag None); item (2) and absent
+# type keep the omission shape.
 def _has_empty_area(result, type_word):
     if type_word not in ("creature", "door",
                          "placeable", "waypoint"):
@@ -803,8 +807,74 @@ def _mask_quoted_name(result):
         + m.group(3), result)
 
 
+# Every refusal scan above enumerates known lowercase
+# labels, and the three forms are found with re.search
+# over tempered hunts, so two token classes dropped
+# silently wherever they sat and the row still parsed
+# as a complete witness (#255/#256): an uppercase /
+# mixed-case variant of a known label or a wholly
+# unknown label (HP=9/9, level=20), and bare non-label
+# words - a refusal-shaped prefix in front of a done
+# row, garbage in a hunt region, trailing prose, a
+# second bare done marker. The consumer vocabulary is
+# closed (rgx_bridge_dm.nss InspectObject + the area
+# form, the RESULT form in the docstring above): one
+# anchored row, fields only, nothing else. So
+# enumerate the tokens: every whitespace-separated
+# token must be a known lowercase label in either
+# punctuation (the cross-form / colon-spelling guards
+# above still refuse the spellings a form never
+# consumes), the quoted name= token (content masked
+# before this runs, so label-shaped or bare words
+# inside the quotes are name text, not tokens), or
+# the leading done marker - only at the start, so a
+# second marker trailing a complete row refuses.
+# A RESULT loc: area tag spelling a label is inside
+# the single loc: token and stays legal; absent
+# labels (older consumers) are unaffected.
+_KNOWN_INSPECT_TOKEN_RE = re.compile(
+    r"name=\"[^\"]*\""
+    r"|(?:RESULT:)?oid:\S*"
+    r"|(?:type|tag|name|resref|area|pos|nth|hp|pc|dm"
+    r"|frozen|locked|open|creatures|placeables)=\S*"
+    r"|(?:type|loc|nth|tag|area|pos|hp|pc|name"
+    r"|resref|creatures|placeables|dm|frozen|locked"
+    r"|open):\S*")
+_DONE_MARKER_RE = re.compile(r"done:\s+inspect(?=\s|$)")
+
+
+def _has_unknown_or_bare_token(result):
+    pos = 0
+    first = True
+    end = len(result)
+    while pos < end:
+        while pos < end and result[pos].isspace():
+            pos += 1
+        if pos >= end:
+            break
+        if first:
+            m = _DONE_MARKER_RE.match(result, pos)
+            if m is not None:
+                pos = m.end()
+                first = False
+                continue
+        m = _KNOWN_INSPECT_TOKEN_RE.match(result, pos)
+        if m is None or m.end() == pos:
+            return True
+        pos = m.end()
+        # The quoted-name alternative can stop mid-token
+        # (name="Bob"junk); a token must end at
+        # whitespace or the end of the payload.
+        if pos < end and not result[pos].isspace():
+            return True
+        first = False
+    return False
+
+
 def _parse_inspect_result_str(result):
     result = _mask_quoted_name(result)
+    if _has_unknown_or_bare_token(result):
+        return None
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
     # area/position/nth the done form carries.
@@ -972,7 +1042,8 @@ def _parse_inspect_result_str(result):
         # underscore only (see
         # _has_malformed_tag_like_value).
         return None
-    if m.group("area") == "" and type_value in (1, 8, 32, 64):
+    if m.group("area") == "" and type_value in (
+            1, 4, 8, 16, 32, 64, 128, 256, 512):
         # loc:: empty area segment on an in-world
         # type: position with no area named (see
         # _has_empty_area).
