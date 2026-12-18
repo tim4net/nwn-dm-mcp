@@ -691,6 +691,66 @@ def test_cross_form_type_loc_done_labels_refused():
     assert r["area_tag"] == "loc"
 
 
+def test_alt_spelling_witness_labels_refused_not_dropped():
+    # The cross-form guards cover type:/loc:/nth: on
+    # done/area rows and type=/tag=/area=/pos=/nth= on
+    # RESULT rows, but the remaining witness labels in
+    # the opposite punctuation were never guarded:
+    # oid= (equals spelling; every form consumes oid:)
+    # and tag:/area:/pos: (colon spellings; done/area
+    # consume tag=/area=/pos=, RESULT consumes none of
+    # them). Each dropped silently in every form -
+    # trailing, leading, or crossed by a hunt - so a
+    # row carrying a second identity/object/place in
+    # that spelling presented the consumed fields (or
+    # oid alone) as fact. No form ever consumes these
+    # spellings, so any of them refuses the row.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 oid=2b") is None
+    assert p("oid=2b done: inspect type=creature "
+             "area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 oid=2b") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 "
+             "tag:Second") is None
+    assert p("done: inspect type=creature oid:1a "
+             "tag:Second area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 area:B") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 "
+             "pos:(9,9,9)") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 area:B") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "pos:(9,9,9) nth=0") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "oid=2b") is None
+    assert p("oid=2b oid:1a") is None
+    assert p("oid:1a tag:Second") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "area:B") is None
+    assert p("oid:1a pos:(9,9,9)") is None
+    # Own spellings still parse in every form, and a
+    # RESULT area tag spelling one of these labels
+    # inside the consumed loc: field stays legal.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "nth=0")
+    assert r["oid"] == 0x1A and r["area_tag"] == "A"
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["type"] == "area" and r["area_tag"] == "A"
+    r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("oid:1a loc:tag:1:2:3")
+    assert r["area_tag"] == "tag"
+    r = p("oid:1a loc:area:1:2:3")
+    assert r["area_tag"] == "area"
+    r = p("oid:1a loc:pos:1:2:3")
+    assert r["area_tag"] == "pos"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -715,4 +775,5 @@ if __name__ == "__main__":
     test_area_form_area_pos_labels_refused_not_dropped()
     test_cross_form_nth_label_refused_not_dropped()
     test_cross_form_type_loc_done_labels_refused()
+    test_alt_spelling_witness_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
