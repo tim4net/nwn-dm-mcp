@@ -6,6 +6,12 @@ Usage: python3 gff_dump.py <file.bic> [outfile.txt]
 Prints a readable field dump: full scalar values at the top level,
 nested structs/lists summarized by field label and type. Large binary
 or list payloads are recorded as label/type/size, not raw bytes.
+
+Integrity: header section offsets/counts and every field-data /
+indices offset are bounds-checked against the section they claim
+to live in. A truncated or corrupt file raises ValueError instead
+of silently dumping bytes borrowed from a neighbouring section
+(or a short string reported at its declared length).
 """
 
 import struct
@@ -13,7 +19,7 @@ import sys
 
 HEADER = struct.Struct("<4s4s12I")
 STRUCT = struct.Struct("<III")
-FIELD = struct.Struct("<B3xII")
+FIELD = struct.Struct("<III")  # type is a full DWORD (Table 3.4a)
 
 TYPE_NAMES = {
     0: "BYTE", 1: "CHAR", 2: "WORD", 3: "SHORT", 4: "DWORD",
@@ -38,6 +44,9 @@ def decode_text(raw):
 class GFF:
     def __init__(self, data):
         self.data = data
+        if len(data) < HEADER.size:
+            raise ValueError("truncated GFF header: %d bytes, "
+                             "need %d" % (len(data), HEADER.size))
         (self.file_type, self.file_version,
          self.struct_off, self.struct_count,
          self.field_off, self.field_count,
@@ -45,10 +54,37 @@ class GFF:
          self.field_data_off, self.field_data_count,
          self.field_indices_off, self.field_indices_count,
          self.list_indices_off, self.list_indices_count) = HEADER.unpack_from(data, 0)
+        if self.file_version != b"V3.2":
+            raise ValueError("unsupported GFF version %r, "
+                             "expected V3.2" % self.file_version)
+        for name, off, size in (
+                ("struct", self.struct_off, self.struct_count * 12),
+                ("field", self.field_off, self.field_count * 12),
+                ("label", self.label_off, self.label_count * 16),
+                ("field-data", self.field_data_off,
+                 self.field_data_count),
+                ("field-indices", self.field_indices_off,
+                 self.field_indices_count),
+                ("list-indices", self.list_indices_off,
+                 self.list_indices_count)):
+            if off + size > len(data):
+                raise ValueError(
+                    "truncated GFF: %s section at %d+%d runs past "
+                    "end of file (%d bytes)"
+                    % (name, off, size, len(data)))
+        if self.field_indices_count % 4 or self.list_indices_count % 4:
+            raise ValueError("indices byte counts must be multiples "
+                             "of 4 (field %d, list %d)"
+                             % (self.field_indices_count,
+                                self.list_indices_count))
         self.structs = [STRUCT.unpack_from(data, self.struct_off + i * 12)
                         for i in range(self.struct_count)]
         self.fields = [FIELD.unpack_from(data, self.field_off + i * 12)
                        for i in range(self.field_count)]
+        for fi, (ftype, _li, _doo) in enumerate(self.fields):
+            if ftype > 15:
+                raise ValueError("field %d has unknown type %d"
+                                 % (fi, ftype))
         self.labels = []
         for i in range(self.label_count):
             raw = data[self.label_off + i * 16: self.label_off + (i + 1) * 16]
@@ -62,20 +98,53 @@ class GFF:
             "<%dI" % (self.list_indices_count // 4), data, self.list_indices_off) \
             if self.list_indices_count else ()
 
+    def _fd(self, data_or_off, size, what):
+        """Field-data slice, refused if it leaves the block."""
+        if data_or_off < 0 or size < 0 or \
+                data_or_off + size > self.field_data_count:
+            raise ValueError(
+                "%s at field-data offset %d+%d runs past the "
+                "field-data block (%d bytes)"
+                % (what, data_or_off, size, self.field_data_count))
+        off = self.field_data_off + data_or_off
+        return self.data[off:off + size]
+
     def struct_field_indices(self, struct_idx):
+        if not 0 <= struct_idx < self.struct_count:
+            raise ValueError("struct index %d out of range "
+                             "(%d structs)"
+                             % (struct_idx, self.struct_count))
         stype, data_or_off, count = self.structs[struct_idx]
+        if count == 0:
+            return []
         if count == 1:
-            return [data_or_off]
-        base = data_or_off // 4
-        return list(self.field_indices[base:base + count])
+            indices = [data_or_off]
+        else:
+            if data_or_off % 4:
+                raise ValueError("struct %d field-indices offset "
+                                 "%d is not 4-byte aligned"
+                                 % (struct_idx, data_or_off))
+            base = data_or_off // 4
+            if base + count > len(self.field_indices):
+                raise ValueError(
+                    "struct %d claims %d fields at field-indices "
+                    "entry %d, past the %d entries present"
+                    % (struct_idx, count, base,
+                       len(self.field_indices)))
+            indices = list(self.field_indices[base:base + count])
+        for fi in indices:
+            if fi >= self.field_count:
+                raise ValueError("struct %d references field %d, "
+                                 "past the %d fields present"
+                                 % (struct_idx, fi, self.field_count))
+        return indices
 
     def field_bytes(self, ftype, data_or_off):
         """Raw payload bytes for a field whose value lives in the field-data block."""
         size = SCALAR_SIZE.get(ftype)
         if size is not None and size <= 4:
             return struct.pack("<I", data_or_off)[:size]
-        return self.data[self.field_data_off + data_or_off:
-                         self.field_data_off + data_or_off + (size or 0)] \
+        return self._fd(data_or_off, size, "scalar field") \
             if size else None
 
     def scalar_value(self, ftype, data_or_off):
@@ -84,48 +153,79 @@ class GFF:
         if size <= 4:
             raw = struct.pack("<I", data_or_off)[:size]
         else:
-            raw = self.data[self.field_data_off + data_or_off:
-                            self.field_data_off + data_or_off + size]
+            raw = self._fd(data_or_off, size, "scalar field")
         return struct.unpack(fmt, raw)[0]
 
     def string_value(self, data_or_off):
-        off = self.field_data_off + data_or_off
-        (length,) = struct.unpack_from("<I", self.data, off)
-        raw = self.data[off + 4: off + 4 + length]
+        (length,) = struct.unpack("<I", self._fd(data_or_off, 4,
+                                                  "CExoString"))
+        raw = self._fd(data_or_off + 4, length, "CExoString")
         return decode_text(raw)
 
     def resref_value(self, data_or_off):
-        # On disk a ResRef is 16 bytes: byte 0 is the string length,
-        # bytes 1..length are the string, the rest is padding.
-        off = self.field_data_off + data_or_off
-        raw = self.data[off: off + 16]
-        length = raw[0]
-        if 0 < length <= 15:
-            return raw[1:1 + length].decode("ascii", errors="replace")
-        return raw.split(b"\x00", 1)[0].decode("ascii", errors="replace")
+        # On disk a ResRef is a length byte (0..16) followed by
+        # that many characters; a 16-char resref therefore takes
+        # 17 bytes of field data, not a fixed 16-byte slot.
+        (length,) = struct.unpack("<B", self._fd(data_or_off, 1,
+                                                  "ResRef"))
+        if length > 16:
+            raise ValueError("ResRef length %d exceeds 16" % length)
+        raw = self._fd(data_or_off + 1, length, "ResRef")
+        return raw.decode("ascii", errors="replace")
 
     def locstring_value(self, data_or_off):
-        off = self.field_data_off + data_or_off
-        total, strref, count = struct.unpack_from("<III", self.data, off)
-        off += 12
+        total, strref, count = struct.unpack(
+            "<III", self._fd(data_or_off, 12, "CExoLocString"))
+        # total counts every byte after the total field itself.
+        end = data_or_off + 4 + total
+        self._fd(data_or_off, 4 + total, "CExoLocString")
+        pos = data_or_off + 12
         subs = []
         for _ in range(count):
-            lang, length = struct.unpack_from("<II", self.data, off)
-            off += 8
-            raw = self.data[off: off + length]
-            off += length
-            subs.append((lang, decode_text(raw)))
+            if pos + 8 > end:
+                raise ValueError("CExoLocString substring header "
+                                 "runs past its declared size")
+            lang, length = struct.unpack(
+                "<II", self._fd(pos, 8, "CExoLocString"))
+            pos += 8
+            if pos + length > end:
+                raise ValueError("CExoLocString substring of %d "
+                                 "bytes runs past its declared size"
+                                 % length)
+            subs.append((lang, decode_text(
+                self._fd(pos, length, "CExoLocString"))))
+            pos += length
+        if pos != end:
+            raise ValueError("CExoLocString substrings end at %d, "
+                             "declared size ends at %d" % (pos, end))
         return strref, subs
 
     def void_value(self, data_or_off):
-        off = self.field_data_off + data_or_off
-        (length,) = struct.unpack_from("<I", self.data, off)
-        return self.data[off + 4: off + 4 + length]
+        (length,) = struct.unpack("<I", self._fd(data_or_off, 4,
+                                                  "VOID"))
+        return self._fd(data_or_off + 4, length, "VOID")
 
     def list_struct_indices(self, data_or_off):
+        if data_or_off < 0 or data_or_off + 4 > self.list_indices_count:
+            raise ValueError(
+                "list at list-indices offset %d runs past the "
+                "list-indices block (%d bytes)"
+                % (data_or_off, self.list_indices_count))
         off = self.list_indices_off + data_or_off
         (count,) = struct.unpack_from("<I", self.data, off)
-        return list(struct.unpack_from("<%dI" % count, self.data, off + 4))
+        if data_or_off + 4 + 4 * count > self.list_indices_count:
+            raise ValueError(
+                "list at list-indices offset %d claims %d "
+                "elements, past the %d-byte block"
+                % (data_or_off, count, self.list_indices_count))
+        members = list(struct.unpack_from("<%dI" % count,
+                                          self.data, off + 4))
+        for m in members:
+            if m >= self.struct_count:
+                raise ValueError("list references struct %d, past "
+                                 "the %d structs present"
+                                 % (m, self.struct_count))
+        return members
 
 
 def fmt_scalar(value, ftype):
@@ -151,6 +251,10 @@ class Dumper:
             self.lines.append("%sStruct #%d type=%d fields=%d" % (indent, struct_idx, stype, count))
         for fi in g.struct_field_indices(struct_idx):
             ftype, label_idx, data_or_off = g.fields[fi]
+            if label_idx >= g.label_count:
+                raise ValueError("field %d references label %d, "
+                                 "past the %d labels present"
+                                 % (fi, label_idx, g.label_count))
             label = g.labels[label_idx]
             tname = TYPE_NAMES.get(ftype, "T%d" % ftype)
             self._field(label, tname, ftype, data_or_off, depth + (0 if top else 1))
@@ -184,8 +288,15 @@ class Dumper:
         elif ftype == 14:
             sub_idx = data_or_off
             if depth >= MAX_DEPTH_FULL:
+                if not 0 <= sub_idx < g.struct_count:
+                    raise ValueError("struct field references "
+                                     "struct %d, past the %d "
+                                     "structs present"
+                                     % (sub_idx, g.struct_count))
                 _, _, sub_count = g.structs[sub_idx]
                 sub_labels = [g.labels[g.fields[fi][1]]
+                              if g.fields[fi][1] < g.label_count
+                              else "<label %d>" % g.fields[fi][1]
                               for fi in g.struct_field_indices(sub_idx)]
                 self.lines.append("%s%s [%s] -> Struct #%d type=%d fields=%d (%s)" % (
                     indent, label, tname, sub_idx, g.structs[sub_idx][0],
@@ -200,12 +311,16 @@ class Dumper:
                 for mi, m in enumerate(members):
                     mtype, _, mcount = g.structs[m]
                     mlabels = [g.labels[g.fields[fi][1]]
+                               if g.fields[fi][1] < g.label_count
+                               else "<label %d>" % g.fields[fi][1]
                                for fi in g.struct_field_indices(m)]
                     self.lines.append("%s  [%d] Struct #%d type=%d fields=%d (%s)" % (
                         indent, mi, m, mtype, mcount, ", ".join(mlabels)))
             elif members:
                 first = members[0]
                 mlabels = [g.labels[g.fields[fi][1]]
+                           if g.fields[fi][1] < g.label_count
+                           else "<label %d>" % g.fields[fi][1]
                            for fi in g.struct_field_indices(first)]
                 self.lines.append("%s  element fields: %s" % (indent, ", ".join(mlabels)))
         else:
@@ -217,9 +332,17 @@ def main(argv):
         print("usage: gff_dump.py <file.bic> [outfile.txt]", file=sys.stderr)
         return 2
     path = argv[1]
-    with open(path, "rb") as fh:
-        data = fh.read()
-    gff = GFF(data)
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        gff = GFF(data)
+        return _dump(argv, path, data, gff)
+    except (OSError, ValueError) as exc:
+        print("gff_dump: %s" % exc, file=sys.stderr)
+        return 1
+
+
+def _dump(argv, path, data, gff):
     dumper = Dumper(gff)
     header_lines = [
         "GFF dump: %s" % path.split("/")[-1],
@@ -232,7 +355,11 @@ def main(argv):
             gff.field_data_count, gff.field_indices_count, gff.list_indices_count),
         "",
     ]
-    text = "\n".join(header_lines) + dumper.dump(0)
+    try:
+        text = "\n".join(header_lines) + dumper.dump(0)
+    except ValueError as exc:
+        print("gff_dump: %s" % exc, file=sys.stderr)
+        return 1
     if len(argv) >= 3:
         with open(argv[2], "w") as fh:
             fh.write(text)

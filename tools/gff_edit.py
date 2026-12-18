@@ -61,11 +61,31 @@ HEADER_U32S = 12  # u32 fields after the 8-byte type/version
 def parse_path(text):
     parts = []
     for chunk in text.split("."):
-        if chunk.endswith("]") and "[" in chunk:
+        if not chunk:
+            raise ValueError("empty component in path %r" % text)
+        if "[" in chunk or "]" in chunk:
+            if not chunk.endswith("]") or chunk.count("[") != 1:
+                raise ValueError("malformed list index in path "
+                                 "%r" % text)
             label, _, idx = chunk[:-1].partition("[")
-            parts.append((label, int(idx)))
+            if not label:
+                raise ValueError("missing label in path %r" % text)
+            try:
+                index = int(idx)
+            except ValueError:
+                raise ValueError("list index %r in path %r is not "
+                                 "an integer" % (idx, text))
+            # A negative index must never reach resolve(): Python
+            # sequence indexing would silently edit the LAST
+            # element instead of refusing.
+            if index < 0:
+                raise ValueError("negative list index in path "
+                                 "%r" % text)
+            parts.append((label, index))
         else:
             parts.append((chunk, None))
+    if not parts:
+        raise ValueError("empty path")
     return parts
 
 
@@ -108,7 +128,7 @@ class Editor:
             if ftype != 15:
                 raise TypeError("%s is not a list field" % label)
             members = self.gff.list_struct_indices(doo)
-            if index >= len(members):
+            if index < 0 or index >= len(members):
                 raise IndexError("%s has %d elements, no [%d]"
                                  % (label, len(members), index))
             struct_idx = members[index]
@@ -380,7 +400,14 @@ class Editor:
         ed = Editor.__new__(Editor)
         ed.gff = g2
         ed.data = self.data
-        for kind, what, old, new in self.changes:
+        for pos, (kind, what, old, new) in enumerate(self.changes):
+            # A repeated --set/--tag/--firstname on the same target
+            # supersedes the earlier change; only the last write
+            # can still read back.
+            if kind in ("set", "tag", "firstname") and any(
+                    later[0] == kind and later[1] == what
+                    for later in self.changes[pos + 1:]):
+                continue
             if kind == "truncate":
                 fi, ftype, doo = ed.resolve(parse_path(what))
                 got = len(g2.list_struct_indices(doo))
@@ -417,6 +444,15 @@ def main(argv):
         return 2
     src, dst = argv[1], argv[2]
     ops = argv[3:]
+    try:
+        return _run(src, dst, ops)
+    except (OSError, ValueError, KeyError, IndexError, TypeError,
+            struct.error) as exc:
+        print("gff_edit: %s" % exc, file=sys.stderr)
+        return 1
+
+
+def _run(src, dst, ops):
     with open(src, "rb") as fh:
         data = fh.read()
     ed = Editor(data)
