@@ -547,7 +547,16 @@ _DONE_INSPECT_TYPES = ("creature", "door", "placeable",
 # as non-negative counts. A present label whose
 # value is not that shape refuses the row, wherever
 # it sits; absent labels (older consumers) and
-# well-formed singles stay legal.
+# well-formed singles stay legal. Two value pairs
+# were still impossible shapes: hp=<cur>/0 (a
+# creature GetMaxHitPoints is at least 1; cur may be
+# negative or, with temporary hitpoints, over max,
+# so only the zero denominator refuses) and
+# dm=1 pc=0 (GetIsPC is true for a DM avatar - the
+# PC functions target any player, DM included, and
+# rgx_bridge_inc.nss finds the DM as the first PC
+# with GetIsDM - so a DM row always carries pc=1;
+# absent pc= stays the older-consumer shape).
 _AUX_VALUE_PATTERNS = (
     ("hp", r"(-?\d{1,10})/(\d{1,10})"),
     ("pc", r"[01]"),
@@ -579,9 +588,15 @@ def _has_malformed_aux_value(result):
                                  _INT32_MIN, _INT32_MAX)
             except ValueError:
                 continue
+            if label == "hp" and \
+                    int(m.group(2).lstrip("0") or "0") == 0:
+                continue
             valid += 1
         if valid != seen:
             return True
+    if re.search(r"\bdm=1(?=\s|$)", result) and \
+            re.search(r"\bpc=0(?=\s|$)", result):
+        return True
     return False
 
 

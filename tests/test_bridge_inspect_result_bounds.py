@@ -1456,6 +1456,53 @@ def test_tag_like_charset_and_length_refused():
         assert p(row) is not None, row
 
 
+def test_dm_pc_contradiction_and_zero_hp_max_refused():
+    # pc=/dm= are GetIsPC/GetIsDM on the same creature
+    # (rgx_bridge_dm.nss InspectObject), and GetIsPC is
+    # true for a DM avatar (the PC functions target any
+    # player, DM included; rgx_bridge_inc.nss finds the
+    # DM as the first PC with GetIsDM), so dm=1 pc=0 is
+    # a row no consumer writes. hp=<cur>/<max> is
+    # GetCurrentHitPoints/GetMaxHitPoints: a creature
+    # max is at least 1, so hp=5/0, hp=0/0, and
+    # hp=-5/0 parsed as a complete witness though the
+    # denominator is impossible (hp=5/-1 already
+    # refused by shape). Refuse both wherever the
+    # labels sit. Current over max stays legal:
+    # temporary hitpoints push GetCurrentHitPoints
+    # above GetMaxHitPoints. Dead/dying cur (negative,
+    # zero) with a real max, dm=1 pc=1, absent pc=
+    # (older consumers), and the same words inside a
+    # quoted name stay legal.
+    def done(tail):
+        return ("done: inspect type=creature oid:1a "
+                "tag=x name=\"N\" resref=r area=Hall "
+                "pos=(1,2,3) " + tail + " nth=0")
+    creature = done("hp=5/5 pc=0 dm=0 frozen=0")
+    for row in (done("hp=5/5 pc=0 dm=1 frozen=0"),
+                done("hp=5/5 dm=1 pc=0"),
+                "dm=1 " + done("hp=5/5 pc=0"),
+                done("hp=5/5 pc=0") + " dm=1",
+                done("hp=5/0 pc=0 dm=0"),
+                done("hp=0/0 pc=0 dm=0"),
+                done("hp=-5/0 pc=0 dm=0"),
+                done("hp=5/000 pc=0 dm=0"),
+                "hp=5/0 " + creature.replace("hp=5/5 ", ""),
+                creature.replace("hp=5/5 ", "") + " hp=5/0"):
+        assert p(row) is None, row
+    for row in (creature,
+                done("hp=5/5 pc=1 dm=1 frozen=0"),
+                done("hp=5/5 dm=1 frozen=0"),
+                done("hp=10/5 pc=0 dm=0"),
+                done("hp=-5/5 pc=0 dm=0"),
+                done("hp=0/5 pc=0 dm=0"),
+                done("hp=5/001 pc=0 dm=0"),
+                done("hp=5/5 pc=1 dm=0").replace(
+                    "name=\"N\"",
+                    "name=\"dm=1 pc=0 hp=5/0\"")):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1496,4 +1543,5 @@ if __name__ == "__main__":
     test_equals_in_tag_resref_area_values_refused()
     test_overlong_resref_refused()
     test_tag_like_charset_and_length_refused()
+    test_dm_pc_contradiction_and_zero_hp_max_refused()
     print("test_bridge_inspect_result_bounds: OK")
