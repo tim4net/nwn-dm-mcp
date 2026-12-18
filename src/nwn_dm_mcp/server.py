@@ -1725,24 +1725,45 @@ def tool_player_level_up(args):
     except ValueError as e:
         raise ToolError(f"invalid level-up submission: {e}")
     lines = [f"Level-up verdict: {res['outcome']} "
-             f"({res['elapsed_s']} s)."]
+             f"({res['elapsed_s']} s).",
+             f"Confirmation: "
+             f"{res.get('confirmation') or 'none'}"
+             + (f" (answered the {res['phase']})"
+                if res.get("phase") else "")
+             + f"; submission sent: "
+               f"{bool(res.get('submission_sent'))}; "
+               f"applied: unknown (this call does not "
+               f"read persisted state)."]
     if res["begin_reply"] is not None:
         body = res["begin_reply"]
         lines.append(
             f"Begin reply (1D, 04): {len(body)} bytes, "
             f"valid-class count byte "
             f"{body[0] if body else '?'}, raw {body.hex()}")
+    elif res.get("phase") == "begin":
+        lines.append("Begin reply (1D, 04): none - the "
+                     "Begin itself was denied (1D, 02); "
+                     "no submission was sent.")
     else:
-        lines.append("Begin reply (1D, 04): none arrived "
-                     "before the submission went out.")
+        lines.append("Begin reply (1D, 04): none arrived; "
+                     "no submission was sent.")
     minors = ", ".join(
         f"0x{ev['minor']:02x}" for ev in res["events"])
     lines.append(f"Level-up family messages seen: "
                  f"{minors or 'none'}.")
+    if res["outcome"] == "no-verdict":
+        lines.append(
+            "No-verdict is not failure (#19): both "
+            "proven level-ups applied with NO (1D, 01) "
+            "Confirmation on the wire. Ground truth is "
+            "the persisted .bic LvlStatList - check it "
+            "before resubmitting, or a silent-but-applied "
+            "level can be taken twice.")
     lines.append("Wire flow: (1D, 04) Begin -> server Begin "
                  "reply -> (1D, 00) submission -> (1D, 01) "
                  "Confirmation / (1D, 02) Deny. See PLAYER.md, "
-                 "Level-up.")
+                 "Level-up, and "
+                 "docs/levelup-confirmation-witness.md.")
     return _text("\n".join(lines))
 
 
@@ -5411,7 +5432,13 @@ TOOLS = [
                        "'school' likewise. The server "
                        "validates everything (ELC): an "
                        "illegal submission is denied, not "
-                       "corrected.",
+                       "corrected. No-verdict is not "
+                       "failure (#19): proven level-ups "
+                       "applied with no Confirmation on "
+                       "the wire; applied state is never "
+                       "read by this call - the persisted "
+                       ".bic LvlStatList is ground truth, "
+                       "check it before resubmitting.",
         "inputSchema": {
             "type": "object",
             "properties": {

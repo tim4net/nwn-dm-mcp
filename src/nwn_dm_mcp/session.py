@@ -6027,9 +6027,20 @@ class PlayerSession(DMSession):
         dict: outcome ("confirmed" / "denied" /
         "no-verdict" / "no-begin-reply"), confirmation
         ("success" / "failure" / None, from the verdict
-        minor), the Begin reply body (bytes, or None),
-        and the level-up events recorded during the
-        call.
+        minor), phase ("begin" / "submission" / None -
+        which request the verdict answered),
+        submission_sent, verdict_minor, applied (always
+        None: this call never reads persisted state, so
+        even a Confirmation is a wire verdict, not an
+        applied-state witness - #19), the Begin reply
+        body (bytes, or None), and the level-up events
+        recorded during the call. A verdict minor is
+        only a verdict for the phase that could have
+        produced it: a failure Confirmation during the
+        Begin wait is the CanLevelUp()-false denial
+        (no submission is queued), and only minors
+        recorded after the submission went out judge
+        the submission, first one wins.
 
         Caveat, live-proven 2026-12-04T22:53Z: in the
         proof runs (legalplayer3, Druid 1->2 and 2->3,
@@ -6061,8 +6072,26 @@ class PlayerSession(DMSession):
         self._check_in_world("level up")
         t0 = time.time()
         mark = len(self.levelup_events)
+
+        def result(outcome, confirmation, phase,
+                   submission_sent, verdict_minor,
+                   begin_body):
+            return {"outcome": outcome,
+                    "confirmation": confirmation,
+                    "phase": phase,
+                    "submission_sent": submission_sent,
+                    "verdict_minor": verdict_minor,
+                    "applied": None,
+                    "begin_reply": begin_body,
+                    "events": self.levelup_events[mark:],
+                    "elapsed_s": round(time.time() - t0, 1)}
+
         self._raw_queue.put(build_levelup_begin())
         # Wait briefly for the Begin reply (minor 04).
+        # A failure Confirmation (minor 02) in this
+        # window is the CanLevelUp()-false answer to
+        # the Begin itself: a denial, not a missing
+        # reply, and it ends the wait at once.
         begin_body = None
         deadline = min(t0 + 6.0, t0 + timeout)
         while time.time() < deadline:
@@ -6070,16 +6099,17 @@ class PlayerSession(DMSession):
                 if ev["minor"] == 0x04:
                     begin_body = ev["body"]
                     break
+                if ev["minor"] == 0x02:
+                    return result("denied", "failure",
+                                  "begin", False, 0x02,
+                                  None)
             if begin_body is not None:
                 break
             time.sleep(0.1)
         if begin_body is None:
-            return {"outcome": "no-begin-reply",
-                    "confirmation": None,
-                    "begin_reply": None,
-                    "events": self.levelup_events[mark:],
-                    "elapsed_s": round(time.time() - t0, 1)}
-        self._raw_queue.put(build_levelup_submission(
+            return result("no-begin-reply", None, None,
+                          False, None, None)
+        submission = build_levelup_submission(
             class_id, hit_die, skill_changes=skill_changes,
             skill_points_remaining=skill_points_remaining,
             feats=feats, spells_added=spells_added,
@@ -6089,25 +6119,25 @@ class PlayerSession(DMSession):
             familiar_name=familiar_name,
             companion_type=companion_type,
             companion_name=companion_name,
-            domains=domains, school=school))
-        outcome = "no-verdict"
-        confirmation = None
+            domains=domains, school=school)
+        # Only verdicts recorded after this mark can
+        # answer the submission; anything earlier
+        # answered the Begin (or nothing we sent).
+        verdict_mark = len(self.levelup_events)
+        self._raw_queue.put(submission)
         while time.time() - t0 < timeout:
-            for ev in self.levelup_events[mark:]:
+            for ev in self.levelup_events[verdict_mark:]:
                 if ev["minor"] == 0x01:
-                    outcome = "confirmed"
-                    confirmation = "success"
-                elif ev["minor"] == 0x02:
-                    outcome = "denied"
-                    confirmation = "failure"
-            if outcome != "no-verdict":
-                break
+                    return result("confirmed", "success",
+                                  "submission", True, 0x01,
+                                  begin_body)
+                if ev["minor"] == 0x02:
+                    return result("denied", "failure",
+                                  "submission", True, 0x02,
+                                  begin_body)
             time.sleep(0.1)
-        return {"outcome": outcome,
-                "confirmation": confirmation,
-                "begin_reply": begin_body,
-                "events": self.levelup_events[mark:],
-                "elapsed_s": round(time.time() - t0, 1)}
+        return result("no-verdict", None, "submission",
+                      True, None, begin_body)
 
     def _answer_area_loaded(self, source="manual"):
         """Send one (4, 3) AreaLoaded answer on the raw
