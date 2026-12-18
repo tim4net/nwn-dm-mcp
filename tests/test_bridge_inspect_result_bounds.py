@@ -620,8 +620,8 @@ def test_cross_form_nth_label_refused_not_dropped():
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) nth=5")
     assert r["nth"] == 5
-    r = p("done: inspect type=area oid:1a tag=A nth=5")
-    assert r["nth"] == 5
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["nth"] == 0
     r = p("oid:1a type:1 loc:A:1:2:3 nth:5")
     assert r["nth"] == 5
     r = p("oid:1a type:1 loc:A:1:2:3")
@@ -1503,6 +1503,36 @@ def test_dm_pc_contradiction_and_zero_hp_max_refused():
         assert p(row) is not None, row
 
 
+def test_area_form_nonzero_nth_refused():
+    # DoDmInspect (rgx_bridge_dm.nss) reaches the area
+    # branch only when no object matched and the
+    # requested nth is 0 - a nonzero nth with no object
+    # match refuses before the area lookup - and the
+    # area row writes nth=0 literally. A nonzero area
+    # nth= parsed as a complete witness and rode into
+    # the result, misattributing which match the row
+    # witnessed though no consumer writes it. Refuse
+    # it; nth=0 (leading zeros included), absent nth=
+    # (older consumers), a nonzero nth on the creature
+    # done form, and the same words inside a quoted
+    # name stay legal.
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=\"Hall\" creatures=3 placeables=2 ")
+    for row in (area + "nth=5",
+                area + "nth=1",
+                area + "nth=0005",
+                area + "nth=2147483647"):
+        assert p(row) is None, row
+    for row in (area + "nth=0",
+                area + "nth=000",
+                area.rstrip(),
+                area.replace("name=\"Hall\"",
+                             "name=\"nth=5\"") + "nth=0",
+                "done: inspect type=creature oid:1a "
+                "tag=x area=Hall pos=(1,2,3) nth=5"):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1544,4 +1574,5 @@ if __name__ == "__main__":
     test_overlong_resref_refused()
     test_tag_like_charset_and_length_refused()
     test_dm_pc_contradiction_and_zero_hp_max_refused()
+    test_area_form_nonzero_nth_refused()
     print("test_bridge_inspect_result_bounds: OK")
