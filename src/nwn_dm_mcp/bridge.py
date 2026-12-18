@@ -679,7 +679,18 @@ def _has_empty_tag_or_resref(result, type_word):
 # tag=/resref=/area= are GetTag/GetResRef output:
 # NWN tags and resrefs are toolset identifiers -
 # alphanumeric + underscore, object tags at most 32
-# chars, resrefs at most 16 (above). Only the empty
+# chars, resrefs at most 16 (above). Resrefs are
+# the lowercase-only half of that pair: a blueprint
+# resref is [a-z0-9_] (the toolset and the wire
+# resref fields carry no uppercase), while tags
+# keep mixed case (live area tag
+# TheReachingWoodsSouth). The shared charset let
+# resref=Commoner003 parse as a complete witness
+# though GetResRef never writes an uppercase
+# letter, so resref= refuses outside [a-z0-9_]
+# wherever it sits; empty (pc=1/dm=1/object),
+# absent (older consumers), lowercase resrefs, and
+# mixed-case tag=/area= stay legal. Only the empty
 # value (and, later, "=" / overlong resref) was
 # refused, so tag=a=b, tag=a:b, tag=a/b, tag=a,b
 # and a 33/100-char tag parsed as a complete
@@ -704,14 +715,18 @@ _TAG_LIKE_LIMITS = (("resref", 16),
 
 def _has_malformed_tag_like_value(result,
                                   max_tag_chars):
-    limits = (("tag", max_tag_chars),) + \
-        _TAG_LIKE_LIMITS
-    for label, limit in limits:
+    limits = (("tag", max_tag_chars,
+               r"[A-Za-z0-9_]*"),) + \
+        tuple((label, limit,
+               r"[a-z0-9_]*" if label == "resref"
+               else r"[A-Za-z0-9_]*")
+              for label, limit in _TAG_LIKE_LIMITS)
+    for label, limit, charset in limits:
         for m in re.finditer(r"\b" + label + r"=(\S*)",
                              result):
             value = m.group(1)
             if len(value) > limit or not re.fullmatch(
-                    r"[A-Za-z0-9_]*", value):
+                    charset, value):
                 return True
     return False
 
