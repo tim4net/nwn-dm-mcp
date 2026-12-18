@@ -626,9 +626,11 @@ def _has_empty_tag_or_resref(result, type_word):
 # that shape. A present name= must be exactly the
 # QuoteName shape (name="" stays legal: an unnamed
 # object); absent name= (older consumers) stays
-# legal. A label-shaped word inside a quoted name
-# still refuses via the duplicate-label checks -
-# a false refusal, not a silent drop.
+# legal. Label-shaped words inside the quotes are
+# name text, not fields - _mask_quoted_name blanks
+# them before the label scans, so a creature named
+# hp=9/9 parses while real fields outside the
+# quotes keep every refusal.
 def _has_malformed_name(result):
     seen = len(re.findall(r"\bname=", result))
     if not seen:
@@ -657,7 +659,35 @@ def _has_empty_area(result, type_word):
                      result) is not None
 
 
+# QuoteName output is free text (GetName with embedded
+# quotes stripped): a creature named hp=9/9, Bob tag=Eve,
+# or nth=3 is legal consumer output, but every label
+# scan - duplicate, unconsumed, wrong-type, aux-value,
+# and the tempered area/nth hunts - ran over the quoted
+# content too, so a label-shaped word inside a
+# well-formed quoted name false-refused the whole row.
+# Blank the content of each exactly-QuoteName-shaped
+# name="..." (same length, positions preserved) before
+# parsing: the name= label itself stays, so duplicate
+# real name= fields and a name= outside a RESULT span
+# still refuse, and malformed shapes (unquoted,
+# unterminated, over-cap, quote-junk) are not masked
+# and still refuse via _has_malformed_name. A label
+# that exists only inside the name is then not a field:
+# it neither duplicates a real one nor stands in for a
+# missing area=/pos=/nth=.
+_QUOTED_NAME_RE = re.compile(
+    r"(\bname=\")([^\"]{0,64})(\"(?=\s|$))")
+
+
+def _mask_quoted_name(result):
+    return _QUOTED_NAME_RE.sub(
+        lambda m: m.group(1) + " " * len(m.group(2))
+        + m.group(3), result)
+
+
 def _parse_inspect_result_str(result):
+    result = _mask_quoted_name(result)
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
     # area/position/nth the done form carries.
