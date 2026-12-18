@@ -491,10 +491,20 @@ def _parse_inspect_result_str(result):
     # second identity/object/place presented as the
     # consumed fields), so they refuse too; inside
     # the span they are the consumed loc: area tag
-    # spelling a label and stay legal.
+    # spelling a label and stay legal. The done-form
+    # auxiliary labels (hp=/pc=/name=/resref=/
+    # creatures=) had the same hole: trailing or
+    # leading a RESULT row they dropped silently,
+    # presenting the RESULT fields (or oid alone) as
+    # a complete witness though the row carries
+    # done-form fields no RESULT consumer writes.
+    # None is ever consumed here, so any outside the
+    # span refuses; inside it they are the consumed
+    # loc: area tag spelling a label and stay legal.
     outside = result[:m.start()] + result[m.end():]
     if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos):"
-                 r"|\b(?:oid|type|tag|area|pos|nth)=", outside):
+                 r"|\b(?:oid|type|tag|area|pos|nth|hp|pc"
+                 r"|name|resref|creatures)=", outside):
         return None
     pos = None
     if m.group("x") is not None:

@@ -789,6 +789,43 @@ def test_area_type_area_pos_tail_without_tag_refused():
     assert r["position"] == (1.0, 2.0, 3.0)
 
 
+def test_result_done_aux_labels_refused_not_dropped():
+    # hp=/pc=/name=/resref=/creatures= are done-form
+    # auxiliary labels; the RESULT form never consumes
+    # them. Trailing or leading a RESULT row they sat
+    # outside the match span and dropped silently,
+    # presenting the RESULT fields (or oid alone) as a
+    # complete witness though the row carries done-form
+    # fields no RESULT consumer writes. No consumed
+    # field was misattributed, but the partial witness
+    # hid the cross-form row - refuse it, same as the
+    # other done-form labels on RESULT rows.
+    for lab in ("hp=5/5", "pc=1", "name=Bob",
+                "resref=commoner003", "creatures=3"):
+        assert p("RESULT:oid:1a type:1 loc:Hall:1:2:3 "
+                 "nth:0 " + lab) is None
+        assert p(lab + " oid:1a type:1 loc:Hall:1:2:3 "
+                 "nth:0") is None
+        assert p("oid:1a " + lab) is None
+    # Legit done rows carrying their auxiliary labels
+    # still parse, as do plain RESULT rows, and a
+    # RESULT area tag spelling an auxiliary label
+    # inside the consumed loc: field stays legal.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob resref=commoner003 area=Hall "
+          "pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    r = p("done: inspect type=area oid:1a tag=Hall "
+          "creatures=3 nth=0")
+    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    r = p("oid:1a type:1 loc:Hall:1:2:3 nth:0")
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("oid:1a type:1 loc:hp=5:1:2:3 nth:0")
+    assert r["area_tag"] == "hp=5"
+    r = p("oid:1a type:1 loc:name=Bob:1:2:3 nth:0")
+    assert r["area_tag"] == "name=Bob"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -815,4 +852,5 @@ if __name__ == "__main__":
     test_cross_form_type_loc_done_labels_refused()
     test_alt_spelling_witness_labels_refused_not_dropped()
     test_area_type_area_pos_tail_without_tag_refused()
+    test_result_done_aux_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
