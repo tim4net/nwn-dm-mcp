@@ -2513,6 +2513,68 @@ def _tail_report(label, wire, oid, res, timeout, note):
             "the effect: door locked state via bridge "
             "inspect, combat-chat (18, x), feedback, the "
             "object stream.")
+    # Effect-window bracket (#282): use_skill/use_feat
+    # results carry it; lock/unlock queue results do
+    # not. Render it so the flip evidence (feedback id,
+    # combat minors, target entry diff, appeared oids)
+    # is readable from this one result.
+    if "effect_window_s" in res:
+        def _entry_s(entry):
+            if not entry:
+                return "absent"
+            mask = entry.get("last_mask")
+            return (f"mask "
+                    f"{f'0x{mask:04x}' if mask is not None else '?'} "
+                    f"opaque "
+                    f"{entry.get('position_opaque_hex') or '-'} "
+                    f"ff {entry.get('ff_group_hex') or '-'} "
+                    f"record "
+                    f"{entry.get('last_record_hex') or '-'}")
+        lines.append(
+            f"Effect window {res['effect_window_s']:g} s: "
+            f"target-entry before: "
+            f"{_entry_s(res.get('target_entry_before'))}; "
+            f"after: "
+            f"{_entry_s(res.get('target_entry_after'))} "
+            f"({len(res.get('target_entry_records') or [])} "
+            "record(s) in window"
+            + (", truncated by poll cadence"
+               if res.get(
+                   "target_entry_records_truncated")
+               else "")
+            + ").")
+        appeared = res.get("appeared_object_ids") or []
+        disappeared = res.get(
+            "disappeared_object_ids") or []
+        if appeared or disappeared:
+            lines.append(
+                "Appeared oids: "
+                + (", ".join(f"0x{o:08x}"
+                             for o in appeared)
+                   or "none")
+                + "; disappeared oids: "
+                + (", ".join(f"0x{o:08x}"
+                             for o in disappeared)
+                   or "none") + ".")
+        for t in res.get("server_texts_new") or []:
+            fb = t.get("feedback_id")
+            name = t.get("feedback_name")
+            lines.append(
+                "Server text in window: "
+                + (f"[feedback {fb}"
+                   f"{' ' + name if name else ''}] "
+                   if fb is not None else "")
+                + f"{t.get('text') or ''}".strip())
+        if res.get("major18_after") != res.get(
+                "major18_before"):
+            lines.append(
+                "Major-18 traffic in window: "
+                f"{res['major18_before']} -> "
+                f"{res['major18_after']} "
+                f"({res.get('major18_by_minor_new')}).")
+        if res.get("witness_limit"):
+            lines.append(
+                f"Witness limit: {res['witness_limit']}.")
     return _text("\n".join(lines))
 
 
@@ -2703,7 +2765,10 @@ def tool_player_use_skill(args):
     return _tail_report(
         f"Use skill {skill}", "6/07", oid, res, timeout,
         "Server runs UseSkill (search/taunt/pickpocket/"
-        "open lock/disable trap/set trap by id).")
+        "open lock/disable trap/set trap by id). Waits "
+        "the full timeout as the effect window and "
+        "brackets it (target entry diff, feedback, "
+        "major-18 traffic) per #282.")
 
 
 def tool_player_use_feat(args):
@@ -2721,8 +2786,9 @@ def tool_player_use_feat(args):
     return _tail_report(
         f"Use feat {feat}", "6/06", oid, res, timeout,
         "Server runs UseFeat (knockdown/disarm by id); "
-        "the combat witness is (18, x) traffic + target "
-        "state.")
+        "waits the full timeout as the effect window "
+        "and brackets it (target entry diff, appeared "
+        "oids, feedback, major-18 traffic) per #282.")
 
 
 def tool_player_trade(args):
@@ -5499,9 +5565,12 @@ TOOLS = [
                        "target (OBJECT_INVALID "
                        "2130706432 for ground skills), "
                        "x/y/z ground point, optional "
-                       "subskill. Watches for the (5, 1) "
-                       "queue witness; no witness is not "
-                       "proof of failure.",
+                       "subskill. Waits the full timeout "
+                       "as the effect window (#282): (5, 1) "
+                       "queue witness plus target-entry "
+                       "diff, feedback ids, and major-18 "
+                       "traffic in the window; no witness "
+                       "is not proof of failure.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -5524,10 +5593,12 @@ TOOLS = [
                        "23, improved_knockdown 17, "
                        "disarm 9, improved_disarm 16 - "
                        "on 'object_id' creature target, "
-                       "optional subfeat. Watches for "
-                       "the (5, 1) queue witness; combat "
-                       "witness is (18, x) traffic + "
-                       "target state. A feat the "
+                       "optional subfeat. Waits the full "
+                       "timeout as the effect window "
+                       "(#282): (5, 1) queue witness plus "
+                       "target-entry diff, appeared oids, "
+                       "feedback ids, and major-18 "
+                       "traffic in the window. A feat the "
                        "creature lacks refuses silently.",
         "inputSchema": {
             "type": "object",

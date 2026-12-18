@@ -1231,6 +1231,16 @@ class DMSession:
         # surface, never silent (#259, mirroring chat seq).
         self.server_messages = deque(maxlen=50)
         self.server_messages_total = 0
+        # Major-18 census (#282): only (18, 0x0B)
+        # feedback was recorded; other (18, x) minors
+        # (the combat-traffic candidates the knockdown/
+        # taunt flip bars name) were dropped unseen, so
+        # arrival itself was unwitnessable. Count by
+        # minor + bounded body samples; no parser is
+        # claimed for unpinned minors.
+        self.major18_total = 0
+        self.major18_by_minor = {}
+        self.major18_samples = deque(maxlen=10)
         # The game-object stream (5, 1), decoded by
         # _record_object_stream into a per-object table:
         # object_id -> {kind, wire_oid, position, target,
@@ -1394,6 +1404,16 @@ class DMSession:
         self._chat_seq = 0
         self.server_messages = deque(maxlen=50)
         self.server_messages_total = 0
+        # Major-18 census (#282): only (18, 0x0B)
+        # feedback was recorded; other (18, x) minors
+        # (the combat-traffic candidates the knockdown/
+        # taunt flip bars name) were dropped unseen, so
+        # arrival itself was unwitnessable. Count by
+        # minor + bounded body samples; no parser is
+        # claimed for unpinned minors.
+        self.major18_total = 0
+        self.major18_by_minor = {}
+        self.major18_samples = deque(maxlen=10)
         self.object_stream = {}
         self.object_stream_messages = 0
         # Unparsed (5, 1) tails (#39 spawn witness): the
@@ -2327,6 +2347,17 @@ class DMSession:
             walked_end = off + total
             if d != 0x50:
                 continue
+            if maj == 0x12:
+                raw18 = payload[off:off + total]
+                with self._state_lock:
+                    self.major18_total += 1
+                    self.major18_by_minor[mino] = \
+                        self.major18_by_minor.get(mino, 0) + 1
+                    self.major18_samples.append({
+                        "minor": mino,
+                        "body_len": max(0, len(raw18) - 7),
+                        "body_hex": raw18[7:7 + 128].hex(),
+                        "received_at": time.time()})
             if (maj, mino) == (0x12, 0x0B):
                 raw = payload[off:off + total]
                 entry = {"received_at": time.time(),
@@ -2869,6 +2900,16 @@ class DMSession:
                 "age_s": round(now - e["received_at"], 1)}
                 for e in
                 list(self.object_stream_deletes)[-20:]]
+            major18_total = self.major18_total
+            major18_by_minor = {
+                f"0x{k:02x}": v for k, v in
+                sorted(self.major18_by_minor.items())}
+            major18_samples = [{
+                "minor": e["minor"],
+                "body_len": e["body_len"],
+                "body_hex": e["body_hex"],
+                "age_s": round(now - e["received_at"], 1)}
+                for e in self.major18_samples]
             deletes_total = \
                 self.object_stream_deletes_total
             player_update_total = \
@@ -2926,6 +2967,12 @@ class DMSession:
                            deletes_total,
                        "player_update_rest_samples_total":
                            player_update_total,
+                       "major18_messages_total":
+                           major18_total,
+                       "major18_by_minor":
+                           major18_by_minor,
+                       "major18_samples":
+                           major18_samples,
                        "repository_items": (
                            {"age_s": round(
                                now - self.repository_items[
@@ -4102,6 +4149,179 @@ class PlayerSession(DMSession):
                             time.time() - t0, 1)}
             time.sleep(0.1)
 
+    def _effect_witnessed(self, send, object_id,
+                          timeout=6.0) -> dict:
+        """Send via `send()` and bracket the FULL effect
+        window (#282 knockdown/disarm + taunt desk pin).
+
+        _queue_witnessed returns on the first (5, 1)
+        action record naming the target -- queueing,
+        before the combat round resolves -- so the
+        effect traffic the census flip needs (feedback,
+        (18, x) combat minors, target prone/weapon-drop
+        entry change, a disarmed weapon appearing in
+        the stream) landed after the result and was
+        unattributable, and a refusal feedback (taunt
+        id 0 live, INTERACT.md lane-4) read the same as
+        silence. This waits the whole timeout (the
+        effect window; default 6 s is one combat round)
+        and returns the queue witness plus the bracket:
+        target entry before/records/after, appeared/
+        disappeared oids, new server texts with parsed
+        feedback ids, new chat, the major-18 census
+        delta, and Delete totals. Effect fields are
+        evidence to read, not a verdict: a target-entry
+        change alone does not prove prone, and feedback
+        id 0 alone does not prove taunt success -- the
+        flip bars are in
+        docs/hostile-feat-skill-witness.md. A target
+        absent from the stream at baseline carries an
+        explicit witness_limit."""
+        own = self._own_object_id()
+        target = object_id & 0x7FFFFFFF
+
+        def snapshot():
+            with self._state_lock:
+                entry = None
+                for cand in (object_id, target,
+                             target | 0x80000000):
+                    entry = self.object_stream.get(cand)
+                    if entry is not None:
+                        break
+                return {
+                    "entry": self._entry_witness_summary(
+                        entry),
+                    "updates": (entry.get("updates")
+                                if entry else None),
+                    "oids": set(self.object_stream),
+                    "texts_total":
+                        self.server_messages_total,
+                    "chat_seq": self._chat_seq,
+                    "major18_total": self.major18_total,
+                    "major18_by_minor":
+                        dict(self.major18_by_minor),
+                    "deletes_total":
+                        self.object_stream_deletes_total}
+
+        base = snapshot()
+        target_known = base["entry"] is not None
+        witness_limit = None
+        if not target_known:
+            witness_limit = (
+                "target entry absent from the (5, 1) "
+                "stream at baseline; only its appearance "
+                "in the window can witness a target-state "
+                "change, so a flat entry read does not "
+                "distinguish refusal from an unwatched "
+                "target")
+        t0 = time.time()
+        send()
+        deadline = t0 + max(0.0, timeout)
+        witness = None
+        records = []
+        last_updates = base["updates"]
+        while True:
+            snap = snapshot()
+            if snap["entry"] is not None \
+                    and snap["updates"] != last_updates:
+                records.append(snap["entry"])
+                last_updates = snap["updates"]
+            if witness is None:
+                with self._state_lock:
+                    events = [
+                        e for e in self.object_update_events
+                        if e["received_at"] >= t0]
+                for e in events:
+                    if _event_names_target(e, target) \
+                            and (own is None
+                                 or e["object_id"] == own):
+                        witness = {
+                            "actor_oid": e["object_id"],
+                            "mask": e["mask"],
+                            "age_s": round(
+                                time.time()
+                                - e["received_at"], 1),
+                            "header_hex":
+                                e.get("header_hex"),
+                            "raw_hex": e.get("raw_hex")}
+                        break
+            if time.time() >= deadline:
+                break
+            time.sleep(0.05)
+        end = snapshot()
+        with self._state_lock:
+            texts = [dict(e) for e in self.server_messages
+                     if e.get("seq", 0)
+                     > base["texts_total"]]
+            chats = [dict(e) for e in self.chat_log
+                     if e.get("seq", 0) > base["chat_seq"]]
+            chats += [dict(e) for e in self.bark_log
+                      if e.get("seq", 0)
+                      > base["chat_seq"]]
+        texts_new = []
+        for e in texts:
+            item = {"seq": e.get("seq"),
+                    "text": e.get("text"),
+                    "feedback_id": None,
+                    "feedback_name": None}
+            raw = e.get("raw")
+            if raw:
+                try:
+                    fb = parse_feedback_message(
+                        bytes.fromhex(raw)[7:])
+                except Exception:
+                    fb = None
+                if fb is not None:
+                    item["feedback_id"] = fb["id"]
+                    item["feedback_name"] = fb.get("name")
+                    if fb.get("text"):
+                        item["text"] = fb["text"]
+            texts_new.append(item)
+        chats.sort(key=lambda e: e.get("seq", 0))
+        chat_new = [{
+            "seq": e.get("seq"),
+            "channel": e.get("channel"),
+            "speaker_id": e.get("speaker_id"),
+            "speaker_name": e.get("speaker_name"),
+            "text": e.get("text")} for e in chats]
+        major18_new = {}
+        for minor, n in sorted(
+                end["major18_by_minor"].items()):
+            delta = n - base["major18_by_minor"].get(
+                minor, 0)
+            if delta:
+                major18_new[f"0x{minor:02x}"] = delta
+        target_delta = None
+        if base["updates"] is not None \
+                and end["updates"] is not None:
+            target_delta = end["updates"] - base["updates"]
+        return {
+            "witnessed": witness is not None,
+            "witness": witness,
+            "elapsed_s": round(time.time() - t0, 1),
+            "effect_window_s": timeout,
+            "target_entry_known": target_known,
+            "witness_limit": witness_limit,
+            "target_entry_before": base["entry"],
+            "target_entry_after": end["entry"],
+            "target_entry_records": records,
+            "target_entry_records_truncated": bool(
+                target_delta is not None
+                and target_delta > len(records)),
+            "appeared_object_ids": sorted(
+                end["oids"] - base["oids"]),
+            "disappeared_object_ids": sorted(
+                base["oids"] - end["oids"]),
+            "server_texts_before": base["texts_total"],
+            "server_texts_after": end["texts_total"],
+            "server_texts_new": texts_new,
+            "chat_new": chat_new,
+            "major18_before": base["major18_total"],
+            "major18_after": end["major18_total"],
+            "major18_by_minor_new": major18_new,
+            "deletes_before": base["deletes_total"],
+            "deletes_after": end["deletes_total"]}
+
     def unlock_object(self, object_id: int):
         """Unlock a door/placeable (wire (6, 0x0C)). The
         server queues AddUnlockObjectAction: walk to the
@@ -4389,7 +4609,7 @@ class PlayerSession(DMSession):
                             position=(0.0, 0.0, 0.0),
                             timeout: float = 6.0) -> dict:
         self._check_in_world("use a skill")
-        return self._queue_witnessed(
+        return self._effect_witnessed(
             lambda: self.use_skill(skill_id, object_id,
                                    subskill, position),
             object_id, timeout)
@@ -4411,7 +4631,7 @@ class PlayerSession(DMSession):
                            position=None,
                            timeout: float = 6.0) -> dict:
         self._check_in_world("use a feat")
-        return self._queue_witnessed(
+        return self._effect_witnessed(
             lambda: self.use_feat(feat_id, object_id,
                                   subfeat, position),
             object_id, timeout)
