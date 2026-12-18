@@ -404,11 +404,21 @@ def _parse_inspect_result_str(result):
     m2 = _INSPECT_DONE_RE.search(result)
     if m2 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m2)
-                           # type=area + tag= is the area
-                           # form; an area=/pos= tail that
-                           # let it match here drops tag=.
-                           or (m2.group("type") == "area"
-                               and re.search(r"\btag=", result))):
+                           # type=area is the area form,
+                           # which names itself with tag=
+                           # and carries no position. A
+                           # type=area row matching here
+                           # necessarily carries an
+                           # area=/pos= tail (the pattern
+                           # requires both): with tag= it
+                           # dropped tag= and presented
+                           # the tail area, and without
+                           # tag= it slipped past that
+                           # guard and presented area= -
+                           # the containing area in this
+                           # form - as the witnessed area
+                           # itself, with a position.
+                           or m2.group("type") == "area"):
         return None
     if m2 is not None:
         return {
