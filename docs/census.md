@@ -128,7 +128,11 @@ inventory read (Lane A live refresh #121) · player trade (Lane A live swap #112
 
 ## PARTIAL (11)
 sit/emotes (text-only) ·
-flee · save/export (logout only) ·
+flee (composition verdict: no distinct verb,
+DriveControl ClearAllActions + drive-away,
+break-combat witness surface pinned
+docs/flee-witness.md, live witness owed #279) ·
+save/export (logout only) ·
 tag->oid (authored proven live; inspect-oid regression closed 2026-12-15, pack md5 d2e4e252, row 943 oid:4d92; spawns not tag-inspectable, #90) ·
 combat modes (toggle
 stream-witnessed, state unparsed) · stealth (toggle

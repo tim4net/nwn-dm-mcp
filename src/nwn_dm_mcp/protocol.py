@@ -2062,9 +2062,13 @@ def build_input_drive_control(x: float, y: float,
     byte2, 2) queues action 51; AIActionDrive @0x4b09b0
     executes server-side (SetPosition, walk/run rate,
     re-queues AddDriveAction) - unlike MoveToPoint,
-    which waits on client locomotion. Word/byte
-    meanings are unpinned; zeroed defaults are the
-    first live discriminator. Not yet live-fired."""
+    which waits on client locomotion. Live-proven
+    form (2026-12-12, session.drive_to): FLOATs are a
+    unit direction vector, WORD is heading degrees
+    x10, byte1 0 / byte2 1 engages locomotion. The
+    ClearAllActions on pass is the flee break-combat
+    leg (#279: no distinct flee verb exists; the
+    composition is this drive-away)."""
     word &= 0xFFF
     body = (struct.pack("<ff", x, y)
             + struct.pack("<I", area_oid & 0xFFFFFFFF)
