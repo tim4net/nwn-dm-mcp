@@ -7013,19 +7013,37 @@ def main(argv=None):
     ap.add_argument("--http", action="store_true",
                     help="serve over HTTP POST instead of stdio "
                          "(requires NWN_MCP_TOKEN)")
-    ap.add_argument("--bind",
-                    default=os.environ.get("NWN_MCP_BIND",
-                                           "127.0.0.1"),
-                    help="HTTP bind address (default 127.0.0.1; "
-                         "bind a private-network interface only)")
-    ap.add_argument("--http-port", type=int,
-                    default=int(os.environ.get("NWN_MCP_PORT",
-                                               "8765")),
-                    help="HTTP port (default 8765)")
+    # Defaults stay None so explicit --bind/--http-port without --http
+    # can be rejected instead of silently starting stdio, and so a
+    # malformed NWN_MCP_PORT cannot traceback --help or stdio runs:
+    # the environment is only consulted on the HTTP path.
+    ap.add_argument("--bind", default=None,
+                    help="HTTP bind address (default 127.0.0.1 or "
+                         "NWN_MCP_BIND; bind a private-network "
+                         "interface only)")
+    ap.add_argument("--http-port", type=int, default=None,
+                    help="HTTP port (default 8765 or NWN_MCP_PORT)")
     args = ap.parse_args(argv)
-    if args.http:
-        return run_http(args.bind, args.http_port)
-    return run_stdio()
+    if not args.http:
+        if args.bind is not None or args.http_port is not None:
+            ap.error("--bind/--http-port require --http")
+        return run_stdio()
+    bind = args.bind
+    if bind is None:
+        bind = os.environ.get("NWN_MCP_BIND", "127.0.0.1")
+    if not bind:
+        ap.error("bind address must not be empty")
+    port = args.http_port
+    if port is None:
+        raw_port = os.environ.get("NWN_MCP_PORT", "8765")
+        try:
+            port = int(raw_port)
+        except ValueError:
+            ap.error("NWN_MCP_PORT must be an integer, got %r"
+                     % raw_port)
+    if not 1 <= port <= 65535:
+        ap.error("HTTP port must be in 1..65535, got %d" % port)
+    return run_http(bind, port)
 
 
 if __name__ == "__main__":
