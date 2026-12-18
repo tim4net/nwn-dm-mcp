@@ -265,6 +265,49 @@ def _bounded_inspect_type(text):
     return text
 
 
+# The RESULT-form type is a GetObjectType value: a
+# single OBJECT_TYPE_* bit (creature 1, item 2,
+# trigger 4, door 8, area_of_effect 16, waypoint 32,
+# placeable 64, store 128, encounter 256, sound 512;
+# live rows: type:1 PC, type:64 placeable). The int32
+# bound alone let type:0, type:3 (a bitmask no single
+# object carries), type:32767 (OBJECT_TYPE_ALL, a
+# mask), and type:2147483647 parse as a complete
+# witness of a type no consumer writes. Refuse values
+# outside the closed set; absent type (older
+# consumers) still yields None.
+_RESULT_OBJECT_TYPES = (1, 2, 4, 8, 16, 32, 64, 128,
+                        256, 512)
+
+
+def _bounded_result_type(text):
+    value = _bounded_int(text, 10, 10,
+                         _INT32_MIN, _INT32_MAX)
+    if value not in _RESULT_OBJECT_TYPES:
+        raise ValueError(
+            f"inspect type outside OBJECT_TYPE set: "
+            f"{text[:24]!r}")
+    return value
+
+
+# oid is the identity handed to attack/use/cast
+# verbs, so a sentinel must not present as a live
+# object: oid:0 and oid:7f000000 (OBJECT_INVALID)
+# parsed in every form. The consumer writes
+# ObjectToString of a valid object or area only, so
+# neither value is legal output; an absent oid
+# (older consumers) still yields None.
+_OID_SENTINELS = (0, 0x7F000000)
+
+
+def _bounded_oid(text):
+    value = _bounded_int(text, 16, 8)
+    if value in _OID_SENTINELS:
+        raise ValueError(
+            f"inspect oid is a sentinel: {text[:24]!r}")
+    return value
+
+
 def parse_inspect_result(result):
     """Parse a bridge inspect/spawn RESULT payload.
 
@@ -541,6 +584,35 @@ def _has_malformed_aux_value(result):
     return False
 
 
+# tag=/resref= values were never validated: neither
+# is consumed into the result, so tag= or resref=
+# with an empty value was crossed by a hunt and
+# dropped silently, presenting the consumed fields
+# as a complete witness. The consumer resolves the
+# object by the requested non-empty tag
+# (rgx_bridge_dm.nss DoDmInspect), so an empty tag=
+# is never legal output. resref= is GetResRef: a
+# PC/DM avatar (creature pc=1) legitimately has
+# none, so empty stays legal there, and the
+# type=object fallback (trigger/store/sound/etc.)
+# is left alone; on creature pc=0 / door /
+# placeable / waypoint / item - blueprint objects
+# that always carry a resref - empty refuses,
+# wherever it sits. Absent labels stay legal.
+def _has_empty_tag_or_resref(result, type_word):
+    if re.search(r"\btag=(?=\s|$)", result):
+        return True
+    if type_word in ("door", "placeable", "waypoint",
+                     "item"):
+        return re.search(r"\bresref=(?=\s|$)",
+                         result) is not None
+    if type_word == "creature" and \
+            re.search(r"\bresref=(?=\s|$)", result) and \
+            not re.search(r"\bpc=1(?=\s|$)", result):
+        return True
+    return False
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -554,6 +626,8 @@ def _parse_inspect_result_str(result):
                            or _has_done_form_area_count_label(result)
                            or _has_malformed_aux_value(result)
                            or _has_done_form_wrong_type_label(
+                               result, m2.group("type"))
+                           or _has_empty_tag_or_resref(
                                result, m2.group("type"))
                            # type=area is the area form,
                            # which names itself with tag=
@@ -577,7 +651,7 @@ def _parse_inspect_result_str(result):
         return None
     if m2 is not None:
         return {
-            "oid": (_bounded_int(m2.group("oid"), 16, 8)
+            "oid": (_bounded_oid(m2.group("oid"))
                     if m2.group("oid") is not None else None),
             "type": _bounded_inspect_type(m2.group("type")),
             "area_tag": _bounded_area_tag(m2.group("area")),
@@ -596,7 +670,7 @@ def _parse_inspect_result_str(result):
         return None
     if m3 is not None:
         return {
-            "oid": (_bounded_int(m3.group("oid"), 16, 8)
+            "oid": (_bounded_oid(m3.group("oid"))
                     if m3.group("oid") is not None else None),
             "type": "area",
             "area_tag": _bounded_area_tag(m3.group("tag")),
@@ -683,9 +757,8 @@ def _parse_inspect_result_str(result):
                _bounded_coord(m.group("y")),
                _bounded_coord(m.group("z")))
     return {
-        "oid": _bounded_int(m.group("oid"), 16, 8),
-        "type": (_bounded_int(m.group("type"), 10, 10,
-                              _INT32_MIN, _INT32_MAX)
+        "oid": _bounded_oid(m.group("oid")),
+        "type": (_bounded_result_type(m.group("type"))
                  if m.group("type") is not None else None),
         "area_tag": _bounded_area_tag(m.group("area")),
         "position": pos,

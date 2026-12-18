@@ -84,14 +84,16 @@ def test_non_str_result_refused_not_crash():
 
 
 def test_nth_and_type_must_fit_int32():
-    # nth is an object index and type an OBJECT_TYPE int:
-    # both are NWScript int32. A 10-digit value past int32
-    # cannot be a live witness, however well-formed.
+    # nth is an object index: NWScript int32. A 10-digit
+    # value past int32 cannot be a live witness, however
+    # well-formed. type is a closed OBJECT_TYPE set (see
+    # the closed-set test below), so int32-edge values
+    # refuse there too.
     assert p("oid:1a nth:2147483647")["nth"] == 2147483647
     assert p("oid:1a nth:2147483648") is None
     assert p("oid:1a nth:9999999999") is None
-    assert p("oid:1a type:2147483647")["type"] == 2147483647
-    assert p("oid:1a type:-2147483648")["type"] == -2147483648
+    assert p("oid:1a type:2147483647") is None
+    assert p("oid:1a type:-2147483648") is None
     assert p("oid:1a type:2147483648") is None
     assert p("oid:1a type:-2147483649") is None
     assert p("done: inspect type=creature oid:1a area=A "
@@ -1135,6 +1137,70 @@ def test_aux_int_values_must_fit_int32():
         assert p(row) is not None, row
 
 
+def test_result_type_oid_sentinel_empty_tag_resref_refused():
+    # RESULT type is a GetObjectType value - a single
+    # OBJECT_TYPE_* bit (live: type:1 PC, type:64
+    # placeable) - but type:0, type:3 (mask), type:32767
+    # (OBJECT_TYPE_ALL), and type:-1 parsed as a complete
+    # witness. oid:0 and oid:7f000000 (OBJECT_INVALID)
+    # likewise presented as a live object in every form,
+    # though the consumer writes ObjectToString of a
+    # valid object only. Empty tag=/resref= in the done
+    # form dropped silently: the consumer resolves by a
+    # non-empty tag, and blueprint types always carry a
+    # resref - but a PC (creature pc=1) legitimately has
+    # no resref, and that row stays legal.
+    def done(t, tail, tag="x", resref="r"):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=" + tag + " name=N resref=" +
+                resref + " area=Hall pos=(1,2,3) " + tail +
+                " nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=Hall creatures=3 placeables=5 nth=0")
+    for row in ("oid:1a type:0 loc:Hall:1:2:3 nth:0",
+                "oid:1a type:3 loc:Hall:1:2:3 nth:0",
+                "oid:1a type:5 loc:Hall:1:2:3 nth:0",
+                "oid:1a type:1024 loc:Hall:1:2:3 nth:0",
+                "oid:1a type:-1 loc:Hall:1:2:3 nth:0",
+                "oid:1a type:32767 loc:Hall:1:2:3 nth:0",
+                "oid:0 type:1 loc:Hall:1:2:3 nth:0",
+                "oid:0000 type:1 loc:Hall:1:2:3 nth:0",
+                "oid:7f000000 type:1 loc:Hall:1:2:3 nth:0",
+                done("creature",
+                     "hp=5/5 pc=0 dm=0 frozen=0").replace(
+                         "oid:1a", "oid:0"),
+                done("creature",
+                     "hp=5/5 pc=0 dm=0 frozen=0").replace(
+                         "oid:1a", "oid:7f000000"),
+                area.replace("oid:1a", "oid:0"),
+                area.replace("oid:1a", "oid:7f000000"),
+                done("creature", "hp=5/5 pc=0 dm=0 frozen=0",
+                     tag=""),
+                done("door", "locked=1 open=0", tag=""),
+                done("creature", "hp=5/5 pc=0 dm=0 frozen=0",
+                     resref=""),
+                done("creature", "hp=5/5 dm=0 frozen=0",
+                     resref=""),
+                done("door", "locked=1 open=0", resref=""),
+                done("placeable", "locked=1", resref=""),
+                done("waypoint", "", resref=""),
+                done("item", "", resref="")):
+        assert p(row) is None, row
+    for t in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512):
+        r = p("oid:1a type:" + str(t) +
+              " loc:Hall:1:2:3 nth:0")
+        assert r is not None and r["type"] == t, t
+    for row in ("oid:1a loc:Hall:1:2:3 nth:0",
+                done("creature",
+                     "hp=5/5 pc=1 dm=0 frozen=0", resref=""),
+                done("creature",
+                     "hp=5/5 pc=0 dm=0 frozen=0"),
+                done("door", "locked=1 open=0"),
+                done("object", "", resref=""),
+                area):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1169,4 +1235,5 @@ if __name__ == "__main__":
     test_hp_pc_creature_only_labels_refused_not_dropped()
     test_unknown_type_and_malformed_aux_values_refused()
     test_aux_int_values_must_fit_int32()
+    test_result_type_oid_sentinel_empty_tag_resref_refused()
     print("test_bridge_inspect_result_bounds: OK")
