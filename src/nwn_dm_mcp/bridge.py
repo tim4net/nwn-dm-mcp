@@ -599,9 +599,17 @@ def _has_malformed_aux_value(result):
 # is left alone; on creature pc=0 / door /
 # placeable / waypoint / item - blueprint objects
 # that always carry a resref - empty refuses,
-# wherever it sits. Absent labels stay legal.
+# wherever it sits. Absent labels stay legal. An
+# overlong resref refuses on every type: a blueprint
+# resref is at most 16 chars (the consumer
+# hard-refuses a longer one on spawn/give, and the
+# wire resref fields are 16 bytes), so a 17+-char
+# value is never GetResRef output - a PC/object
+# resref is empty or a real resref, never overlong.
 def _has_empty_tag_or_resref(result, type_word):
     if re.search(r"\btag=(?=\s|$)", result):
+        return True
+    if re.search(r"\bresref=\S{17,}(?=\s|$)", result):
         return True
     if type_word in ("door", "placeable", "waypoint",
                      "item"):

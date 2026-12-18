@@ -1357,6 +1357,53 @@ def test_equals_in_tag_resref_area_values_refused():
         assert p(row) is not None, row
 
 
+def test_overlong_resref_refused():
+    # resref= is GetResRef output: a blueprint resref is
+    # at most 16 chars (the consumer hard-refuses a
+    # longer resref on spawn/give, rgx_bridge_dm.nss,
+    # and the wire resref fields are 16 bytes). It is
+    # not consumed into the result, so a 17+-char value
+    # was crossed by a hunt and dropped silently,
+    # presenting the consumed fields as a complete
+    # witness though no consumer writes that shape.
+    # Refuse an overlong resref wherever it sits, on
+    # every done-form type (a PC/object resref is empty
+    # or a real resref, never overlong); exactly 16
+    # chars, empty on pc=1/object, and absent resref
+    # (older consumers) stay legal.
+    def done(t, tail="", resref="r"):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=x name=\"N\" resref=" + resref +
+                " area=Hall pos=(1,2,3) " + tail + " nth=0")
+    long17 = "a" * 17
+    for row in (done("creature", "hp=5/5 pc=0", long17),
+                done("creature", "hp=5/5 pc=1", long17),
+                done("door", "locked=1 open=0", long17),
+                done("placeable", "locked=1", long17),
+                done("waypoint", "", long17),
+                done("item", "", long17),
+                done("object", "", long17),
+                done("creature", "hp=5/5 pc=0", "a" * 64),
+                "resref=" + long17 + " " +
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", ""),
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", "") + " resref=" + long17):
+        assert p(row) is None, row
+    for row in (done("creature", "hp=5/5 pc=0",
+                     "nw_it_mpotion001"),
+                done("creature", "hp=5/5 pc=1", ""),
+                done("object", "", ""),
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", "")):
+        assert p(row) is not None, row
+    # A long resref= word inside a quoted name is name
+    # text, not a field (masked before the label scans).
+    r = p(done("creature", "hp=5/5 pc=0").replace(
+        "name=\"N\"", "name=\"resref=" + long17 + "\""))
+    assert r is not None and r["oid"] == 0x1A
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1395,4 +1442,5 @@ if __name__ == "__main__":
     test_oid_minus_one_name_shape_empty_area_refused()
     test_label_shaped_words_inside_quoted_name_parse()
     test_equals_in_tag_resref_area_values_refused()
+    test_overlong_resref_refused()
     print("test_bridge_inspect_result_bounds: OK")
