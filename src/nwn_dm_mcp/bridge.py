@@ -647,14 +647,22 @@ def _has_malformed_aux_value(result):
 # nonempty resref= is likewise never GetResRef
 # output, yet it parsed as a complete witness.
 # pc=1 keeps resref= empty (or absent); pc=0 keeps
-# its real resref.
+# its real resref. dm=1 is the same avatar by the
+# other label (GetIsDM): dm=1 with pc= absent and
+# a nonempty resref= still parsed, while dm=1
+# with pc= absent and resref= empty refused -
+# absent resref= was the only legal DM shape.
+# dm=1 keeps resref= empty (or absent) too,
+# wherever the labels sit; dm=1 pc=0 stays refused
+# by the contradiction check above.
 def _has_empty_tag_or_resref(result, type_word):
     if re.search(r"\btag=(?=\s|$)", result):
         return True
     if re.search(r"\bresref=\S{17,}(?=\s|$)", result):
         return True
-    if type_word == "creature" and \
-            re.search(r"\bpc=1(?=\s|$)", result) and \
+    avatar = re.search(r"\b(?:pc|dm)=1(?=\s|$)",
+                       result)
+    if type_word == "creature" and avatar and \
             re.search(r"\bresref=\S", result):
         return True
     if type_word in ("door", "placeable", "waypoint",
@@ -663,7 +671,7 @@ def _has_empty_tag_or_resref(result, type_word):
                          result) is not None
     if type_word == "creature" and \
             re.search(r"\bresref=(?=\s|$)", result) and \
-            not re.search(r"\bpc=1(?=\s|$)", result):
+            not avatar:
         return True
     return False
 
