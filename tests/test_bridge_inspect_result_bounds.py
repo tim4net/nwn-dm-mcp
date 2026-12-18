@@ -826,6 +826,43 @@ def test_result_done_aux_labels_refused_not_dropped():
     assert r["area_tag"] == "name=Bob"
 
 
+def test_colon_aux_labels_refused_not_dropped():
+    # The auxiliary labels in colon spelling (hp:/pc:/
+    # name:/resref:/creatures:) are consumed by no form
+    # at all - the done form writes them with =, the
+    # RESULT form never writes them. Trailing, leading,
+    # or crossed by a hunt they dropped silently on all
+    # three forms, presenting the consumed fields as a
+    # complete witness though the row carries a second
+    # hp/name/etc. in that spelling. Refuse, same as
+    # the other alt-spelling labels.
+    done = ("done: inspect type=creature oid:1a tag=x "
+            "name=Bob area=Hall pos=(1,2,3) hp=5/5 "
+            "pc=0 nth=0")
+    area = "done: inspect type=area oid:1a tag=Hall nth=0"
+    res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
+    for lab in ("hp:9/9", "pc:1", "name:Eve",
+                "resref:commoner003", "creatures:3"):
+        assert p(done + " " + lab) is None
+        assert p(lab + " " + done) is None
+        assert p(area + " " + lab) is None
+        assert p(res + " " + lab) is None
+        assert p(lab + " " + res) is None
+    # Legit rows still parse, including =-spelling
+    # auxiliary labels on the done/area forms and a
+    # RESULT area tag spelling a colon auxiliary label
+    # inside the consumed loc: field.
+    r = p(done)
+    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    r = p("done: inspect type=area oid:1a tag=Hall "
+          "creatures=3 nth=0")
+    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    r = p(res)
+    assert r["oid"] == 0x1A and r["nth"] == 0
+    r = p("oid:1a type:1 loc:hp:1:2:3 nth:0")
+    assert r["area_tag"] == "hp"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -853,4 +890,5 @@ if __name__ == "__main__":
     test_alt_spelling_witness_labels_refused_not_dropped()
     test_area_type_area_pos_tail_without_tag_refused()
     test_result_done_aux_labels_refused_not_dropped()
+    test_colon_aux_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
