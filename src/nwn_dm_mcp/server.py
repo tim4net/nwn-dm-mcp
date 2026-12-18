@@ -814,6 +814,29 @@ def _action_event_lines(snap):
     return lines
 
 
+def _delete_lines(snap):
+    """#281 stealth/search witness: Delete tombstones.
+    A perceiver seat reads stealth lose as a Delete for
+    the stealthed oid (was_present) and reacquire as the
+    entry returning; without the tombstone the popped
+    entry is indistinguishable from never-seen. Total
+    is connection-wide so eviction cannot hide one."""
+    stream = snap.get("stream") or {}
+    deletes = stream.get("object_stream_deletes") or []
+    total = stream.get("object_stream_deletes_total")
+    if not deletes and not total:
+        return []
+    lines = [f"Object-stream Deletes (last "
+             f"{min(len(deletes), 10)} of {total} this "
+             f"connection; disappearance witness - #281):"]
+    for e in deletes[-10:]:
+        lines.append(
+            f"- oid 0x{e['object_id']:08x} "
+            f"was_present={e['was_present']} "
+            f"{e['age_s']} s ago")
+    return lines
+
+
 _REPOSITORY_TAG_LABELS = {
     "C": "container", "R": "inventory",
     "I": "equipped slots", "M": "store",
@@ -970,6 +993,7 @@ def tool_dm_perception(args):
     lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_player_update_lines(snap))
     lines.extend(_action_event_lines(snap))
+    lines.extend(_delete_lines(snap))
     lines.append(
         "Witness note: server texts are the (18, 0x0b) "
         "module/server text channel - on-enter notices, "
@@ -1801,6 +1825,7 @@ def tool_player_perception(args):
     lines.extend(_unparsed_tail_lines(snap))
     lines.extend(_player_update_lines(snap))
     lines.extend(_action_event_lines(snap))
+    lines.extend(_delete_lines(snap))
     lines.extend(_perception_area_directory_lines())
     return _text("\n".join(lines))
 
@@ -2582,6 +2607,34 @@ def tool_player_toggle_mode(args):
             "queue record; toggling again turns it off. ")
     entry_label = ("target-entry" if oid is not None
                    else "own-entry")
+    # Mode-state diff surface (#281): baseline vs after
+    # record bytes, so the on/off diff is readable from
+    # this one result instead of racing the next
+    # movement update through perception.
+    def _entry_s(entry):
+        if not entry:
+            return "absent"
+        mask = entry.get("last_mask")
+        return (f"mask "
+                f"{f'0x{mask:04x}' if mask is not None else '?'} "
+                f"opaque "
+                f"{entry.get('position_opaque_hex') or '-'} "
+                f"ff {entry.get('ff_group_hex') or '-'} "
+                f"record "
+                f"{entry.get('last_record_hex') or '-'}")
+    diff = (f" {entry_label} before: "
+            f"{_entry_s(res.get('entry_before'))}; after: "
+            f"{_entry_s(res.get('entry_after'))}.")
+    appeared = res.get("appeared_object_ids") or []
+    disappeared = res.get("disappeared_object_ids") or []
+    if appeared or disappeared:
+        diff += (
+            " Appeared oids: "
+            + (", ".join(f"0x{o:08x}" for o in appeared)
+               or "none")
+            + "; disappeared oids: "
+            + (", ".join(f"0x{o:08x}" for o in disappeared)
+               or "none") + ".")
     if res["witnessed"]:
         return _text(
             head
@@ -2595,7 +2648,7 @@ def tool_player_toggle_mode(args):
             "unparsed; this is not effect proof, so "
             "confirm the mode effect (combat delta, "
             "perception change, detection) before "
-            "claiming the verb works.")
+            "claiming the verb works." + diff)
     limit = (f" Witness limit: {res['witness_limit']}."
              if res.get("witness_limit") else "")
     return _text(
@@ -2609,7 +2662,7 @@ def tool_player_toggle_mode(args):
         "server-side); a stream delta without a "
         f"{entry_label} refresh is contamination, not "
         "acceptance. Not proof the send was dropped."
-        + limit)
+        + limit + diff)
 
 
 def _named_id(args, key, names, tool):

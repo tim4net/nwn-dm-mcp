@@ -135,9 +135,13 @@ docs/flee-witness.md, live witness owed #279) ·
 save/export (logout only) ·
 tag->oid (authored proven live; inspect-oid regression closed 2026-12-15, pack md5 d2e4e252, row 943 oid:4d92; spawns not tag-inspectable, #90) ·
 combat modes (toggle
-stream-witnessed, state unparsed) · stealth (toggle
-stream-witnessed) · search mode (detect toggle witnessed; UseSkill
-search silent) · knockdown/disarm (refusal-path only) · taunt
+stream-witnessed, state unparsed, diff surface pinned
+docs/mode-toggle-witness.md, effect witness owed #281) ·
+stealth (toggle stream-witnessed, Delete-tombstone
+perceiver surface pinned, lose/reacquire owed #281) ·
+search mode (detect toggle witnessed; UseSkill
+search silent, detect-is-the-verb contract + negative
+control owed #281) · knockdown/disarm (refusal-path only) · taunt
 (refusal feedback only) · pick pocket (queue witness + feedback 150 detected, no transfer yet, #105) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
 
 ## MISSING (2)
