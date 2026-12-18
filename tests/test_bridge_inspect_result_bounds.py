@@ -111,9 +111,10 @@ def test_result_scan_is_bounded():
     assert len(row) <= 8192 and p(row)["oid"] == 0x1A
     assert p("oid:1a nth:0 " + "x" * 9000) is None
     assert p("x" * 9000 + " oid:1a nth:0") is None
-    # A long-but-legal done row (long name=) still parses.
-    r = p("done: inspect type=creature oid:1a tag=x name=" +
-          "n" * 1000 + " area=A pos=(1,2,3) nth=2")
+    # A long-but-legal done row (max-length quoted
+    # name=, QuoteName caps at 64) still parses.
+    r = p("done: inspect type=creature oid:1a tag=x name=\"" +
+          "n" * 64 + "\" area=A pos=(1,2,3) nth=2")
     assert r["oid"] == 0x1A and r["nth"] == 2
 
 
@@ -321,7 +322,7 @@ def test_done_area_hunt_does_not_skip_first_label():
     # Single area label with fields before it (the
     # documented tag/name/resref run) still parses.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob resref=commoner003 area=Hall "
+          "name=\"Bob\" resref=commoner003 area=Hall "
           "pos=(1,2,3) nth=0")
     assert r["area_tag"] == "Hall" and r["nth"] == 0
 
@@ -352,7 +353,7 @@ def test_done_hunts_do_not_cross_oid_label():
     # Single oid in its slot, and absent oid (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) nth=0")
+          "name=\"Bob\" area=A pos=(1,2,3) nth=0")
     assert r["oid"] == 0x1A and r["nth"] == 0
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
@@ -421,7 +422,7 @@ def test_done_duplicate_fields_refused_not_first_wins():
     # Single labels, trailing non-identity fields, and
     # absent nth (older consumers) still parse.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
     assert r["area_tag"] == "A" and r["nth"] == 0
     assert r["position"] == (1.0, 2.0, 3.0)
@@ -468,11 +469,11 @@ def test_done_nth_before_area_refused_not_dropped():
     assert p("done: inspect type=creature oid:1a tag=x "
              "nth=3 area=A pos=(1,2,3)") is None
     assert p("done: inspect type=creature oid:1a tag=x "
-             "name=Bob nth=3 area=A pos=(1,2,3)") is None
+             "name=\"Bob\" nth=3 area=A pos=(1,2,3)") is None
     # nth in its documented slot, and absent nth (older
     # consumers), still parse.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=3")
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=3")
     assert r["nth"] == 3 and r["area_tag"] == "A"
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) hp=5/5")
@@ -507,7 +508,7 @@ def test_done_oid_outside_match_span_refused():
     # Single oid in its slot, and absent oid (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
     assert r["oid"] == 0x1A and r["nth"] == 0
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
@@ -541,7 +542,7 @@ def test_done_nth_outside_match_span_refused():
     # Single nth in its slot, and absent nth (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
     assert r["oid"] == 0x1A and r["nth"] == 0
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
@@ -681,7 +682,7 @@ def test_cross_form_type_loc_done_labels_refused():
     # and a RESULT area tag spelling a label inside
     # the consumed span (loc:type:...) stays legal.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
     assert r["type"] == "creature" and r["area_tag"] == "A"
     r = p("done: inspect type=area oid:1a tag=A nth=0")
@@ -739,7 +740,7 @@ def test_alt_spelling_witness_labels_refused_not_dropped():
     # RESULT area tag spelling one of these labels
     # inside the consumed loc: field stays legal.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
     assert r["oid"] == 0x1A and r["area_tag"] == "A"
     r = p("done: inspect type=area oid:1a tag=A nth=0")
@@ -778,7 +779,7 @@ def test_area_type_area_pos_tail_without_tag_refused():
     assert p("done: inspect type=area "
              "area=Foo pos=(1,2,3)") is None
     assert p("done: inspect type=area oid:1a "
-             "name=Foo area=Foo pos=(1,2,3) "
+             "name=\"Foo\" area=Foo pos=(1,2,3) "
              "creatures=3 nth=0") is None
     # Legit area rows, and creature rows carrying
     # their documented area=/pos=, still parse.
@@ -803,7 +804,7 @@ def test_result_done_aux_labels_refused_not_dropped():
     # field was misattributed, but the partial witness
     # hid the cross-form row - refuse it, same as the
     # other done-form labels on RESULT rows.
-    for lab in ("hp=5/5", "pc=1", "name=Bob",
+    for lab in ("hp=5/5", "pc=1", "name=\"Bob\"",
                 "resref=commoner003", "creatures=3"):
         assert p("RESULT:oid:1a type:1 loc:Hall:1:2:3 "
                  "nth:0 " + lab) is None
@@ -815,7 +816,7 @@ def test_result_done_aux_labels_refused_not_dropped():
     # RESULT area tag spelling an auxiliary label
     # inside the consumed loc: field stays legal.
     r = p("done: inspect type=creature oid:1a tag=x "
-          "name=Bob resref=commoner003 area=Hall "
+          "name=\"Bob\" resref=commoner003 area=Hall "
           "pos=(1,2,3) hp=5/5 pc=0 nth=0")
     assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
     r = p("done: inspect type=area oid:1a tag=Hall "
@@ -840,7 +841,7 @@ def test_colon_aux_labels_refused_not_dropped():
     # hp/name/etc. in that spelling. Refuse, same as
     # the other alt-spelling labels.
     done = ("done: inspect type=creature oid:1a tag=x "
-            "name=Bob area=Hall pos=(1,2,3) hp=5/5 "
+            "name=\"Bob\" area=Hall pos=(1,2,3) hp=5/5 "
             "pc=0 nth=0")
     area = "done: inspect type=area oid:1a tag=Hall nth=0"
     res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
@@ -879,11 +880,11 @@ def test_duplicate_aux_and_area_hp_pc_refused():
     # the span) and dropped. Refuse both, same as
     # the other duplicate / cross-form labels.
     done = ("done: inspect type=creature oid:1a tag=x "
-            "name=Bob resref=commoner003 area=Hall "
+            "name=\"Bob\" resref=commoner003 area=Hall "
             "pos=(1,2,3) hp=5/5 pc=0 nth=0")
     area = ("done: inspect type=area oid:1a tag=Hall "
             "creatures=3 nth=0")
-    for lab in ("hp=9/9", "pc=1", "name=Eve",
+    for lab in ("hp=9/9", "pc=1", "name=\"Eve\"",
                 "resref=commoner004"):
         assert p(done + " " + lab) is None
         assert p(lab + " " + done) is None
@@ -917,15 +918,15 @@ def test_cross_form_aux_labels_refused_not_dropped():
     # way. Refuse all of it; name= on an area row
     # is legit consumer output and stays legal.
     done = ("done: inspect type=creature oid:1a tag=x "
-            "name=Bob resref=commoner003 area=Hall "
+            "name=\"Bob\" resref=commoner003 area=Hall "
             "pos=(1,2,3) hp=5/5 pc=0 nth=0")
     area = ("done: inspect type=area oid:1a tag=Hall "
-            "name=Hall creatures=3 placeables=5 nth=0")
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
     for lab in ("creatures=3", "placeables=5"):
         assert p(done + " " + lab) is None
         assert p(lab + " " + done) is None
         assert p("done: inspect type=door oid:1a tag=d "
-                 "name=Door resref=nw_door area=Hall "
+                 "name=\"Door\" resref=nw_door area=Hall "
                  "pos=(1,2,3) locked=1 open=0 " + lab +
                  " nth=0") is None
     for lab in ("resref=hall001",):
@@ -962,7 +963,7 @@ def test_type_conditional_labels_refused_not_dropped():
     # stay legal.
     def done(t, tail):
         return ("done: inspect type=" + t +
-                " oid:1a tag=x name=N resref=r "
+                " oid:1a tag=x name=\"N\" resref=r "
                 "area=Hall pos=(1,2,3) " + tail +
                 " nth=0")
     creature = done("creature",
@@ -970,7 +971,7 @@ def test_type_conditional_labels_refused_not_dropped():
     door = done("door", "locked=1 open=0")
     placeable = done("placeable", "locked=1")
     area = ("done: inspect type=area oid:1a tag=Hall "
-            "name=Hall creatures=3 placeables=5 nth=0")
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
     res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
     for row in (
             done("creature",
@@ -1019,7 +1020,7 @@ def test_hp_pc_creature_only_labels_refused_not_dropped():
     # creature singles stay legal.
     def done(t, tail):
         return ("done: inspect type=" + t +
-                " oid:1a tag=x name=N resref=r "
+                " oid:1a tag=x name=\"N\" resref=r "
                 "area=Hall pos=(1,2,3) " + tail +
                 " nth=0")
     door = done("door", "locked=1 open=0")
@@ -1060,11 +1061,11 @@ def test_unknown_type_and_malformed_aux_values_refused():
     # absent labels (older consumers) stay legal.
     def done(t, tail):
         return ("done: inspect type=" + t +
-                " oid:1a tag=x name=N resref=r "
+                " oid:1a tag=x name=\"N\" resref=r "
                 "area=Hall pos=(1,2,3) " + tail +
                 " nth=0")
     area = ("done: inspect type=area oid:1a tag=Hall "
-            "name=Hall creatures=3 placeables=5 nth=0")
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
     creature = done("creature",
                     "hp=5/5 pc=0 dm=0 frozen=0")
     for row in (done("banana", ""),
@@ -1115,11 +1116,11 @@ def test_aux_int_values_must_fit_int32():
     # area counts; int32-edge values stay legal.
     def done(t, tail):
         return ("done: inspect type=" + t +
-                " oid:1a tag=x name=N resref=r "
+                " oid:1a tag=x name=\"N\" resref=r "
                 "area=Hall pos=(1,2,3) " + tail +
                 " nth=0")
     area = ("done: inspect type=area oid:1a tag=Hall "
-            "name=Hall creatures=3 placeables=5 nth=0")
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
     for row in (done("creature", "hp=9999999999/5 pc=0"),
                 done("creature", "hp=5/9999999999 pc=0"),
                 done("creature", "hp=-9999999999/5 pc=0"),
@@ -1152,11 +1153,11 @@ def test_result_type_oid_sentinel_empty_tag_resref_refused():
     # no resref, and that row stays legal.
     def done(t, tail, tag="x", resref="r"):
         return ("done: inspect type=" + t +
-                " oid:1a tag=" + tag + " name=N resref=" +
+                " oid:1a tag=" + tag + " name=\"N\" resref=" +
                 resref + " area=Hall pos=(1,2,3) " + tail +
                 " nth=0")
     area = ("done: inspect type=area oid:1a tag=Hall "
-            "name=Hall creatures=3 placeables=5 nth=0")
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
     for row in ("oid:1a type:0 loc:Hall:1:2:3 nth:0",
                 "oid:1a type:3 loc:Hall:1:2:3 nth:0",
                 "oid:1a type:5 loc:Hall:1:2:3 nth:0",
@@ -1201,6 +1202,68 @@ def test_result_type_oid_sentinel_empty_tag_resref_refused():
         assert p(row) is not None, row
 
 
+def test_oid_minus_one_name_shape_empty_area_refused():
+    # oid:ffffffff is the -1 OBJECT_INVALID form
+    # (protocol.py: -1 is the OBJECT_INVALID form), but
+    # only 0 / 7f000000 were refused, so it presented
+    # as a live object in every form. name= is
+    # QuoteName output (rgx_bridge_dm.nss): always
+    # double-quoted, embedded quotes stripped, capped
+    # at 64 chars - empty name=, unquoted name="Bob", an
+    # unterminated quote, quote-junk, and an over-cap
+    # quoted name are never legal output, though all
+    # parsed. Empty area= / loc:: presented a position
+    # with area_tag None for in-world types
+    # (creature/door/placeable/waypoint always sit in
+    # a tagged area); item/object rows keep the
+    # empty-area shape (inventory/store fallback).
+    # Label-shaped tag values (tag=hp=5/5, tag=area=X,
+    # tag=nth=3, tag=oid:2b) already refuse via the
+    # duplicate/unconsumed label checks.
+    def done(t, tail, name='"N"', area="Hall", oid="1a"):
+        return ("done: inspect type=" + t + " oid:" + oid +
+                " tag=x name=" + name + " resref=r area=" +
+                area + " pos=(1,2,3) " + tail + " nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=\"Hall\" creatures=3 placeables=5 nth=0")
+    for row in ("oid:ffffffff type:1 loc:Hall:1:2:3 nth:0",
+                "oid:FFFFFFFF type:1 loc:Hall:1:2:3 nth:0",
+                done("creature", "hp=5/5 pc=0",
+                     oid="ffffffff"),
+                area.replace("oid:1a", "oid:ffffffff"),
+                done("creature", "hp=5/5 pc=0", name=""),
+                done("creature", "hp=5/5 pc=0", name="Bob"),
+                done("creature", "hp=5/5 pc=0",
+                     name='"Maria'),
+                done("creature", "hp=5/5 pc=0",
+                     name='"Maria"junk'),
+                done("creature", "hp=5/5 pc=0",
+                     name='"' + "n" * 65 + '"'),
+                area.replace('name="Hall"', "name="),
+                area.replace('name="Hall"', "name=Hall"),
+                done("creature", "hp=5/5 pc=0", area=""),
+                done("door", "locked=1 open=0", area=""),
+                done("placeable", "locked=1", area=""),
+                done("waypoint", "", area=""),
+                "oid:1a type:1 loc::1:2:3 nth:0",
+                "oid:1a type:8 loc::1:2:3 nth:0",
+                "oid:1a type:64 loc::1:2:3 nth:0",
+                "oid:1a type:32 loc::1:2:3 nth:0"):
+        assert p(row) is None, row
+    for row in (done("creature", "hp=5/5 pc=0", name='""'),
+                done("creature", "hp=5/5 pc=0",
+                     name='"Maria del Mar"'),
+                done("creature", "hp=5/5 pc=0",
+                     name='"' + "n" * 64 + '"'),
+                done("item", "", area=""),
+                done("object", "", area=""),
+                "oid:1a type:2 loc::1:2:3 nth:0",
+                "oid:1a loc::1:2:3 nth:0",
+                "oid:fffffffe type:1 loc:Hall:1:2:3 nth:0",
+                area):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1236,4 +1299,5 @@ if __name__ == "__main__":
     test_unknown_type_and_malformed_aux_values_refused()
     test_aux_int_values_must_fit_int32()
     test_result_type_oid_sentinel_empty_tag_resref_refused()
+    test_oid_minus_one_name_shape_empty_area_refused()
     print("test_bridge_inspect_result_bounds: OK")

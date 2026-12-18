@@ -293,11 +293,12 @@ def _bounded_result_type(text):
 # oid is the identity handed to attack/use/cast
 # verbs, so a sentinel must not present as a live
 # object: oid:0 and oid:7f000000 (OBJECT_INVALID)
-# parsed in every form. The consumer writes
-# ObjectToString of a valid object or area only, so
-# neither value is legal output; an absent oid
-# (older consumers) still yields None.
-_OID_SENTINELS = (0, 0x7F000000)
+# parsed in every form, and oid:ffffffff - the -1
+# OBJECT_INVALID form (protocol.py) - still did.
+# The consumer writes ObjectToString of a valid
+# object or area only, so none is legal output; an
+# absent oid (older consumers) still yields None.
+_OID_SENTINELS = (0, 0x7F000000, 0xFFFFFFFF)
 
 
 def _bounded_oid(text):
@@ -613,6 +614,49 @@ def _has_empty_tag_or_resref(result, type_word):
     return False
 
 
+# name= is QuoteName(GetName(...)) output
+# (rgx_bridge_dm.nss, both forms): always
+# double-quoted, embedded quotes stripped, capped
+# at 64 chars inside the quotes. It is not consumed
+# into the result, so an empty name=, an unquoted
+# name=Bob, an unterminated quote, quote-junk, or
+# an over-cap quoted name was crossed by a hunt and
+# dropped silently, presenting the consumed fields
+# as a complete witness though no consumer writes
+# that shape. A present name= must be exactly the
+# QuoteName shape (name="" stays legal: an unnamed
+# object); absent name= (older consumers) stays
+# legal. A label-shaped word inside a quoted name
+# still refuses via the duplicate-label checks -
+# a false refusal, not a silent drop.
+def _has_malformed_name(result):
+    seen = len(re.findall(r"\bname=", result))
+    if not seen:
+        return False
+    valid = len(re.findall(
+        r"\bname=\"[^\"]{0,64}\"(?=\s|$)", result))
+    return valid != seen
+
+
+# area= is GetTag(GetArea(oObj)): an in-world
+# creature/door/placeable/waypoint always sits in
+# a tagged area, so an empty area= presented a
+# position with area_tag None - a place the row
+# never named. item/object rows keep the empty
+# shape (an inventory/store object may have no
+# area), mirroring the resref carve-out above.
+# The RESULT-form loc:: is the same: refuse the
+# empty area segment for the in-world type bits
+# (creature 1, waypoint 32, placeable 64, door 8);
+# item/absent type keeps the omission shape.
+def _has_empty_area(result, type_word):
+    if type_word not in ("creature", "door",
+                         "placeable", "waypoint"):
+        return False
+    return re.search(r"\barea=(?=\s|$)",
+                     result) is not None
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -628,6 +672,9 @@ def _parse_inspect_result_str(result):
                            or _has_done_form_wrong_type_label(
                                result, m2.group("type"))
                            or _has_empty_tag_or_resref(
+                               result, m2.group("type"))
+                           or _has_malformed_name(result)
+                           or _has_empty_area(
                                result, m2.group("type"))
                            # type=area is the area form,
                            # which names itself with tag=
@@ -666,6 +713,7 @@ def _parse_inspect_result_str(result):
     if m3 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m3)
                            or _has_malformed_aux_value(result)
+                           or _has_malformed_name(result)
                            or _has_area_form_position_label(result)):
         return None
     if m3 is not None:
@@ -756,10 +804,16 @@ def _parse_inspect_result_str(result):
         pos = (_bounded_coord(m.group("x")),
                _bounded_coord(m.group("y")),
                _bounded_coord(m.group("z")))
+    type_value = (_bounded_result_type(m.group("type"))
+                  if m.group("type") is not None else None)
+    if m.group("area") == "" and type_value in (1, 8, 32, 64):
+        # loc:: empty area segment on an in-world
+        # type: position with no area named (see
+        # _has_empty_area).
+        return None
     return {
         "oid": _bounded_oid(m.group("oid")),
-        "type": (_bounded_result_type(m.group("type"))
-                 if m.group("type") is not None else None),
+        "type": type_value,
         "area_tag": _bounded_area_tag(m.group("area")),
         "position": pos,
         "nth": (_bounded_int(m.group("nth"), 10, 10, 0, _INT32_MAX)
