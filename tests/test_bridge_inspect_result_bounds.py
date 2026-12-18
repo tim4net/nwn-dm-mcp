@@ -812,9 +812,7 @@ def test_result_done_aux_labels_refused_not_dropped():
                  "nth:0") is None
         assert p("oid:1a " + lab) is None
     # Legit done rows carrying their auxiliary labels
-    # still parse, as do plain RESULT rows, and a
-    # RESULT area tag spelling an auxiliary label
-    # inside the consumed loc: field stays legal.
+    # still parse, as do plain RESULT rows.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" resref=commoner003 area=Hall "
           "pos=(1,2,3) hp=5/5 pc=0 nth=0")
@@ -824,10 +822,13 @@ def test_result_done_aux_labels_refused_not_dropped():
     assert r["type"] == "area" and r["area_tag"] == "Hall"
     r = p("oid:1a type:1 loc:Hall:1:2:3 nth:0")
     assert r["oid"] == 0x1A and r["nth"] == 0
-    r = p("oid:1a type:1 loc:hp=5:1:2:3 nth:0")
-    assert r["area_tag"] == "hp=5"
-    r = p("oid:1a type:1 loc:name=Bob:1:2:3 nth:0")
-    assert r["area_tag"] == "name=Bob"
+    # A loc: area segment spelling a label contains
+    # "=", which no NWN tag does: refused now (see
+    # test_equals_in_tag_resref_area_values_refused),
+    # superseding the earlier inside-span exemption
+    # for this shape.
+    assert p("oid:1a type:1 loc:hp=5:1:2:3 nth:0") is None
+    assert p("oid:1a type:1 loc:name=Bob:1:2:3 nth:0") is None
 
 
 def test_colon_aux_labels_refused_not_dropped():
@@ -1319,6 +1320,43 @@ def test_label_shaped_words_inside_quoted_name_parse():
     assert p(done('"' + "n" * 60 + " hp=9/9\"")) is None
 
 
+def test_equals_in_tag_resref_area_values_refused():
+    # tag=/resref=/area= are GetTag/GetResRef output
+    # (rgx_bridge_dm.nss InspectObject): NWN tags and
+    # resrefs are toolset identifiers and never contain
+    # "=". Only the empty value was refused, so tag=a=b
+    # parsed as a complete witness (and on the area form
+    # / done area= / RESULT loc: it rode into area_tag
+    # as "a=b"); tag=locked=1 refused only incidentally
+    # via the wrong-type locked= scan. A present
+    # tag/resref/area value containing "=" refuses the
+    # row, wherever it sits; legit identifiers and a
+    # label-shaped quoted name stay legal.
+    def done(tag="Bob", resref="bob001", area="Hall"):
+        return ("done: inspect type=creature oid:1a tag="
+                + tag + " name=\"Bob\" resref=" + resref
+                + " area=" + area
+                + " pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    for row in (done(tag="a=b"), done(tag="=Bob"),
+                done(tag="Bob="), done(tag="="),
+                done(resref="a=b"), done(resref="=bob001"),
+                done(area="a=b"), done(area="Hall="),
+                "done: inspect type=area oid:1a tag=a=b "
+                "name=\"Hall\" creatures=3 placeables=5 nth=0",
+                "done: inspect type=area oid:1a tag==Hall nth=0",
+                "oid:1a type:1 loc:a=b:1:2:3 nth:0",
+                "oid:1a type:1 loc:=Hall:1:2:3 nth:0",
+                done() + " tag=a=b"):
+        assert p(row) is None, row
+    for row in (done(), done(tag="Bob_2", area="Hall_1"),
+                "done: inspect type=area oid:1a tag=Hall "
+                "name=\"Hall\" creatures=3 placeables=5 nth=0",
+                "oid:1a type:1 loc:Hall:1:2:3 nth:0",
+                done().replace('name="Bob"',
+                               'name="tag=a=b"')):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1356,4 +1394,5 @@ if __name__ == "__main__":
     test_result_type_oid_sentinel_empty_tag_resref_refused()
     test_oid_minus_one_name_shape_empty_area_refused()
     test_label_shaped_words_inside_quoted_name_parse()
+    test_equals_in_tag_resref_area_values_refused()
     print("test_bridge_inspect_result_bounds: OK")
