@@ -3957,16 +3957,16 @@ def tool_player_quickchat(args):
     return _text(
         "QuickChat queued on the player session (wire "
         "message 22/0, voice_id %d, sent on the next "
-        "hold-loop tick). Desk-built per "
-        "docs/quickchat-builder-spec.md, NOT "
-        "live-verified: WORD == VOICE_CHAT_* index and "
-        "the trailing-byte body form are BUILDER-VERIFY "
-        "until an observer seat witnesses a quickchat "
-        "bark entry in player_chat naming this seat "
-        "(server -> client (22, 0), #129 Leg B re-pin "
-        "2026-12-16; not (9, 7), not talk text). "
+        "hold-loop tick). Live-verified 2026-12-16 "
+        "(#129 Leg B): observer player_chat recorded "
+        "quickchat bark entries naming the actor for "
+        "voice_id 34 and 7, so the trailing-byte body "
+        "form and WORD == VOICE_CHAT_* index hold for "
+        "those ids; other ids stay table candidates "
+        "until witnessed. Bark surface is server -> "
+        "client (22, 0), not (9, 7), not talk text. "
         "No sit claim - sit is the "
-        "player_use placeable leg." % voice_id)
+        "player_use placeable leg (#278)." % voice_id)
 
 
 def tool_player_follow(args):
@@ -6299,12 +6299,12 @@ TOOLS = [
                        "thanks, goodbye, bored, rest, "
                        "stop, follow, group, flee, "
                        "attack, help, healme, hold, "
-                       "guardme). Desk-built, NOT "
-                       "live-verified: id mapping and "
-                       "body form are BUILDER-VERIFY "
-                       "pending an observer witness "
-                       "(#129 Leg B). Requires the "
-                       "player session in-world.",
+                       "guardme). Live-verified "
+                       "2026-12-16 for voice_id 34 and 7 "
+                       "(#129 Leg B observer bark); "
+                       "other ids are table candidates. "
+                       "No sit claim (#278). Requires "
+                       "the player session in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {
