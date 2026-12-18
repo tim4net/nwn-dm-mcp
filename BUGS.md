@@ -137,6 +137,12 @@ GAP = not built / not deployed.
     the .bic LvlStatList) with NO (1D,01) confirmation frame observed on
     the protocol wire in either proven run. `level_up()` reports
     confirmation success / failure / None; no-verdict ≠ failure.
+    Desk pin (#19): a (1D,02) during the Begin wait is the
+    CanLevelUp()-false denial (phase begin, no submission), only
+    post-submission minors judge the submission (first wins),
+    `applied` is always None, and the tool text carries the
+    no-verdict honesty guard. Recipe + live legs owed:
+    docs/levelup-confirmation-witness.md.
     Residual anomaly: Glimmer's 72-byte Wizard capture carries one extra
     0x00 at body offset 9 vs the shipped builder; a fresh capture next
     time Lueur levels would settle it (soft ask, non-blocking).
