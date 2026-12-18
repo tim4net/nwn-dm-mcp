@@ -164,6 +164,12 @@ class EventSink:
         # Memory mode / test mirror, bounded to the recent
         # tail; seq/emitted still count every event.
         self._events = deque(maxlen=MAX_MEMORY_EVENTS)
+        # True when an existing file does not end in a
+        # newline (crash mid-write, or complete JSON missing
+        # only its terminator): the first emit must write a
+        # separator first or it fuses onto that tail line
+        # and both events are lost to JSONL readers (#258).
+        self._needs_separator = False
         if self.path:
             try:
                 os.makedirs(os.path.dirname(self.path) or ".",
@@ -171,6 +177,11 @@ class EventSink:
                 if os.path.exists(self.path):
                     with open(self.path, "rb") as f:
                         self._seq = sum(1 for _ in f)
+                        f.seek(0, os.SEEK_END)
+                        if f.tell() > 0:
+                            f.seek(-1, os.SEEK_END)
+                            self._needs_separator = \
+                                f.read(1) != b"\n"
             except OSError:
                 # Unwritable path: emit() will count drops;
                 # construction must not fail the session.
@@ -182,25 +193,41 @@ class EventSink:
         `ts` lets the caller stamp the frame-parse time
         instead of the emit time."""
         with self._lock:
-            self._seq += 1
             stamped = dict(event)
-            stamped["seq"] = self._seq
+            stamped["seq"] = self._seq + 1
             stamped["ts"] = round(ts if ts is not None
                                   else time.time(), 3)
+            # Serialize before consuming the seq or entering
+            # the mirror: a non-serializable field raises
+            # TypeError from json.dumps, which must be a
+            # counted drop per the never-raises contract,
+            # not an escape that burns a seq (later reused
+            # after restart) and strands a phantom mirror
+            # entry the file never saw (#260). Memory mode
+            # validates too, so the mirror always dumps.
+            try:
+                line = json.dumps(stamped)
+            except (TypeError, ValueError):
+                self.dropped += 1
+                return None
+            if self.path:
+                try:
+                    with open(self.path, "a") as f:
+                        if self._needs_separator:
+                            f.write("\n")
+                        f.write(line + "\n")
+                        f.flush()
+                    self._needs_separator = False
+                except (OSError, ValueError):
+                    self.dropped += 1
+                    return None
+            self._seq += 1
             if len(self._events) == MAX_MEMORY_EVENTS:
                 # The append below evicts the oldest mirror
                 # entry; count it so the roll is observable
                 # instead of silent (#107).
                 self.evicted += 1
             self._events.append(stamped)
-            if self.path:
-                try:
-                    with open(self.path, "a") as f:
-                        f.write(json.dumps(stamped) + "\n")
-                        f.flush()
-                except (OSError, ValueError):
-                    self.dropped += 1
-                    return None
             self.emitted += 1
             return stamped
 
