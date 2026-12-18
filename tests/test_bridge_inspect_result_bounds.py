@@ -1661,6 +1661,57 @@ def test_dm_with_nonempty_resref_refused():
         assert p(row) is not None, row
 
 
+def test_uppercase_resref_refused():
+    # resref= is GetResRef output: a blueprint resref
+    # is lowercase [a-z0-9_], at most 16 chars - the
+    # lowercase-only half of the tag-like pair. The
+    # shared tag/resref/area charset allowed A-Z, so
+    # resref=Commoner003 parsed as a complete witness
+    # though GetResRef never writes an uppercase
+    # letter. Refuse an uppercase resref wherever it
+    # sits, on every done-form type; lowercase and
+    # exactly-16 resrefs, empty on pc=1/object,
+    # absent resref (older consumers), mixed-case
+    # tag=/area=, and the same word inside a quoted
+    # name stay legal.
+    def done(t, tail="", resref="r", name='"N"'):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=Bob_2 name=" + name +
+                " resref=" + resref +
+                " area=TheReachingWoodsSouth"
+                " pos=(1,2,3) " + tail + " nth=0")
+    for row in (done("creature", "hp=5/5 pc=0",
+                     "Commoner003"),
+                done("creature", "hp=5/5 pc=0",
+                     "COMMONER003"),
+                done("creature", "hp=5/5 pc=0",
+                     "commoner00A"),
+                done("door", "locked=1 open=0",
+                     "NW_Door"),
+                done("placeable", "locked=1", "Hall001"),
+                done("waypoint", "", "Wp001"),
+                done("item", "", "NW_IT_MPOTION001"),
+                done("object", "", "Store001"),
+                "resref=Commoner003 " +
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", ""),
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", "") +
+                " resref=Commoner003"):
+        assert p(row) is None, row
+    for row in (done("creature", "hp=5/5 pc=0",
+                     "commoner003"),
+                done("creature", "hp=5/5 pc=0",
+                     "nw_it_mpotion001"),
+                done("creature", "hp=5/5 pc=1", ""),
+                done("object", "", ""),
+                done("creature", "hp=5/5 pc=0").replace(
+                    "resref=r ", ""),
+                done("creature", "hp=5/5 pc=0",
+                     name='"resref=Commoner003"')):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1706,4 +1757,5 @@ if __name__ == "__main__":
     test_area_counts_over_count_loop_cap_refused()
     test_pc_with_nonempty_resref_refused()
     test_dm_with_nonempty_resref_refused()
+    test_uppercase_resref_refused()
     print("test_bridge_inspect_result_bounds: OK")
