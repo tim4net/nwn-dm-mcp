@@ -1404,6 +1404,58 @@ def test_overlong_resref_refused():
     assert r is not None and r["oid"] == 0x1A
 
 
+def test_tag_like_charset_and_length_refused():
+    # tag=/area=/resref= are GetTag/GetResRef output
+    # (rgx_bridge_dm.nss InspectObject): NWN tags and
+    # resrefs are toolset identifiers, alphanumeric +
+    # underscore, object tags at most 32 chars. Only
+    # empty / "=" / overlong-resref values refused, so
+    # tag=a:b, tag=a/b, tag=a,b and a 33/100-char tag
+    # parsed as a complete witness though no consumer
+    # writes that shape (area=/area-form tag=/RESULT
+    # loc: rode the same values into area_tag). A
+    # present tag/area/resref value outside the
+    # identifier charset, or an object tag over 32
+    # chars, refuses wherever it sits. Area tags keep
+    # the established 64-char cap; exactly-32 object
+    # tags, underscore/digit tags, empty resref on
+    # pc=1, absent labels, and a label-shaped quoted
+    # name stay legal.
+    def done(tag="Bob", resref="bob001", area="Hall"):
+        return ("done: inspect type=creature oid:1a tag="
+                + tag + " name=\"Bob\" resref=" + resref
+                + " area=" + area
+                + " pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    for bad in ("a:b", "a/b", "a,b", "a.b", "a-b",
+                "a+b", "a(b)", "a\"b", "a" * 33,
+                "a" * 100):
+        assert p(done(tag=bad)) is None, bad
+    for row in (done(area="a:b"), done(area="a/b"),
+                done(area="a,b"), done(area="a-b"),
+                done(resref="a:b"), done(resref="a/b"),
+                done(resref="a,b"), done(resref="a-b"),
+                "done: inspect type=area oid:1a tag=a:b "
+                "nth=0",
+                "done: inspect type=area oid:1a tag=a/b "
+                "nth=0",
+                "oid:1a type:1 loc:a/b:1:2:3 nth:0",
+                "oid:1a type:1 loc:a,b:1:2:3 nth:0",
+                "oid:1a type:1 loc:a-b:1:2:3 nth:0",
+                done() + " tag=a:b"):
+        assert p(row) is None, row
+    for row in (done(), done(tag="a" * 32),
+                done(tag="RGX_PC2", area="Hall_1"),
+                done(tag="dmfi_start_door_merchants"),
+                done(area="a" * 64),
+                "done: inspect type=area oid:1a tag="
+                + "a" * 64 + " nth=0",
+                "oid:1a type:1 loc:" + "a" * 64
+                + ":1:2:3 nth:0",
+                done().replace('name="Bob"',
+                               'name="tag=a:b"')):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1443,4 +1495,5 @@ if __name__ == "__main__":
     test_label_shaped_words_inside_quoted_name_parse()
     test_equals_in_tag_resref_area_values_refused()
     test_overlong_resref_refused()
+    test_tag_like_charset_and_length_refused()
     print("test_bridge_inspect_result_bounds: OK")
