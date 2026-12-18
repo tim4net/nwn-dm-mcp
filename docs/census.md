@@ -141,8 +141,10 @@ stealth (toggle stream-witnessed, Delete-tombstone
 perceiver surface pinned, lose/reacquire owed #281) ·
 search mode (detect toggle witnessed; UseSkill
 search silent, detect-is-the-verb contract + negative
-control owed #281) · knockdown/disarm (refusal-path only) · taunt
-(refusal feedback only) · pick pocket (queue witness + feedback 150 detected, no transfer yet, #105) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
+control owed #281) · knockdown/disarm (refusal-path only,
+effect-window surface pinned docs/hostile-feat-skill-witness.md,
+hostile effect witness owed #282) · taunt
+(refusal feedback only, same surface, owed #282) · pick pocket (queue witness + feedback 150 detected, no transfer yet, #105) · identify (lore route live PASS 2026-12-15 seat 8800, row 937 Identified=1; store control owed, #105)
 
 ## MISSING (2)
 Counterspell (builder desk-pinned PR #86, no live effect witness, #114; Lane E blocked wiz account login refused) · traps set/disable (live send silent, kit unconsumed, #115)
