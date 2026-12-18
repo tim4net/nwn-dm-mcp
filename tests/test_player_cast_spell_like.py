@@ -148,9 +148,9 @@ def test_sla_session_queue():
 
 def test_parse_inspect_result():
     r = parse_inspect_result(
-        "RESULT:oid:7fffffff type:5 "
+        "RESULT:oid:7fffffff type:1 "
         "loc:thereachingwoods:28.72:117.74:-0.00 nth:0")
-    assert r["oid"] == 0x7FFFFFFF and r["type"] == 5
+    assert r["oid"] == 0x7FFFFFFF and r["type"] == 1
     assert r["area_tag"] == "thereachingwoods"
     assert r["position"] == (28.72, 117.74, 0.0)
     assert r["nth"] == 0
@@ -198,7 +198,7 @@ def test_resolve_tag_live():
     with tempfile.TemporaryDirectory() as td:
         db = os.path.join(td, "world.db")
         _flip_row(db, "done",
-                  "RESULT:oid:7fffffff type:5 "
+                  "RESULT:oid:7fffffff type:1 "
                   "loc:dmfi_start_area:54.00:34.00:0.00 nth:0")
         out = server.tool_player_resolve_tag(
             {"tag": "RGX_PC2", "bridge_db": db,
