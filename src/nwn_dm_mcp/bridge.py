@@ -323,11 +323,17 @@ def parse_inspect_result(result):
 # one dropped silently wherever it sat, presenting
 # the consumed fields though the row carries two
 # values for one field. Single auxiliary labels
-# stay legal on the form that writes them.
+# stay legal on the form that writes them. The
+# type-conditional labels (dm=/frozen= on
+# creatures, locked=/open= on doors, locked= on
+# placeables) are the same: a second one dropped
+# silently (dm=0 dm=1 presented the consumed
+# fields though the row carries two values).
 _DONE_FIELD_LABELS = ("type=", "tag=", "area=", "pos=",
                       "nth=", "hp=", "pc=", "name=",
                       "resref=", "creatures=",
-                      "placeables=")
+                      "placeables=", "dm=", "frozen=",
+                      "locked=", "open=")
 
 
 def _has_duplicate_done_field(result):
@@ -387,12 +393,15 @@ def _has_unconsumed_slot_label(result, match):
     # colon one dropped silently wherever it sat,
     # presenting the consumed fields though the row
     # carries a second hp/name/etc. Never consumed,
-    # any refuses.
+    # any refuses. The type-conditional labels in
+    # colon spelling (dm:/frozen:/locked:/open:)
+    # dropped the same way, so they refuse too.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
             or _has_unconsumed_label(result, match, "nth=", "nth")
             or re.search(r"\b(?:nth|type|loc|tag|area|pos"
                          r"|hp|pc|name|resref|creatures"
-                         r"|placeables):"
+                         r"|placeables|dm|frozen|locked"
+                         r"|open):"
                          r"|\boid=",
                          result) is not None)
 
@@ -414,9 +423,13 @@ def _has_unconsumed_slot_label(result, match):
 # dropped the same way, so they refuse too.
 # resref= is the same: an object field the area
 # form never writes (area rows carry name=/
-# creatures=/placeables=; name= stays legal).
+# creatures=/placeables=; name= stays legal). The
+# type-conditional labels (dm=/frozen=/locked=/
+# open=) are object fields the area form never
+# writes either, and dropped the same way.
 def _has_area_form_position_label(result):
-    return re.search(r"\b(?:area|pos|hp|pc|resref)=",
+    return re.search(r"\b(?:area|pos|hp|pc|resref|dm"
+                     r"|frozen|locked|open)=",
                      result) is not None
 
 
@@ -433,6 +446,33 @@ def _has_done_form_area_count_label(result):
                      result) is not None
 
 
+# dm=/frozen=/locked=/open= are type-conditional:
+# the consumer writes dm=/frozen= only on
+# creatures, locked=/open= only on doors, and
+# locked= only on placeables (waypoint/item/
+# object rows carry none). On any other type one
+# was crossed by a hunt (or sat before the done
+# marker / past nth=) and dropped silently,
+# presenting the consumed fields as a complete
+# witness though the row carries a field its type
+# never writes. Refuse the wrong-type labels,
+# wherever they sit; the right-type singles stay
+# legal.
+_TYPE_CONDITIONAL_LABELS = {
+    "creature": ("locked", "open"),
+    "door": ("dm", "frozen"),
+    "placeable": ("dm", "frozen", "open"),
+}
+
+
+def _has_done_form_wrong_type_label(result, type_word):
+    refused = _TYPE_CONDITIONAL_LABELS.get(
+        type_word, ("dm", "frozen", "locked", "open"))
+    return re.search(
+        r"\b(?:" + "|".join(refused) + r")=",
+        result) is not None
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -444,6 +484,8 @@ def _parse_inspect_result_str(result):
     if m2 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m2)
                            or _has_done_form_area_count_label(result)
+                           or _has_done_form_wrong_type_label(
+                               result, m2.group("type"))
                            # type=area is the area form,
                            # which names itself with tag=
                            # and carries no position. A
@@ -547,13 +589,18 @@ def _parse_inspect_result_str(result):
     # the same way
     # outside the span - consumed by no form at all -
     # so they refuse too, with the same inside-span
-    # area-tag exemption.
+    # area-tag exemption. The type-conditional
+    # labels (dm=/frozen=/locked=/open=, and their
+    # colon spellings) are done-form fields no
+    # RESULT consumer writes, and dropped the same
+    # way outside the span, so they refuse too.
     outside = result[:m.start()] + result[m.end():]
     if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos"
                  r"|hp|pc|name|resref|creatures"
-                 r"|placeables):"
+                 r"|placeables|dm|frozen|locked|open):"
                  r"|\b(?:oid|type|tag|area|pos|nth|hp|pc"
-                 r"|name|resref|creatures|placeables)=",
+                 r"|name|resref|creatures|placeables|dm"
+                 r"|frozen|locked|open)=",
                  outside):
         return None
     pos = None
