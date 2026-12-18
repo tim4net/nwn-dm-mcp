@@ -1095,7 +1095,8 @@ def test_unknown_type_and_malformed_aux_values_refused():
         assert p(row) is None, row
     for row in (creature,
                 done("creature",
-                     "hp=-5/10 pc=1 dm=1 frozen=1"),
+                     "hp=-5/10 pc=1 dm=1 frozen=1").replace(
+                         "resref=r", "resref="),
                 done("creature", "hp=0/1 pc=0"),
                 done("door", "locked=1 open=0"),
                 done("placeable", "locked=0"),
@@ -1493,13 +1494,15 @@ def test_dm_pc_contradiction_and_zero_hp_max_refused():
                 creature.replace("hp=5/5 ", "") + " hp=5/0"):
         assert p(row) is None, row
     for row in (creature,
-                done("hp=5/5 pc=1 dm=1 frozen=0"),
+                done("hp=5/5 pc=1 dm=1 frozen=0").replace(
+                    "resref=r", "resref="),
                 done("hp=5/5 dm=1 frozen=0"),
                 done("hp=10/5 pc=0 dm=0"),
                 done("hp=-5/5 pc=0 dm=0"),
                 done("hp=0/5 pc=0 dm=0"),
                 done("hp=5/001 pc=0 dm=0"),
                 done("hp=5/5 pc=1 dm=0").replace(
+                    "resref=r", "resref=").replace(
                     "name=\"N\"",
                     "name=\"dm=1 pc=0 hp=5/0\"")):
         assert p(row) is not None, row
@@ -1570,6 +1573,44 @@ def test_area_counts_over_count_loop_cap_refused():
         assert p(row) is not None, row
 
 
+def test_pc_with_nonempty_resref_refused():
+    # resref= is GetResRef(oObj) and pc= is GetIsPC
+    # (rgx_bridge_dm.nss): a PC/DM avatar has no
+    # blueprint, so its resref is always empty - the
+    # empty-resref carve-out for pc=1 already relies
+    # on that. The converse was not refused: pc=1
+    # (dm=0 or dm=1) with a real resref parsed as a
+    # complete witness though no consumer writes it.
+    # Refuse it; pc=1 with resref= empty (or absent,
+    # older consumers), pc=0 with a real resref, and
+    # the same words inside a quoted name stay legal.
+    def done(tail, resref="r", name='"N"'):
+        return ("done: inspect type=creature oid:1a "
+                "tag=x name=" + name + " resref=" + resref +
+                " area=Hall pos=(1,2,3) " + tail + " nth=0")
+    for row in (done("hp=5/5 pc=1 dm=0 frozen=0",
+                     resref="commoner003"),
+                done("hp=5/5 pc=1 dm=1 frozen=0"),
+                done("hp=5/5 pc=1")):
+        assert p(row) is None, row
+    for row in (done("hp=5/5 pc=1 dm=0 frozen=0",
+                     resref=""),
+                done("hp=5/5 pc=1 dm=1 frozen=0",
+                     resref=""),
+                done("hp=5/5 pc=0 dm=0 frozen=0",
+                     resref="commoner003"),
+                done("hp=5/5 dm=0 frozen=0"),
+                ("done: inspect type=creature oid:1a "
+                 "tag=x name=\"N\" area=Hall pos=(1,2,3) "
+                 "hp=5/5 pc=1 dm=0 frozen=0 nth=0"),
+                done("hp=5/5 pc=1 dm=0 frozen=0",
+                     resref="",
+                     name='"resref=commoner003"'),
+                done("hp=5/5 pc=0 dm=0 frozen=0",
+                     name='"pc=1"')):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1613,4 +1654,5 @@ if __name__ == "__main__":
     test_dm_pc_contradiction_and_zero_hp_max_refused()
     test_area_form_nonzero_nth_refused()
     test_area_counts_over_count_loop_cap_refused()
+    test_pc_with_nonempty_resref_refused()
     print("test_bridge_inspect_result_bounds: OK")

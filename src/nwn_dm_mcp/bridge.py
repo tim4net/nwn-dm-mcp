@@ -642,10 +642,20 @@ def _has_malformed_aux_value(result):
 # wire resref fields are 16 bytes), so a 17+-char
 # value is never GetResRef output - a PC/object
 # resref is empty or a real resref, never overlong.
+# The converse of the pc=1 carve-out was missing:
+# a PC/DM avatar has no blueprint, so pc=1 with a
+# nonempty resref= is likewise never GetResRef
+# output, yet it parsed as a complete witness.
+# pc=1 keeps resref= empty (or absent); pc=0 keeps
+# its real resref.
 def _has_empty_tag_or_resref(result, type_word):
     if re.search(r"\btag=(?=\s|$)", result):
         return True
     if re.search(r"\bresref=\S{17,}(?=\s|$)", result):
+        return True
+    if type_word == "creature" and \
+            re.search(r"\bpc=1(?=\s|$)", result) and \
+            re.search(r"\bresref=\S", result):
         return True
     if type_word in ("door", "placeable", "waypoint",
                      "item"):
