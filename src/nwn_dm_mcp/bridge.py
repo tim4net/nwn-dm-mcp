@@ -353,14 +353,21 @@ def _has_unconsumed_label(result, match, label, group):
 
 
 def _has_unconsumed_slot_label(result, match):
-    # nth: is the RESULT-form spelling; the done/area
-    # forms never consume it, so a cross-form nth:5
-    # label dropped silently to the absent-nth None
-    # shape (or first-wins over a slot nth=0), though
-    # the row carries an index. Any nth: refuses.
+    # nth:/type:/loc: are the RESULT-form spellings;
+    # the done/area forms never consume them, so a
+    # cross-form nth:5 label dropped silently to the
+    # absent-nth None shape (or first-wins over a
+    # slot nth=0), though the row carries an index,
+    # and a cross-form type:2 / loc:B:9:9:9 label was
+    # crossed by a hunt (or sat before the done
+    # marker / past nth=) and dropped, presenting the
+    # done-form type/area/position though the row
+    # carries a second, conflicting type/place. Any
+    # RESULT-spelling witness label refuses.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
             or _has_unconsumed_label(result, match, "nth=", "nth")
-            or re.search(r"\bnth:", result) is not None)
+            or re.search(r"\b(?:nth|type|loc):",
+                         result) is not None)
 
 
 # The area form consumes neither area= nor pos=:
@@ -452,8 +459,16 @@ def _parse_inspect_result_str(result):
     # here: a cross-form nth=5 outside the span dropped
     # silently to the absent-nth None shape (or
     # first-wins over a slot nth:0), so it refuses too.
+    # The other done-form witness labels (type=/tag=/
+    # area=/pos=) had the same hole: trailing or
+    # leading, they sat outside the span and dropped,
+    # presenting the RESULT fields (or oid alone,
+    # type/area/position None) though the row names
+    # another type/object/place. None is ever consumed
+    # here, so any outside the span refuses.
     outside = result[:m.start()] + result[m.end():]
-    if re.search(r"\b(?:oid|type|loc|nth):|\bnth=", outside):
+    if re.search(r"\b(?:oid|type|loc|nth):"
+                 r"|\b(?:type|tag|area|pos|nth)=", outside):
         return None
     pos = None
     if m.group("x") is not None:

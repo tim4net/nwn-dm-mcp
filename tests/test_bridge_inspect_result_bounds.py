@@ -624,6 +624,73 @@ def test_cross_form_nth_label_refused_not_dropped():
     assert r["nth"] is None
 
 
+def test_cross_form_type_loc_done_labels_refused():
+    # type/loc are spelled type:/loc: in the RESULT
+    # form and type=/area=/pos= in the done/area
+    # forms, but only nth got the cross-form guard:
+    # a type:2 or loc:B:9:9:9 label on a done/area
+    # row was crossed by a hunt (or sat before the
+    # done marker / past nth=) and dropped silently,
+    # presenting the done-form type/area/position
+    # though the row carries a second, conflicting
+    # type/place. Mirror image on RESULT rows: a
+    # trailing (or leading) done-form type=/tag=/
+    # area=/pos= label sat outside the match span
+    # and dropped, presenting the RESULT fields (or
+    # oid alone, type/area/position None) though the
+    # row names another type/object/place. Neither
+    # form ever consumes the other spelling, so any
+    # cross-form witness label refuses.
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 type:2") is None
+    assert p("done: inspect type=creature oid:1a "
+             "type:2 tag=x area=A pos=(1,2,3)") is None
+    assert p("type:2 done: inspect type=creature "
+             "oid:1a tag=x area=A pos=(1,2,3)") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 "
+             "loc:B:9:9:9") is None
+    assert p("done: inspect type=creature oid:1a "
+             "loc:B:9:9:9 tag=x area=A "
+             "pos=(1,2,3)") is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) loc:B:9:9:9 "
+             "nth=0") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 type:2") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "type:2 nth=0") is None
+    assert p("done: inspect type=area oid:1a tag=A "
+             "nth=0 loc:B:9:9:9") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "type=door") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "tag=x") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "area=B") is None
+    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "pos=(9,9,9)") is None
+    assert p("type=door oid:1a type:1 nth:0") is None
+    assert p("tag=x oid:1a") is None
+    assert p("oid:1a type=door") is None
+    assert p("oid:1a area=B pos=(9,9,9)") is None
+    # Each form with its own spelling still parses,
+    # and a RESULT area tag spelling a label inside
+    # the consumed span (loc:type:...) stays legal.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=Bob area=A pos=(1,2,3) hp=5/5 pc=0 "
+          "nth=0")
+    assert r["type"] == "creature" and r["area_tag"] == "A"
+    r = p("done: inspect type=area oid:1a tag=A nth=0")
+    assert r["type"] == "area" and r["position"] is None
+    r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
+    assert r["type"] == 1 and r["area_tag"] == "A"
+    r = p("oid:1a type:1 loc:type:1:2:3 nth:0")
+    assert r["area_tag"] == "type"
+    r = p("oid:1a loc:loc:1:2:3")
+    assert r["area_tag"] == "loc"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -647,4 +714,5 @@ if __name__ == "__main__":
     test_done_nth_outside_match_span_refused()
     test_area_form_area_pos_labels_refused_not_dropped()
     test_cross_form_nth_label_refused_not_dropped()
+    test_cross_form_type_loc_done_labels_refused()
     print("test_bridge_inspect_result_bounds: OK")
