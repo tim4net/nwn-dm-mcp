@@ -457,17 +457,22 @@ def _has_done_form_area_count_label(result):
 # witness though the row carries a field its type
 # never writes. Refuse the wrong-type labels,
 # wherever they sit; the right-type singles stay
-# legal.
+# legal. hp=/pc= are the same: creature vitals
+# written only in the consumer's creature branch
+# (with dm=/frozen=), so on a door/placeable/
+# waypoint/item/object row one dropped the same
+# way; the area form already refused them.
 _TYPE_CONDITIONAL_LABELS = {
     "creature": ("locked", "open"),
-    "door": ("dm", "frozen"),
-    "placeable": ("dm", "frozen", "open"),
+    "door": ("dm", "frozen", "hp", "pc"),
+    "placeable": ("dm", "frozen", "open", "hp", "pc"),
 }
 
 
 def _has_done_form_wrong_type_label(result, type_word):
     refused = _TYPE_CONDITIONAL_LABELS.get(
-        type_word, ("dm", "frozen", "locked", "open"))
+        type_word, ("dm", "frozen", "locked", "open",
+                    "hp", "pc"))
     return re.search(
         r"\b(?:" + "|".join(refused) + r")=",
         result) is not None
