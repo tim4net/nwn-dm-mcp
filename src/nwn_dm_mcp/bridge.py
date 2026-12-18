@@ -804,8 +804,16 @@ def _parse_inspect_result_str(result):
                     if m2.group("nth") is not None
                     else None),
         }
+    # The area branch is reachable only at requested
+    # nth 0 (DoDmInspect refuses a nonzero nth with no
+    # object match before the area lookup) and writes
+    # nth=0 literally, so a nonzero area nth= is a row
+    # no consumer writes; absent nth= (older consumers)
+    # stays legal.
     m3 = _INSPECT_AREA_RE.search(result)
-    if m3 is not None and (_has_duplicate_done_field(result)
+    if m3 is not None and ((m3.group("nth") is not None
+                            and m3.group("nth").lstrip("0"))
+                           or _has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m3)
                            or _has_malformed_tag_like_value(
                                result, MAX_AREA_TAG_CHARS)
