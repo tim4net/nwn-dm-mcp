@@ -1002,6 +1002,44 @@ def test_type_conditional_labels_refused_not_dropped():
         assert p(row) is not None, row
 
 
+def test_hp_pc_creature_only_labels_refused_not_dropped():
+    # hp=/pc= are creature vitals: the consumer
+    # writes them only inside its creature branch
+    # (rgx_bridge_dm.nss InspectObject), alongside
+    # dm=/frozen=. The area form already refused
+    # them, but on door/placeable/waypoint/item/
+    # object rows one was crossed by a hunt (or sat
+    # before the done marker / past nth=) and
+    # dropped silently, presenting the consumed
+    # fields as a complete witness. Refuse the
+    # wrong-type labels wherever they sit; the
+    # creature singles stay legal.
+    def done(t, tail):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=x name=N resref=r "
+                "area=Hall pos=(1,2,3) " + tail +
+                " nth=0")
+    door = done("door", "locked=1 open=0")
+    for row in (
+            done("door", "locked=1 open=0 hp=5/5"),
+            done("door", "pc=1 locked=1 open=0"),
+            done("placeable", "locked=1 hp=5/5"),
+            done("placeable", "locked=1 pc=0"),
+            done("waypoint", "hp=5/5"),
+            done("waypoint", "pc=0"),
+            done("item", "hp=5/5"),
+            done("object", "pc=1"),
+            "hp=5/5 " + door,
+            door + " pc=1"):
+        assert p(row) is None, row
+    for row in (done("creature",
+                     "hp=5/5 pc=0 dm=0 frozen=0"),
+                door,
+                done("placeable", "locked=1"),
+                done("waypoint", "")):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1033,4 +1071,5 @@ if __name__ == "__main__":
     test_duplicate_aux_and_area_hp_pc_refused()
     test_cross_form_aux_labels_refused_not_dropped()
     test_type_conditional_labels_refused_not_dropped()
+    test_hp_pc_creature_only_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
