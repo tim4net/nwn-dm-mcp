@@ -556,7 +556,20 @@ _DONE_INSPECT_TYPES = ("creature", "door", "placeable",
 # PC functions target any player, DM included, and
 # rgx_bridge_inc.nss finds the DM as the first PC
 # with GetIsDM - so a DM row always carries pc=1;
-# absent pc= stays the older-consumer shape).
+# absent pc= stays the older-consumer shape). The
+# area counts were likewise unbounded past int32:
+# the DoDmInspect count loop stops at nSeen < 1000
+# and counts every object in the area toward nSeen
+# (creatures and placeables are subsets), so each
+# count and their sum are at most 1000 - yet
+# creatures=1001, placeables=1001, and
+# creatures=600 placeables=401 parsed as complete
+# witnesses. A count, or a present pair summing,
+# past 1000 refuses; the boundary 1000 (either
+# count alone, or a pair summing to it), absent
+# counts (older consumers), and the same words
+# inside a quoted name (masked before the scans)
+# stay legal.
 _AUX_VALUE_PATTERNS = (
     ("hp", r"(-?\d{1,10})/(\d{1,10})"),
     ("pc", r"[01]"),
@@ -596,6 +609,14 @@ def _has_malformed_aux_value(result):
             return True
     if re.search(r"\bdm=1(?=\s|$)", result) and \
             re.search(r"\bpc=0(?=\s|$)", result):
+        return True
+    counts = []
+    for label in ("creatures", "placeables"):
+        m = re.search(r"\b" + label + r"=(\d{1,10})"
+                      r"(?=\s|$)", result)
+        if m is not None:
+            counts.append(int(m.group(1)))
+    if counts and sum(counts) > 1000:
         return True
     return False
 
