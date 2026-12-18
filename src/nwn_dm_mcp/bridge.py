@@ -623,23 +623,41 @@ def _has_empty_tag_or_resref(result, type_word):
 
 
 # tag=/resref=/area= are GetTag/GetResRef output:
-# NWN tags and resrefs are toolset identifiers and
-# never contain "=". Only the empty value was
-# refused above, so tag=a=b parsed as a complete
+# NWN tags and resrefs are toolset identifiers -
+# alphanumeric + underscore, object tags at most 32
+# chars, resrefs at most 16 (above). Only the empty
+# value (and, later, "=" / overlong resref) was
+# refused, so tag=a=b, tag=a:b, tag=a/b, tag=a,b
+# and a 33/100-char tag parsed as a complete
 # witness (tag=locked=1 refused only incidentally
 # via the wrong-type locked= scan), and on the area
-# form / done area= the value rode into area_tag as
-# "a=b". A present tag/resref/area value containing
-# "=" refuses the row, wherever it sits; the RESULT
+# form / done area= the value rode into area_tag
+# verbatim. A present tag/resref/area value outside
+# the identifier charset, or past its length cap,
+# refuses the row, wherever it sits; the RESULT
 # loc: area segment is the same identifier and is
-# checked at its parse site. Absent labels and
-# legit identifiers stay legal, and a label-shaped
-# quoted name is masked before this scan runs.
-def _has_equals_in_tag_like_value(result):
-    for label in ("tag", "resref", "area"):
+# checked at its parse site. Area tags keep the
+# established 64-char cap (MAX_AREA_TAG_CHARS), so
+# the area form passes that as its tag cap; empty
+# resref=/area= keep their type-conditional shapes
+# above. Absent labels and legit identifiers stay
+# legal, and a label-shaped quoted name is masked
+# before this scan runs.
+_MAX_OBJECT_TAG_CHARS = 32
+_TAG_LIKE_LIMITS = (("resref", 16),
+                    ("area", MAX_AREA_TAG_CHARS))
+
+
+def _has_malformed_tag_like_value(result,
+                                  max_tag_chars):
+    limits = (("tag", max_tag_chars),) + \
+        _TAG_LIKE_LIMITS
+    for label, limit in limits:
         for m in re.finditer(r"\b" + label + r"=(\S*)",
                              result):
-            if "=" in m.group(1):
+            value = m.group(1)
+            if len(value) > limit or not re.fullmatch(
+                    r"[A-Za-z0-9_]*", value):
                 return True
     return False
 
@@ -733,7 +751,8 @@ def _parse_inspect_result_str(result):
                                result, m2.group("type"))
                            or _has_empty_tag_or_resref(
                                result, m2.group("type"))
-                           or _has_equals_in_tag_like_value(result)
+                           or _has_malformed_tag_like_value(
+                               result, _MAX_OBJECT_TAG_CHARS)
                            or _has_malformed_name(result)
                            or _has_empty_area(
                                result, m2.group("type"))
@@ -773,7 +792,8 @@ def _parse_inspect_result_str(result):
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m3)
-                           or _has_equals_in_tag_like_value(result)
+                           or _has_malformed_tag_like_value(
+                               result, MAX_AREA_TAG_CHARS)
                            or _has_malformed_aux_value(result)
                            or _has_malformed_name(result)
                            or _has_area_form_position_label(result)):
@@ -868,10 +888,12 @@ def _parse_inspect_result_str(result):
                _bounded_coord(m.group("z")))
     type_value = (_bounded_result_type(m.group("type"))
                   if m.group("type") is not None else None)
-    if m.group("area") is not None and "=" in m.group("area"):
-        # loc:a=b:... - the area segment is a GetTag
-        # identifier, never containing "=" (see
-        # _has_equals_in_tag_like_value).
+    if m.group("area") is not None and not re.fullmatch(
+            r"[A-Za-z0-9_]*", m.group("area")):
+        # loc:a=b:... / loc:a/b:... - the area segment
+        # is a GetTag identifier, alphanumeric +
+        # underscore only (see
+        # _has_malformed_tag_like_value).
         return None
     if m.group("area") == "" and type_value in (1, 8, 32, 64):
         # loc:: empty area segment on an in-world
