@@ -1264,6 +1264,61 @@ def test_oid_minus_one_name_shape_empty_area_refused():
         assert p(row) is not None, row
 
 
+def test_label_shaped_words_inside_quoted_name_parse():
+    # name= is QuoteName(GetName(...)) free text: a
+    # creature actually named e.g. hp=9/9 or Bob tag=Eve
+    # is legal consumer output, but every label scan ran
+    # over the quoted content too, so a label-shaped word
+    # inside a well-formed quoted name false-refused the
+    # row (duplicate/unconsumed/wrong-type/aux checks, and
+    # the tempered area/nth hunts could not cross it).
+    # The quoted content is name text, not fields: mask it
+    # for the label scans. Real fields outside the quotes
+    # keep every existing refusal, and a label that exists
+    # only inside the name is not consumed as a field.
+    def done(name, tail="hp=5/5 pc=0"):
+        return ("done: inspect type=creature oid:1a tag=x "
+                "name=" + name + " resref=r area=Hall "
+                "pos=(1,2,3) " + tail + " nth=0")
+    for name in ('"hp=9/9"', '"Bob hp=9/9"', '"tag=Eve"',
+                 '"oid:2b"', '"nth=3"', '"area=Eve"',
+                 '"name=Eve"', '"locked=1"',
+                 '"creatures=3"', '"pos=(9,9,9)"',
+                 '"type:2"', '"Bob resref=x pc=1"'):
+        r = p(done(name))
+        assert r is not None, name
+        assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+        assert r["nth"] == 0 and r["position"] == (1.0, 2.0, 3.0)
+    # Area form: same masking, name= stays legal there.
+    r = p("done: inspect type=area oid:1a tag=Hall "
+          "name=\"hp=5/5 area=Eve\" creatures=3 "
+          "placeables=5 nth=0")
+    assert r is not None and r["area_tag"] == "Hall"
+    # A label only inside the name is not a field: no real
+    # nth= means the absent-nth shape, and a fake
+    # area=/pos= tail inside the name cannot stand in for
+    # the real fields.
+    r = p("done: inspect type=creature oid:1a tag=x "
+          "name=\"nth=3\" resref=r area=Hall pos=(1,2,3) "
+          "hp=5/5 pc=0")
+    assert r is not None and r["nth"] is None
+    assert p("done: inspect type=creature oid:1a tag=x "
+             "name=\"area=Eve pos=(9,9,9)\" resref=r "
+             "hp=5/5 pc=0 nth=0") is None
+    # Real refusals outside the quotes are unchanged:
+    # duplicate real hp=, a second real name=, a real
+    # wrong-type locked= on a creature, and malformed
+    # name shapes carrying a label.
+    assert p(done('"hp=9/9"',
+                  tail="hp=5/5 hp=6/6 pc=0")) is None
+    assert p(done('"Bob"') + " name=\"Eve\"") is None
+    assert p(done('"locked=0"',
+                  tail="hp=5/5 pc=0 locked=1")) is None
+    assert p(done("hp=9/9")) is None
+    assert p(done('"hp=9/9')) is None
+    assert p(done('"' + "n" * 60 + " hp=9/9\"")) is None
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1300,4 +1355,5 @@ if __name__ == "__main__":
     test_aux_int_values_must_fit_int32()
     test_result_type_oid_sentinel_empty_tag_resref_refused()
     test_oid_minus_one_name_shape_empty_area_refused()
+    test_label_shaped_words_inside_quoted_name_parse()
     print("test_bridge_inspect_result_bounds: OK")
