@@ -863,6 +863,43 @@ def test_colon_aux_labels_refused_not_dropped():
     assert r["area_tag"] == "hp"
 
 
+def test_duplicate_aux_and_area_hp_pc_refused():
+    # Duplicate auxiliary labels were not in the
+    # duplicate-field check, so a second hp=/pc=/
+    # name=/resref=/creatures= on a done or area row
+    # dropped silently wherever it sat, presenting
+    # the consumed fields as a complete witness
+    # though the row carries two values for one
+    # field. And hp=/pc= are creature vitals the
+    # area form never writes: on an area row they
+    # were crossed by the nth hunt (or sat outside
+    # the span) and dropped. Refuse both, same as
+    # the other duplicate / cross-form labels.
+    done = ("done: inspect type=creature oid:1a tag=x "
+            "name=Bob resref=commoner003 area=Hall "
+            "pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "creatures=3 nth=0")
+    for lab in ("hp=9/9", "pc=1", "name=Eve",
+                "resref=commoner004"):
+        assert p(done + " " + lab) is None
+        assert p(lab + " " + done) is None
+    assert p(done + " creatures=3 creatures=7") is None
+    assert p(area + " creatures=7") is None
+    assert p("creatures=7 " + area) is None
+    for lab in ("hp=5/5", "pc=0"):
+        assert p(area + " " + lab) is None
+        assert p(lab + " " + area) is None
+        assert p("done: inspect type=area oid:1a "
+                 "tag=Hall " + lab + " nth=0") is None
+    # Legit rows still parse: single auxiliary
+    # labels on the form that writes them.
+    r = p(done)
+    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    r = p(area)
+    assert r["type"] == "area" and r["area_tag"] == "Hall"
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -891,4 +928,5 @@ if __name__ == "__main__":
     test_area_type_area_pos_tail_without_tag_refused()
     test_result_done_aux_labels_refused_not_dropped()
     test_colon_aux_labels_refused_not_dropped()
+    test_duplicate_aux_and_area_hp_pc_refused()
     print("test_bridge_inspect_result_bounds: OK")
