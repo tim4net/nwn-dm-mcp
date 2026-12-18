@@ -59,6 +59,7 @@ seat/nwn-seat-feed@.service runs instances under systemd).
 Zero dependencies: Python standard library only.
 """
 import argparse
+import ipaddress
 import json
 import os
 import sys
@@ -534,6 +535,105 @@ def call_driver(driver_config, tool, args):
     return dm_remote.tool_text(resp)
 
 
+def _query_int(qs, key, default):
+    values = qs.get(key)
+    if values is None:
+        return default
+    if len(values) != 1:
+        raise ValueError(f"duplicate {key}")
+    text = values[0]
+    if not text or not text.isascii() or not text.isdigit():
+        raise ValueError(f"{key} shape")
+    digits = text.lstrip("0") or "0"
+    if len(digits) > 18:
+        raise ValueError(f"{key} shape")
+    return int(digits)
+
+
+def load_config(path):
+    """Validated seat-feed config, or ValueError.
+
+    Before this, main() read the config with plain
+    json.load and no shape check: a missing file, bad
+    JSON, a missing key, or a non-object config crashed
+    with a bare traceback; duplicate keys collapsed
+    last-wins and NaN parsed; port True bound port 1,
+    8795.9 truncated, "8795" coerced, and 0 / -1 / 99999
+    were handed to the socket layer. bind was unchecked
+    although the docstring promises localhost-only (the
+    feed is reached over SSH and /call drives the seat):
+    "" / "0.0.0.0" / a LAN address exposed the drive
+    endpoint on every interface. An empty driver_config
+    silently disabled /call, a non-object pin_connect
+    was accepted at startup only to crash the handler
+    (dict(pin)) on the first player_connect, and a pin
+    with no driver_config silently did nothing. Refuse
+    the shape here, before anything binds (#107)."""
+    path = os.path.expanduser(path)
+    try:
+        with open(path) as f:
+            cfg = json.load(
+                f,
+                object_pairs_hook=_no_dup_object,
+                parse_float=_finite_json_float,
+                parse_constant=_refuse_json_constant)
+    except OSError as e:
+        raise ValueError(
+            f"cannot read seat feed config {path}: {e}")
+    except (ValueError, RecursionError) as e:
+        raise ValueError(
+            f"seat feed config {path} is not JSON: {e}")
+    if not isinstance(cfg, dict):
+        raise ValueError(
+            f"seat feed config {path} must be a JSON object")
+    for key in ("seat", "events_file"):
+        if not isinstance(cfg.get(key), str) or not cfg[key]:
+            raise ValueError(
+                f"seat feed config {path} {key} must be a "
+                "non-empty string")
+    port = cfg.get("port")
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or not 1 <= port <= 65535:
+        raise ValueError(
+            f"seat feed config {path} port must be an "
+            "integer 1-65535")
+    bind = cfg.setdefault("bind", "127.0.0.1")
+    if not isinstance(bind, str) or not bind:
+        raise ValueError(
+            f"seat feed config {path} bind must be a "
+            "loopback address")
+    if bind != "localhost":
+        try:
+            loopback = ipaddress.ip_address(bind).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise ValueError(
+                f"seat feed config {path} bind must be a "
+                "loopback address")
+    driver_config = cfg.get("driver_config")
+    if driver_config is not None and (
+            not isinstance(driver_config, str)
+            or not driver_config):
+        raise ValueError(
+            f"seat feed config {path} driver_config must "
+            "be a non-empty string")
+    pin_connect = cfg.get("pin_connect")
+    if pin_connect is not None:
+        if not isinstance(pin_connect, dict):
+            raise ValueError(
+                f"seat feed config {path} pin_connect must "
+                "be an object")
+        if not driver_config:
+            raise ValueError(
+                f"seat feed config {path} pin_connect "
+                "needs driver_config")
+    cfg["events_file"] = os.path.expanduser(cfg["events_file"])
+    if driver_config:
+        cfg["driver_config"] = os.path.expanduser(driver_config)
+    return cfg
+
+
 def make_handler(seat, events_file, driver_config=None,
                  pin_connect=None):
     call_lock = threading.Lock()
@@ -691,16 +791,27 @@ def make_handler(seat, events_file, driver_config=None,
             if parsed.path != "/events":
                 self._json(404, {"error": "not found"})
                 return
-            qs = urllib.parse.parse_qs(parsed.query)
+            # Query shape: duplicate since/wait silently
+            # took the FIRST value (a second reader framing
+            # by the last saw a different cursor), int()
+            # accepted spellings no poller sends ("1_0",
+            # "+5", " 5"), a negative/blank/garbage since
+            # fell back to 0 and replayed the whole stream,
+            # and a >4300-digit value fell back the same
+            # way past the int() conversion limit. Refuse
+            # anything but one plain-digit value per key;
+            # omission keeps the documented defaults and
+            # wait keeps its 0..30 clamp (#107).
+            qs = urllib.parse.parse_qs(
+                parsed.query, keep_blank_values=True)
             try:
-                since = int(qs.get("since", ["0"])[0])
+                since = _query_int(qs, "since", 0)
+                wait = min(30, _query_int(qs, "wait", 25))
             except ValueError:
-                since = 0
-            try:
-                wait = min(30, max(0, int(qs.get("wait",
-                                                 ["25"])[0])))
-            except ValueError:
-                wait = 25
+                self._json(400, {
+                    "error": "since/wait must be single "
+                             "non-negative integers"})
+                return
             deadline = time.time() + wait
             while True:
                 events, last = read_events(events_file, since)
@@ -723,19 +834,26 @@ def main(argv=None):
                     help="JSON config: seat, events_file, port, "
                          "bind")
     args = ap.parse_args(argv)
-    with open(os.path.expanduser(args.config)) as f:
-        cfg = json.load(f)
+    try:
+        cfg = load_config(args.config)
+    except ValueError as e:
+        print(f"seat_feed: {e}", file=sys.stderr)
+        return 2
     seat = cfg["seat"]
-    events_file = os.path.expanduser(cfg["events_file"])
-    port = int(cfg["port"])
-    bind = cfg.get("bind", "127.0.0.1")
+    events_file = cfg["events_file"]
+    port = cfg["port"]
+    bind = cfg["bind"]
     driver_config = cfg.get("driver_config")
-    if driver_config:
-        driver_config = os.path.expanduser(driver_config)
     pin_connect = cfg.get("pin_connect")
-    server = ThreadingHTTPServer(
-        (bind, port), make_handler(seat, events_file,
-                                   driver_config, pin_connect))
+    try:
+        server = ThreadingHTTPServer(
+            (bind, port), make_handler(seat, events_file,
+                                       driver_config,
+                                       pin_connect))
+    except OSError as e:
+        print(f"seat_feed: cannot bind {bind}:{port}: {e}",
+              file=sys.stderr)
+        return 2
     server.daemon_threads = True
     print(f"seat feed '{seat}' on {bind}:{port} "
           f"serving {events_file}"
