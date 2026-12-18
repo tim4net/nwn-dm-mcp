@@ -1201,6 +1201,35 @@ def test_result_type_oid_sentinel_empty_tag_resref_refused():
         assert p(row) is not None, row
 
 
+def test_oid_ffffffff_sentinel_refused_all_forms():
+    # oid:ffffffff is -1 as int32, the OBJECT_INVALID
+    # wire form (protocol.py: oid masking stays because
+    # -1 is that form): handed to attack/use/cast verbs
+    # it packs as no-target, yet it parsed as a live
+    # object in every form - the sentinel family oid:0
+    # and oid:7f000000 already refuse. The consumer
+    # writes ObjectToString of a valid object or area
+    # only, so ffffffff is never legal output. Neighbour
+    # values (7ffffffe live PC, 80000000 server object)
+    # stay legal.
+    done = ("done: inspect type=creature oid:ffffffff "
+            "tag=x name=N resref=r area=Hall pos=(1,2,3) "
+            "hp=5/5 pc=0 dm=0 frozen=0 nth=0")
+    area = ("done: inspect type=area oid:ffffffff "
+            "tag=Hall name=Hall creatures=3 placeables=5 "
+            "nth=0")
+    for row in ("oid:ffffffff type:1 loc:Hall:1:2:3 nth:0",
+                "oid:FFFFFFFF type:1 nth:0",
+                "oid:00ffffffff type:1 nth:0",
+                done, area):
+        assert p(row) is None, row
+    for row in ("oid:7ffffffe type:1 loc:Hall:1:2:3 nth:0",
+                "oid:80000000 type:64 loc:Hall:1:2:3 nth:0",
+                done.replace("oid:ffffffff", "oid:7ffffffe"),
+                area.replace("oid:ffffffff", "oid:80000000")):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1236,4 +1265,5 @@ if __name__ == "__main__":
     test_unknown_type_and_malformed_aux_values_refused()
     test_aux_int_values_must_fit_int32()
     test_result_type_oid_sentinel_empty_tag_resref_refused()
+    test_oid_ffffffff_sentinel_refused_all_forms()
     print("test_bridge_inspect_result_bounds: OK")

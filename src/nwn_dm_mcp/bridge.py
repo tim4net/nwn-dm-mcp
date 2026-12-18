@@ -293,11 +293,13 @@ def _bounded_result_type(text):
 # oid is the identity handed to attack/use/cast
 # verbs, so a sentinel must not present as a live
 # object: oid:0 and oid:7f000000 (OBJECT_INVALID)
-# parsed in every form. The consumer writes
+# parsed in every form, and oid:ffffffff (-1 as
+# int32, the OBJECT_INVALID wire form the verb
+# builders pack) parsed too. The consumer writes
 # ObjectToString of a valid object or area only, so
-# neither value is legal output; an absent oid
-# (older consumers) still yields None.
-_OID_SENTINELS = (0, 0x7F000000)
+# none of these values is legal output; an absent
+# oid (older consumers) still yields None.
+_OID_SENTINELS = (0, 0x7F000000, 0xFFFFFFFF)
 
 
 def _bounded_oid(text):
