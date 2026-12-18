@@ -71,9 +71,12 @@ the run stops before that leg and reports INCOMPLETE, not PASS.
 """
 import argparse
 import json
+import math
 import re
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 ALLOWED = {
@@ -102,21 +105,42 @@ STEPS = [
      "death + respawn (issue #43, closed)"),
 ]
 
+# Floats are spelled strictly: the old -?[\d.]+ also
+# matched ".." and "1.2.3", and float() on those crashed
+# parse_perception with a bare ValueError mid-run instead
+# of the leg reporting no landing / no position (#107).
+# Oid / grid digit runs are bounded for the same reason:
+# a giant decimal item id or grid coordinate crashed int()
+# conversion (or, for grid, fed free_inventory_grids an
+# extent it would spend minutes enumerating). A line that
+# does not match is simply not staging evidence.
+_FLOAT = r"-?\d+(?:\.\d+)?"
 _OWN_RE = re.compile(
     r"Own character: (.+?) \(resref .*?, object "
-    r"(0x[0-9a-fA-F]+|\?)\)")
+    r"(0x[0-9a-fA-F]{1,16}|\?)\)")
 _LANDING_RE = re.compile(
-    r"landing \((-?[\d.]+), (-?[\d.]+),")
+    r"landing \((" + _FLOAT + r"), (" + _FLOAT + r"),")
 _CHAR_RE = re.compile(
-    r"^- .+ \(object (0x[0-9a-fA-F]+), class ", re.M)
+    r"^- .+ \(object (0x[0-9a-fA-F]{1,16}), class ", re.M)
 _OBJ_RE = re.compile(
-    r"^- (?:(.+?) )?object (0x[0-9a-fA-F]+) \((\w+)\)"
-    r"(?: @ \((-?[\d.]+), (-?[\d.]+)\))?", re.M)
+    r"^- (?:(.+?) )?object (0x[0-9a-fA-F]{1,16}) \((\w+)\)"
+    r"(?: @ \((" + _FLOAT + r"), (" + _FLOAT + r")\))?", re.M)
 _REPO_HEAD_RE = re.compile(
     r"^Repository items \[(\w) [^\]]+\] \(\d+,", re.M)
 _REPO_ITEM_RE = re.compile(
-    r"^- item (0x[0-9a-fA-F]+|\d+)"
-    r"(?:.*? grid \((\d+), (\d+)\))?", re.M)
+    r"^- item (0x[0-9a-fA-F]{1,16}(?![0-9a-fA-F])"
+    r"|\d{1,19}(?!\d))"
+    r"(?:.*? grid \((\d{1,6})(?!\d), (\d{1,6})(?!\d)\))?",
+    re.M)
+# Enter witness anchored to the status line server.py
+# emits: a bare "in-world" substring also matches
+# "not in-world", which passed the enter leg and skipped
+# player_connect on a seat that was never in-world (#107).
+_ENTER_RE = re.compile(r"session state: in-world\b")
+# Death witness on word boundaries: bare "dead" matched
+# "undead" in ordinary chat, staging a respawn leg off a
+# death that never happened (#107).
+_DEATH_RE = re.compile(r"\b(?:dead|died)\b", re.I)
 
 
 def parse_perception(text):
@@ -199,8 +223,15 @@ def free_inventory_grids(occupied, limit=3):
     tool-default (0, 0) -- is the #107 manual-run failure
     shape; the caller must pass one of these explicitly."""
     occupied = set(occupied or ())
-    width = max([10] + [x + 1 for x, _y in occupied])
-    height = max([6] + [y + 1 for _x, y in occupied])
+    # Extent growth is capped: one malformed [R] grid
+    # coordinate (200000, 200000) otherwise makes the
+    # anchor enumeration below quadratic in that
+    # coordinate -- a hang/OOM in the witness process,
+    # not a leg verdict (#107). 64x64 is far past any
+    # real inventory page; a far-away anchor cannot
+    # shadow a page cell either way.
+    width = min(64, max([10] + [x + 1 for x, _y in occupied]))
+    height = min(64, max([6] + [y + 1 for _x, y in occupied]))
     shadow = {(x + dx, y + dy)
               for x, y in occupied
               for dx in range(2) for dy in range(3)}
@@ -391,6 +422,14 @@ def parse_feed_reply(raw, tool):
 
 class Feed:
     def __init__(self, base):
+        # http(s) only: urllib would otherwise happily
+        # open file:/ftp: URLs, and a witness run must
+        # talk to a seat feed, not the local filesystem.
+        scheme = urllib.parse.urlsplit(base).scheme
+        if scheme not in ("http", "https"):
+            raise SystemExit(
+                f"REFUSED: --feed scheme {scheme!r} is not "
+                "http/https; not a seat feed")
         self.base = base.rstrip("/")
 
     def call(self, tool, args=None):
@@ -401,14 +440,77 @@ class Feed:
             self.base + "/call",
             data=json.dumps({"tool": tool, "args": args or {}}).encode(),
             headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=180) as r:
-            raw = r.read(MAX_FEED_REPLY_BYTES + 1)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                raw = r.read(MAX_FEED_REPLY_BYTES + 1)
+        except (urllib.error.URLError, TimeoutError,
+                ConnectionError) as e:
+            # A dead/wrong feed is a refused witness, not
+            # a bare traceback that reads as a script bug
+            # and carries no leg verdict (#107).
+            raise SystemExit(
+                f"REFUSED: feed call {tool} failed: {e}")
         if len(raw) > MAX_FEED_REPLY_BYTES:
             raise SystemExit(
                 f"REFUSED: feed reply over "
                 f"{MAX_FEED_REPLY_BYTES} bytes; not "
                 "witnessing a leg off an unbounded reply")
         return parse_feed_reply(raw, tool)
+
+
+def _finite_float(text):
+    # argparse type: NaN/inf waits never reach their
+    # deadline (or expire instantly), a NaN walk target
+    # serializes as invalid JSON NaN to the feed, and a
+    # negative poll interval crashed time.sleep with a
+    # bare ValueError mid-run (#107).
+    try:
+        out = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not a number: {text!r}")
+    if not math.isfinite(out):
+        raise argparse.ArgumentTypeError(
+            f"not finite: {text!r}")
+    return out
+
+
+def _wait_seconds(text):
+    out = _finite_float(text)
+    if out < 0:
+        raise argparse.ArgumentTypeError(
+            f"wait must be >= 0: {text!r}")
+    return out
+
+
+def _poll_seconds(text):
+    out = _finite_float(text)
+    if out <= 0:
+        raise argparse.ArgumentTypeError(
+            f"poll interval must be > 0: {text!r}")
+    return out
+
+
+def _oid_arg(text):
+    # Explicit ids: 0 / negative were silently treated
+    # as "not given" by the falsy checks downstream, so
+    # a hand-staged leg quietly became unstaged (or
+    # discovered a different oid) instead of erroring.
+    try:
+        out = int(text, 0)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"not an object id: {text!r}")
+    if not 1 <= out <= 0xFFFFFFFF:
+        raise argparse.ArgumentTypeError(
+            f"object id out of range: {text!r}")
+    return out
+
+
+def _nonempty(text):
+    if not text.strip():
+        raise argparse.ArgumentTypeError("must not be empty")
+    return text
 
 
 def check(name, ok, evidence, row):
@@ -422,26 +524,28 @@ def main():
     ap.add_argument("--auto-stage", action="store_true",
                     help="stage walk/spawn/attack/loot/store from "
                          "the seat own perception in one run")
-    ap.add_argument("--walk-to", nargs=2, type=float, metavar=("X", "Y"))
-    ap.add_argument("--walk-offset", nargs=2, type=float,
+    ap.add_argument("--walk-to", nargs=2, type=_finite_float,
+                    metavar=("X", "Y"))
+    ap.add_argument("--walk-offset", nargs=2, type=_finite_float,
                     default=(3.0, 0.0), metavar=("DX", "DY"),
                     help="auto-stage walk target offset from own "
                          "streamed position / landing")
-    ap.add_argument("--spawn-name",
+    ap.add_argument("--spawn-name", type=_nonempty,
                     help="name/tag text the post-arrival spawn must "
                          "show in player_perception")
-    ap.add_argument("--attack-target-id", type=int,
+    ap.add_argument("--attack-target-id", type=_oid_arg,
                     help="oid of perceived spawn to attack")
-    ap.add_argument("--loot-container-id", type=int)
-    ap.add_argument("--loot-item-id", type=int)
-    ap.add_argument("--store-item-id", type=int)
+    ap.add_argument("--loot-container-id", type=_oid_arg)
+    ap.add_argument("--loot-item-id", type=_oid_arg)
+    ap.add_argument("--store-item-id", type=_oid_arg)
     ap.add_argument("--allow-death", action="store_true")
-    ap.add_argument("--spawn-wait", type=float, default=60.0)
-    ap.add_argument("--stage-wait", type=float, default=30.0,
+    ap.add_argument("--spawn-wait", type=_wait_seconds, default=60.0)
+    ap.add_argument("--stage-wait", type=_wait_seconds, default=30.0,
                     help="seconds to wait for loot/store repository "
                          "sections to surface under --auto-stage")
-    ap.add_argument("--death-wait", type=float, default=None)
-    ap.add_argument("--poll-interval", type=float, default=5.0)
+    ap.add_argument("--death-wait", type=_wait_seconds, default=None)
+    ap.add_argument("--poll-interval", type=_poll_seconds,
+                    default=5.0)
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
@@ -461,7 +565,7 @@ def main():
     unstaged = []
 
     text, err = feed.call("player_status")
-    if not err and "in-world" in text:
+    if not err and _ENTER_RE.search(text):
         results.append(check("enter", True,
                              "seat already in-world (no reconnect)",
                              STEPS[0][2]))
@@ -758,12 +862,17 @@ def main():
         unstaged.append("die-respawn")
         print("INCOMPLETE: unstaged legs: "
               + ", ".join(unstaged) + ". Not a PASS.")
-        return 2
-    deadline = time.time() + (a.death_wait or a.spawn_wait)
+        # A staged leg that FAILED is a FAIL even when
+        # other legs were unstaged: exit 2 here masked
+        # real witness failures as mere incompleteness.
+        return 1 if not all(results) else 2
+    deadline = time.time() + (
+        a.death_wait if a.death_wait is not None
+        else a.spawn_wait)
     died = False
     while time.time() < deadline:
         text, _ = feed.call("player_chat")
-        if "dead" in text.lower() or "died" in text.lower():
+        if _DEATH_RE.search(text):
             died = True
             break
         time.sleep(a.poll_interval)
@@ -778,7 +887,7 @@ def main():
     if unstaged:
         print("INCOMPLETE: unstaged legs: "
               + ", ".join(unstaged) + ". Not a PASS.")
-        return 2
+        return 1 if not all(results) else 2
     ok = all(results)
     print("CAPSTONE", "PASS" if ok else "FAIL",
           f"({sum(results)}/{len(results)} checks)")
