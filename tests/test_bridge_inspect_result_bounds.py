@@ -900,6 +900,53 @@ def test_duplicate_aux_and_area_hp_pc_refused():
     assert r["type"] == "area" and r["area_tag"] == "Hall"
 
 
+def test_cross_form_aux_labels_refused_not_dropped():
+    # resref= is an object field the area form never
+    # writes (area rows carry name=/creatures=/
+    # placeables=), and creatures=/placeables= are
+    # area counts the non-area done form never
+    # writes. A single one on the wrong form was
+    # crossed by a hunt (or sat outside the span)
+    # and dropped silently, presenting the consumed
+    # fields as a complete witness. placeables= was
+    # in no guard at all: duplicate, colon-spelling,
+    # and RESULT-row placeables= dropped the same
+    # way. Refuse all of it; name= on an area row
+    # is legit consumer output and stays legal.
+    done = ("done: inspect type=creature oid:1a tag=x "
+            "name=Bob resref=commoner003 area=Hall "
+            "pos=(1,2,3) hp=5/5 pc=0 nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=Hall creatures=3 placeables=5 nth=0")
+    for lab in ("creatures=3", "placeables=5"):
+        assert p(done + " " + lab) is None
+        assert p(lab + " " + done) is None
+        assert p("done: inspect type=door oid:1a tag=d "
+                 "name=Door resref=nw_door area=Hall "
+                 "pos=(1,2,3) locked=1 open=0 " + lab +
+                 " nth=0") is None
+    for lab in ("resref=hall001",):
+        assert p(area + " " + lab) is None
+        assert p(lab + " " + area) is None
+        assert p("done: inspect type=area oid:1a "
+                 "tag=Hall " + lab + " nth=0") is None
+    assert p(area + " placeables=7") is None
+    assert p("placeables=7 " + area) is None
+    assert p(area + " placeables:7") is None
+    assert p(done + " placeables:7") is None
+    res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
+    assert p(res + " placeables=5") is None
+    assert p("placeables=5 " + res) is None
+    assert p(res + " placeables:5") is None
+    # Legit rows still parse, area name= included.
+    r = p(done)
+    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    r = p(area)
+    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    r = p(res)
+    assert r["oid"] == 0x1A and r["nth"] == 0
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -929,4 +976,5 @@ if __name__ == "__main__":
     test_result_done_aux_labels_refused_not_dropped()
     test_colon_aux_labels_refused_not_dropped()
     test_duplicate_aux_and_area_hp_pc_refused()
+    test_cross_form_aux_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")

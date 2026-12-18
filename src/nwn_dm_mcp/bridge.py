@@ -318,14 +318,16 @@ def parse_inspect_result(result):
 # by the area hunt and dropped, presenting the first
 # type (type=creature ... type=door -> creature).
 # The auxiliary labels (hp=/pc=/name=/resref=/
-# creatures=) are the same: neither form consumes
-# them into the result, so a second one dropped
-# silently wherever it sat, presenting the consumed
-# fields though the row carries two values for one
-# field. Single auxiliary labels stay legal.
+# creatures=/placeables=) are the same: neither
+# form consumes them into the result, so a second
+# one dropped silently wherever it sat, presenting
+# the consumed fields though the row carries two
+# values for one field. Single auxiliary labels
+# stay legal on the form that writes them.
 _DONE_FIELD_LABELS = ("type=", "tag=", "area=", "pos=",
                       "nth=", "hp=", "pc=", "name=",
-                      "resref=", "creatures=")
+                      "resref=", "creatures=",
+                      "placeables=")
 
 
 def _has_duplicate_done_field(result):
@@ -380,15 +382,17 @@ def _has_unconsumed_slot_label(result, match):
     # second one in that spelling. Neither spelling
     # is ever consumed here, so any refuses. The
     # auxiliary labels in colon spelling (hp:/pc:/
-    # name:/resref:/creatures:) are the same: the
-    # done form writes them with =, so a colon one
-    # dropped silently wherever it sat, presenting
-    # the consumed fields though the row carries a
-    # second hp/name/etc. Never consumed, any refuses.
+    # name:/resref:/creatures:/placeables:) are the
+    # same: the done form writes them with =, so a
+    # colon one dropped silently wherever it sat,
+    # presenting the consumed fields though the row
+    # carries a second hp/name/etc. Never consumed,
+    # any refuses.
     return (_has_unconsumed_label(result, match, "oid:", "oid")
             or _has_unconsumed_label(result, match, "nth=", "nth")
             or re.search(r"\b(?:nth|type|loc|tag|area|pos"
-                         r"|hp|pc|name|resref|creatures):"
+                         r"|hp|pc|name|resref|creatures"
+                         r"|placeables):"
                          r"|\boid=",
                          result) is not None)
 
@@ -408,8 +412,24 @@ def _has_unconsumed_slot_label(result, match):
 # on an area row they were crossed by the nth hunt
 # (or sat before the done marker / past nth=) and
 # dropped the same way, so they refuse too.
+# resref= is the same: an object field the area
+# form never writes (area rows carry name=/
+# creatures=/placeables=; name= stays legal).
 def _has_area_form_position_label(result):
-    return re.search(r"\b(?:area|pos|hp|pc)=",
+    return re.search(r"\b(?:area|pos|hp|pc|resref)=",
+                     result) is not None
+
+
+# creatures=/placeables= are area counts the
+# non-area done form never writes: a single one
+# on a creature/door/etc. row was crossed by a
+# hunt (or sat before the done marker / past
+# nth=) and dropped silently, presenting the
+# consumed fields as a complete witness. Refuse
+# any non-area done row carrying either label,
+# wherever it sits.
+def _has_done_form_area_count_label(result):
+    return re.search(r"\b(?:creatures|placeables)=",
                      result) is not None
 
 
@@ -423,6 +443,7 @@ def _parse_inspect_result_str(result):
     m2 = _INSPECT_DONE_RE.search(result)
     if m2 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m2)
+                           or _has_done_form_area_count_label(result)
                            # type=area is the area form,
                            # which names itself with tag=
                            # and carries no position. A
@@ -512,8 +533,9 @@ def _parse_inspect_result_str(result):
     # the span they are the consumed loc: area tag
     # spelling a label and stay legal. The done-form
     # auxiliary labels (hp=/pc=/name=/resref=/
-    # creatures=) had the same hole: trailing or
-    # leading a RESULT row they dropped silently,
+    # creatures=/placeables=) had the same hole:
+    # trailing or leading a RESULT row they dropped
+    # silently,
     # presenting the RESULT fields (or oid alone) as
     # a complete witness though the row carries
     # done-form fields no RESULT consumer writes.
@@ -521,15 +543,18 @@ def _parse_inspect_result_str(result):
     # span refuses; inside it they are the consumed
     # loc: area tag spelling a label and stay legal.
     # The auxiliary labels in colon spelling (hp:/pc:/
-    # name:/resref:/creatures:) dropped the same way
+    # name:/resref:/creatures:/placeables:) dropped
+    # the same way
     # outside the span - consumed by no form at all -
     # so they refuse too, with the same inside-span
     # area-tag exemption.
     outside = result[:m.start()] + result[m.end():]
     if re.search(r"\b(?:oid|type|loc|nth|tag|area|pos"
-                 r"|hp|pc|name|resref|creatures):"
+                 r"|hp|pc|name|resref|creatures"
+                 r"|placeables):"
                  r"|\b(?:oid|type|tag|area|pos|nth|hp|pc"
-                 r"|name|resref|creatures)=", outside):
+                 r"|name|resref|creatures|placeables)=",
+                 outside):
         return None
     pos = None
     if m.group("x") is not None:
