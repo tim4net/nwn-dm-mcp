@@ -947,6 +947,61 @@ def test_cross_form_aux_labels_refused_not_dropped():
     assert r["oid"] == 0x1A and r["nth"] == 0
 
 
+def test_type_conditional_labels_refused_not_dropped():
+    # dm=/frozen= are creature-only, locked=/open=
+    # door-only, locked= also placeable; waypoint/
+    # item/object/area and RESULT rows carry none.
+    # A wrong-type, duplicate, colon-spelling, or
+    # RESULT-row one was crossed by a hunt (or sat
+    # outside the span) and dropped silently,
+    # presenting the consumed fields as a complete
+    # witness. Refuse all of it; right-type singles
+    # stay legal.
+    def done(t, tail):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=x name=N resref=r "
+                "area=Hall pos=(1,2,3) " + tail +
+                " nth=0")
+    creature = done("creature",
+                    "hp=5/5 pc=0 dm=0 frozen=0")
+    door = done("door", "locked=1 open=0")
+    placeable = done("placeable", "locked=1")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=Hall creatures=3 placeables=5 nth=0")
+    res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
+    for row in (
+            done("creature",
+                 "hp=5/5 pc=0 dm=0 frozen=0 locked=1"),
+            done("creature",
+                 "hp=5/5 pc=0 dm=0 frozen=0 open=1"),
+            done("door", "locked=1 open=0 dm=1"),
+            done("door", "locked=1 open=0 frozen=1"),
+            done("placeable", "locked=1 open=1"),
+            done("placeable", "locked=1 dm=1"),
+            done("placeable", "locked=1 frozen=1"),
+            done("waypoint", "dm=1"),
+            done("waypoint", "locked=1"),
+            done("item", "frozen=1"),
+            done("object", "open=1"),
+            area + " dm=1", area + " locked=1",
+            "open=1 " + area,
+            done("creature",
+                 "hp=5/5 pc=0 dm=0 dm=1 frozen=0"),
+            done("creature",
+                 "hp=5/5 pc=0 dm=0 frozen=0 frozen=1"),
+            done("door", "locked=1 locked=0 open=0"),
+            done("door", "locked=1 open=0 open=1"),
+            done("creature", "hp=5/5 pc=0 dm:1 frozen=0"),
+            done("door", "locked:1 open=0"),
+            res + " dm=1", "frozen=1 " + res,
+            res + " locked=1", res + " open:1",
+            res + " dm:1"):
+        assert p(row) is None, row
+    for row in (creature, door, placeable,
+                done("waypoint", ""), area, res):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -977,4 +1032,5 @@ if __name__ == "__main__":
     test_colon_aux_labels_refused_not_dropped()
     test_duplicate_aux_and_area_hp_pc_refused()
     test_cross_form_aux_labels_refused_not_dropped()
+    test_type_conditional_labels_refused_not_dropped()
     print("test_bridge_inspect_result_bounds: OK")
