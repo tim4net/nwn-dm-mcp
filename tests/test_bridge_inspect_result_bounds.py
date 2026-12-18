@@ -174,14 +174,15 @@ def test_giant_inspect_type_refused():
     # 32 chars is the cap, past it the row is malformed.
     type32 = "a" * 32
     type33 = "a" * 33
-    r = p(f"done: inspect type={type32} oid:1a area=A "
-          "pos=(1,2,3) nth=0")
-    assert r["type"] == type32
+    # Unknown words refuse at any length now (the
+    # closed-set fix); the cap still bounds the scan.
+    assert p(f"done: inspect type={type32} oid:1a area=A "
+             "pos=(1,2,3) nth=0") is None
     assert p(f"done: inspect type={type33} oid:1a area=A "
              "pos=(1,2,3) nth=0") is None
     # Legit vocabulary still parses.
     for word in ("creature", "placeable", "waypoint",
-                 "item", "door"):
+                 "item", "door", "object"):
         r = p(f"done: inspect type={word} oid:1a area=A "
               "pos=(1,2,3)")
         assert r["type"] == word, word
@@ -1040,6 +1041,69 @@ def test_hp_pc_creature_only_labels_refused_not_dropped():
         assert p(row) is not None, row
 
 
+def test_unknown_type_and_malformed_aux_values_refused():
+    # The consumer type vocabulary is a closed set
+    # (rgx_bridge_dm.nss InspectObject: creature /
+    # door / placeable / waypoint / item, default
+    # object; area is the area form), but type=banana
+    # parsed as a complete witness. Auxiliary values
+    # were likewise unvalidated - none is consumed,
+    # so hp=banana pc=7, locked=7, creatures=banana
+    # dropped silently. The consumer emits
+    # hp=<cur>/<max> ints (cur may be negative),
+    # pc=/dm=/frozen=/locked=/open= as 0/1, and
+    # creatures=/placeables= as non-negative counts.
+    # Refuse unknown types and malformed values
+    # wherever they sit; well-formed singles and
+    # absent labels (older consumers) stay legal.
+    def done(t, tail):
+        return ("done: inspect type=" + t +
+                " oid:1a tag=x name=N resref=r "
+                "area=Hall pos=(1,2,3) " + tail +
+                " nth=0")
+    area = ("done: inspect type=area oid:1a tag=Hall "
+            "name=Hall creatures=3 placeables=5 nth=0")
+    creature = done("creature",
+                    "hp=5/5 pc=0 dm=0 frozen=0")
+    for row in (done("banana", ""),
+                done("Creature", ""),
+                done("creature2", ""),
+                done("creature", "hp=banana pc=0"),
+                done("creature", "hp=5 pc=0"),
+                done("creature", "hp=5/ pc=0"),
+                done("creature", "hp=/5 pc=0"),
+                done("creature", "hp=5/5junk pc=0"),
+                done("creature", "hp=5/5 pc=7"),
+                done("creature", "hp=5/5 pc=0 dm=2"),
+                done("creature",
+                     "hp=5/5 pc=0 dm=0 frozen=-1"),
+                done("door", "locked=7 open=0"),
+                done("door", "locked=1 open=banana"),
+                done("placeable", "locked=-1"),
+                "hp=banana " + creature,
+                done("creature", "hp=5/5") + " pc=7",
+                area.replace("creatures=3",
+                             "creatures=banana"),
+                area.replace("placeables=5",
+                             "placeables=-3"),
+                area.replace("creatures=3 ", "")
+                + " creatures=banana"):
+        assert p(row) is None, row
+    for row in (creature,
+                done("creature",
+                     "hp=-5/10 pc=1 dm=1 frozen=1"),
+                done("creature", "hp=0/1 pc=0"),
+                done("door", "locked=1 open=0"),
+                done("placeable", "locked=0"),
+                done("waypoint", ""),
+                done("item", ""),
+                done("object", ""),
+                area,
+                area.replace("creatures=3 placeables=5",
+                             "creatures=0 placeables=1000")):
+        assert p(row) is not None, row
+
+
 if __name__ == "__main__":
     test_legit_rows_still_parse()
     test_overlong_int_fields_refused_not_crash()
@@ -1072,4 +1136,5 @@ if __name__ == "__main__":
     test_cross_form_aux_labels_refused_not_dropped()
     test_type_conditional_labels_refused_not_dropped()
     test_hp_pc_creature_only_labels_refused_not_dropped()
+    test_unknown_type_and_malformed_aux_values_refused()
     print("test_bridge_inspect_result_bounds: OK")

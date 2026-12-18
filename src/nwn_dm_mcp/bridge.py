@@ -478,6 +478,57 @@ def _has_done_form_wrong_type_label(result, type_word):
         result) is not None
 
 
+# The consumer's type vocabulary is a closed set
+# (rgx_bridge_dm.nss InspectObject: creature / door /
+# placeable / waypoint / item, defaulting to object;
+# area is the separate area form). Any other word -
+# type=banana, a capitalized spelling - parsed as a
+# complete witness of a type no consumer writes.
+# Refuse words outside the set; the six stay legal.
+_DONE_INSPECT_TYPES = ("creature", "door", "placeable",
+                       "waypoint", "item", "object")
+
+# Auxiliary values were never validated: none is
+# consumed into the result, so hp=banana pc=7,
+# locked=7, or creatures=banana was crossed by a
+# hunt (or sat before the done marker / past nth=)
+# and dropped silently, presenting the consumed
+# fields as a complete witness though the row
+# carries a value its consumer never writes. The
+# consumer emits hp=<cur>/<max> as NWScript ints
+# (cur may be negative on a dead creature),
+# pc=/dm=/frozen=/locked=/open= as 0/1 (bPc/bDm
+# flags, RGX_FROZEN set only to 0/1, GetLocked/
+# GetIsOpen TRUE/FALSE), and creatures=/placeables=
+# as non-negative counts. A present label whose
+# value is not that shape refuses the row, wherever
+# it sits; absent labels (older consumers) and
+# well-formed singles stay legal.
+_AUX_VALUE_PATTERNS = (
+    ("hp", r"-?\d{1,10}/\d{1,10}"),
+    ("pc", r"[01]"),
+    ("dm", r"[01]"),
+    ("frozen", r"[01]"),
+    ("locked", r"[01]"),
+    ("open", r"[01]"),
+    ("creatures", r"\d{1,10}"),
+    ("placeables", r"\d{1,10}"),
+)
+
+
+def _has_malformed_aux_value(result):
+    for label, pattern in _AUX_VALUE_PATTERNS:
+        seen = len(re.findall(r"\b" + label + "=", result))
+        if not seen:
+            continue
+        valid = len(re.findall(
+            r"\b" + label + "=" + pattern + r"(?=\s|$)",
+            result))
+        if valid != seen:
+            return True
+    return False
+
+
 def _parse_inspect_result_str(result):
     # Done-form first: it carries oid: too, and the RESULT
     # pattern would match that field alone and drop the
@@ -489,6 +540,7 @@ def _parse_inspect_result_str(result):
     if m2 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m2)
                            or _has_done_form_area_count_label(result)
+                           or _has_malformed_aux_value(result)
                            or _has_done_form_wrong_type_label(
                                result, m2.group("type"))
                            # type=area is the area form,
@@ -504,8 +556,12 @@ def _parse_inspect_result_str(result):
                            # guard and presented area= -
                            # the containing area in this
                            # form - as the witnessed area
-                           # itself, with a position.
-                           or m2.group("type") == "area"):
+                           # itself, with a position. The
+                           # closed-set check covers area
+                           # and every other word no
+                           # consumer writes.
+                           or m2.group("type")
+                           not in _DONE_INSPECT_TYPES):
         return None
     if m2 is not None:
         return {
@@ -523,6 +579,7 @@ def _parse_inspect_result_str(result):
     m3 = _INSPECT_AREA_RE.search(result)
     if m3 is not None and (_has_duplicate_done_field(result)
                            or _has_unconsumed_slot_label(result, m3)
+                           or _has_malformed_aux_value(result)
                            or _has_area_form_position_label(result)):
         return None
     if m3 is not None:
