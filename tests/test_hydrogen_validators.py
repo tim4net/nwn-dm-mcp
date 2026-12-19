@@ -117,7 +117,8 @@ def main():
         assert h._lib is None, "failed load must not cache"
         ctypes.CDLL = lambda path: FakeLib()
         lib = h.load("fake2.so")
-        assert lib is h._lib and h._lib_path == "fake2.so"
+        assert lib is h._lib
+        assert h._lib_path == os.path.realpath(os.path.abspath("fake2.so"))
     finally:
         ctypes.CDLL = real_cdll
 
