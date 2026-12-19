@@ -602,6 +602,41 @@ def main():
     assert recs[0]["action_target_id"] is None, recs
     assert recs[1]["kind"] == "unparsed_tail", recs
 
+    # #21 residual hardening (2026-12-19): the pinned
+    # group still decodes when a known non-Update
+    # record follows it. A standalone Delete (0x44)
+    # or repository G-record (0x47) riding behind the
+    # action group used to fail the following-record
+    # gate, so the group tailed whole and swallowed
+    # the Delete - the despawn never popped.
+    recs = parse_object_update(msg2(
+        USE_ACTION_STATE[7:-1]
+        + bytes.fromhex("4405fcffffff")))
+    assert recs[0]["action_target_id"] == 0x7FFFFFE5, recs
+    assert recs[1]["kind"] == "bundled_delete", recs
+    assert recs[1]["object_id"] == 0x7FFFFFFC, recs
+    recs = parse_object_update(msg2(
+        USE_ACTION_STATE[7:-1]
+        + bytes.fromhex("474349")))
+    assert recs[0]["action_target_id"] == 0x7FFFFFE5, recs
+    assert recs[1]["kind"] == "unparsed_tail", recs
+    assert recs[1]["record_type"] == 0x47, recs
+
+    # Sentinel embedded oids are not targets: wire
+    # 0x80000000 is roster id 0 and 0xFF000000 is
+    # OBJECT_INVALID (0x7F000000) in wire form. Both
+    # used to decode as a real action_target_id, so
+    # a witness event could name a non-object exact.
+    # They tail whole like every other deviation.
+    for sentinel in ("00000080", "000000ff"):
+        recs = parse_object_update(
+            USE_ACTION_STATE.replace(
+                bytes.fromhex("e5ffffff"),
+                bytes.fromhex(sentinel)))
+        assert recs[0]["action_target_id"] is None, recs
+        assert recs[1]["kind"] == "unparsed_tail", recs
+        assert recs[1]["record_type"] == 0xD7, recs
+
     # Session witness: the decoded action target is
     # exact - an event whose raw DWORD census contains
     # a different oid does not witness it, and the
