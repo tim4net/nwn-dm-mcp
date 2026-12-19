@@ -547,7 +547,10 @@ def _split_names(raw):
 
 
 def _split_channels(raw, default):
-    if not raw:
+    if not raw or not raw.strip():
+        # Whitespace-only is unset, not an explicit empty
+        # set: it used to replace the defaults with the
+        # empty frozenset and deafen the seat (#306).
         return frozenset(default)
     channels = set()
     for part in raw.split(","):
@@ -606,22 +609,50 @@ def config_from_env(prefix, seat_default, dm):
     seats treat the DM channels as addressed; player seats
     never receive them at all.
     """
-    path = os.environ.get(f"{prefix}_EVENTS_FILE") or None
+    path = (os.environ.get(f"{prefix}_EVENTS_FILE")
+            or "").strip() or None
     if not path:
         return None, None
-    seat = os.environ.get(f"{prefix}_SEAT_NAME") or seat_default
+    return (config_fields_from_env(prefix, seat_default, dm),
+            EventSink(path))
+
+
+def parse_always_channels(raw, dm):
+    """Parse an always_channels comma list (connect arg)
+    against the known channel set; unknown names refuse
+    with ValueError, exactly as the env spelling does."""
+    return _split_channels(
+        raw, DM_ALWAYS_CHANNELS if dm
+        else PLAYER_ALWAYS_CHANNELS)
+
+
+def config_fields_from_env(prefix, seat_default, dm):
+    """Build the SeatEventConfig fields from environment
+    alone - no sink, and no <prefix>_EVENTS_FILE gate.
+
+    The server layer resolves the events-file path itself
+    (arg > env) and overlays connect arguments on these
+    fields; gating the fields on the env file existing
+    made env always_channels/mention silently vanish
+    when the file came from an argument, and building
+    the env sink just to read the fields scanned (and
+    makedirs-ed) a file that was then thrown away (#306).
+    Whitespace-only env values are unset, never values.
+    """
+    seat = (os.environ.get(f"{prefix}_SEAT_NAME")
+            or "").strip() or seat_default
     own = _split_names(os.environ.get(f"{prefix}_OWN_NAMES"))
     mentions = _split_names(
         os.environ.get(f"{prefix}_MENTION_NAMES"))
-    if not mentions:
+    if not mentions and f"{prefix}_MENTION_NAMES" \
+            not in os.environ:
         mentions = own
     always = _split_channels(
         os.environ.get(f"{prefix}_ALWAYS_CHANNELS"),
         DM_ALWAYS_CHANNELS if dm else PLAYER_ALWAYS_CHANNELS)
-    config = SeatEventConfig(
+    return SeatEventConfig(
         seat=seat, own_names=own, mention_names=mentions,
         always_channels=always,
         mention=_env_bool(prefix, "MENTION"),
         emit_joins=_env_bool(prefix, "EMIT_JOINS"),
         emit_party=_env_bool(prefix, "EMIT_PARTY"))
-    return config, EventSink(path)

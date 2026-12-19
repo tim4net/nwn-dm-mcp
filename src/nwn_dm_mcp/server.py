@@ -58,8 +58,9 @@ import time
 from . import __version__, hydrogen
 from .bridge import (BridgeError, BridgeQueue,
                      parse_inspect_result)
-from .events import (DM_ALWAYS_CHANNELS, PLAYER_ALWAYS_CHANNELS,
-                     EventSink, SeatEventConfig, config_from_env)
+from .events import (EventSink, SeatEventConfig,
+                     config_fields_from_env,
+                     parse_always_channels)
 from .poll import poll_server
 from .protocol import (load_cdkey_token,
                        resolve_quickchat_voice_id)
@@ -77,7 +78,14 @@ class Context:
     def __init__(self):
         self.session = DMSession()
         self.player = PlayerSession()
-        self.bridge_db = os.environ.get("NWN_BRIDGE_DB")
+        # Bridge DB tri-state (#306): a path string set by
+        # a successful dm_connect, False for explicitly
+        # cleared (bridge_db=""), or None for unset - in
+        # which case NWN_BRIDGE_DB is read fresh at use
+        # time. Capturing the env at import made a changed
+        # NWN_BRIDGE_DB silently ignored for the life of
+        # the process and left no spelling for "no DB".
+        self.bridge_db = None
         # Player-seat world state, resolved at player_connect
         # (see _player_world_config): account/character plus
         # the module world-DB placement + bridge movement
@@ -89,57 +97,129 @@ CTX = Context()
 
 
 def _env(name):
-    v = os.environ.get(name)
-    return v if v else None
+    # Whitespace-only env is unset, not a value: a host
+    # or path of " " flowed through as real and failed
+    # far from its cause (#306). Values strip - none of
+    # the env-configured fields carry meaningful edge
+    # whitespace.
+    v = (os.environ.get(name) or "").strip()
+    return v or None
+
+
+def _bridge_db():
+    """The bridge DB in force: the path a successful
+    dm_connect committed, None when explicitly cleared,
+    else NWN_BRIDGE_DB read fresh (#306)."""
+    if isinstance(CTX.bridge_db, str) and CTX.bridge_db:
+        return CTX.bridge_db
+    if CTX.bridge_db is False:
+        return None
+    return _env("NWN_BRIDGE_DB")
+
+
+def _name_list_arg(args, key):
+    """An explicitly passed name-list argument, parsed.
+    None when the argument is absent (env/default then
+    apply); an explicitly empty list parses to () and
+    CLEARS - it used to fall back to env/config, so
+    there was no way to clear names on reconnect (#306).
+    """
+    if key not in args or args[key] is None:
+        return None
+    value = args[key]
+    if not isinstance(value, str):
+        raise ToolError(
+            f"connect {key!r} must be a string, "
+            f"got {value!r}")
+    _refuse_lone_surrogates(value, "connect", key)
+    return tuple(n.strip() for n in value.split(",")
+                 if n.strip())
 
 
 def _configure_seat_events(session, prefix, args, seat_default,
                            dm):
     """Attach a seat's frame-time event emission (events.py)
-    from connect arguments or environment, before connect:
+    from connect arguments or environment, before connect.
+    One precedence for every field: arg > env > default.
 
         events_file    arg or <prefix>_EVENTS_FILE - the
                        switch; unset means emission off
         seat_name      arg or <prefix>_SEAT_NAME
         own_names      arg (comma list) or <prefix>_OWN_NAMES
         mention_names  arg (comma list) or
-                       <prefix>_MENTION_NAMES
+                       <prefix>_MENTION_NAMES (default: own)
+        always_channels arg (comma list) or
+                       <prefix>_ALWAYS_CHANNELS
+        mention        arg (bool) or <prefix>_MENTION
+
+    An explicitly empty own_names/mention_names/
+    always_channels list clears that field. Exactly one
+    sink is built, for the resolved path: the env sink
+    used to be constructed (makedirs + full scan) and
+    thrown away, and env fields vanished when the file
+    came from an argument (#306).
 
     Reconfigures on every connect, so a reconnect picks up
     the current configuration; with no events file the
-    session is explicitly detached."""
-    path = _str_arg(args, "events_file",
-                    "connect") \
+    session is explicitly detached. Raises ToolError on
+    a bad field; the caller stages/restores around it."""
+    # Fields validate even when emission is off: a
+    # whitespace seat_name or bogus channel passed
+    # alongside no events file is still a refused
+    # connect argument, not a silent no-op.
+    path = _connect_str_arg(args, "events_file",
+                            "connect") \
         or _env(f"{prefix}_EVENTS_FILE")
+    seat_arg = _connect_str_arg(args, "seat_name",
+                                "connect")
+    try:
+        env_config = config_fields_from_env(
+            prefix, seat_default, dm)
+    except ValueError as e:
+        raise ToolError(str(e))
+    own = _name_list_arg(args, "own_names")
+    if own is None:
+        own = env_config.own_names
+    mentions = _name_list_arg(args, "mention_names")
+    if mentions is None:
+        if f"{prefix}_MENTION_NAMES" in os.environ:
+            mentions = env_config.mention_names
+        else:
+            mentions = own
+    always = env_config.always_channels
+    if "always_channels" in args \
+            and args["always_channels"] is not None:
+        raw = args["always_channels"]
+        if not isinstance(raw, str):
+            raise ToolError(
+                f"connect 'always_channels' must be a "
+                f"string, got {raw!r}")
+        _refuse_lone_surrogates(raw, "connect",
+                                "always_channels")
+        if raw.strip().strip(",").strip():
+            try:
+                always = parse_always_channels(raw, dm)
+            except ValueError as e:
+                raise ToolError(str(e))
+        else:
+            always = frozenset()
+    mention = env_config.mention
+    if "mention" in args and args["mention"] is not None:
+        if not isinstance(args["mention"], bool):
+            raise ToolError(
+                f"connect 'mention' must be a boolean, "
+                f"got {args['mention']!r}")
+        mention = args["mention"]
     if not path:
         session.configure_events(None, None)
         return None
-    config, _env_sink = config_from_env(prefix, seat_default, dm)
-    if config is None:
-        # The file came from the arguments alone: build the
-        # config from arguments + the kind's defaults.
-        config = SeatEventConfig(
-            seat=seat_default,
-            always_channels=(DM_ALWAYS_CHANNELS if dm
-                             else PLAYER_ALWAYS_CHANNELS))
-    own = tuple(n.strip() for n in
-                (_str_arg(args, "own_names", "connect")
-                 or _env(f"{prefix}_OWN_NAMES") or "")
-                .split(",") if n.strip()) or config.own_names
-    mentions = tuple(
-        n.strip() for n in
-        (_str_arg(args, "mention_names", "connect")
-         or _env(f"{prefix}_MENTION_NAMES") or "")
-        .split(",") if n.strip()) or config.mention_names \
-        or own
     config = SeatEventConfig(
-        seat=_str_arg(args, "seat_name", "connect")
-        or config.seat,
+        seat=seat_arg or env_config.seat,
         own_names=own, mention_names=mentions,
-        always_channels=config.always_channels,
-        mention=config.mention,
-        emit_joins=config.emit_joins,
-        emit_party=config.emit_party)
+        always_channels=always,
+        mention=mention,
+        emit_joins=env_config.emit_joins,
+        emit_party=env_config.emit_party)
     sink = EventSink(path)
     session.configure_events(config, sink)
     return sink
@@ -170,52 +250,160 @@ def _text(s, is_error=False):
             "isError": is_error}
 
 
+# Password/flood file caps (#306): both files are small
+# by construction; an unbounded read hex-decoded the
+# whole flood file into memory and a multi-line password
+# file sent a password containing a newline.
+_PASSWORD_FILE_CAP = 4096
+_FLOOD_FILE_CAP = 8 * 1024 * 1024
+_FLOOD_FRAME_CAP = 8192
+_FLOOD_FRAME_BYTES_CAP = 65536
+
+
+def _read_password_file(pass_file, label):
+    """Read a one-line password file. One trailing
+    newline (CRLF or LF) is the file terminator; edge
+    spaces are part of the password and survive. A
+    second line, a NUL, or an oversize file refuses
+    instead of sending a mangled password (#306). The
+    value itself never appears in an error."""
+    try:
+        with open(pass_file, "rb") as f:
+            raw = f.read(_PASSWORD_FILE_CAP + 1)
+    except OSError as e:
+        raise ToolError(f"cannot read {label} password file "
+                        f"{pass_file}: {e.strerror or e}")
+    if len(raw) > _PASSWORD_FILE_CAP:
+        raise ToolError(
+            f"{label} password file {pass_file} is over "
+            f"{_PASSWORD_FILE_CAP} bytes - not a one-line "
+            f"password file")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ToolError(
+            f"{label} password file {pass_file} is not "
+            f"valid UTF-8 text") from None
+    if text.endswith("\r\n"):
+        text = text[:-2]
+    elif text.endswith(("\n", "\r")):
+        text = text[:-1]
+    if "\n" in text or "\r" in text or "\x00" in text:
+        raise ToolError(
+            f"{label} password file {pass_file} holds "
+            f"more than one line - refusing to send a "
+            f"password containing a newline")
+    return text
+
+
+def _load_flood_frames(flood_file):
+    """Load the settings-flood hex file, bounded. A
+    named file with zero frames refuses: it passed the
+    required-flood gate and idled in the lobby, the
+    exact failure the gate exists to prevent (#306)."""
+    try:
+        with open(os.path.expanduser(flood_file),
+                  "rb") as f:
+            raw = f.read(_FLOOD_FILE_CAP + 1)
+    except OSError as e:
+        raise ToolError(
+            f"cannot read flood file {flood_file}: {e}")
+    if len(raw) > _FLOOD_FILE_CAP:
+        raise ToolError(
+            f"flood file {flood_file} is over "
+            f"{_FLOOD_FILE_CAP} bytes - not a settings "
+            f"flood capture")
+    try:
+        lines = [ln.strip()
+                 for ln in raw.decode("utf-8").splitlines()
+                 if ln.strip()]
+    except UnicodeDecodeError:
+        raise ToolError(
+            f"flood file {flood_file} is not valid "
+            f"UTF-8 hex text") from None
+    if not lines:
+        raise ToolError(
+            f"flood file {flood_file} holds no frames - "
+            f"the flood replay is required, without it "
+            f"the server never sends the character "
+            f"message and the session idles in the lobby")
+    if len(lines) > _FLOOD_FRAME_CAP:
+        raise ToolError(
+            f"flood file {flood_file} holds "
+            f"{len(lines)} frames, over the "
+            f"{_FLOOD_FRAME_CAP}-frame cap")
+    frames = []
+    for ln in lines:
+        try:
+            frame = bytes.fromhex(ln)
+        except ValueError as e:
+            raise ToolError(
+                f"cannot read flood file {flood_file}: {e}")
+        if len(frame) > _FLOOD_FRAME_BYTES_CAP:
+            raise ToolError(
+                f"flood file {flood_file} holds a "
+                f"{len(frame)}-byte frame, over the "
+                f"{_FLOOD_FRAME_BYTES_CAP}-byte cap")
+        frames.append(frame)
+    return frames
+
+
 # ------------------------------------------------------------------ tools
 
 
 def tool_connect(args):
-    host = _str_arg(args, "host", "dm_connect") \
+    host = _connect_str_arg(args, "host", "dm_connect") \
         or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' argument "
                         "or set NWN_DM_HOST")
     port = _connect_port(args, "dm_connect",
                          _env("NWN_DM_PORT"))
-    account = _str_arg(args, "account", "dm_connect") \
+    account = _connect_str_arg(args, "account", "dm_connect") \
         or _env("NWN_ACCOUNT") or "dm"
-    public_id = _str_arg(args, "public_id", "dm_connect") \
+    public_id = _connect_str_arg(args, "public_id",
+                                 "dm_connect") \
         or _env("NWN_PUBLIC_ID")
     in_world_timeout = _connect_timeout(
         args, "dm_connect", "NWN_IN_WORLD_TIMEOUT", 25.0)
-    character = _str_arg(args, "character", "dm_connect") \
+    character = _connect_str_arg(args, "character",
+                                 "dm_connect") \
         or _env("NWN_DM_CHARACTER")
     if not public_id:
         raise ToolError("no public CD key id: pass 'public_id' or "
                         "set NWN_PUBLIC_ID (it is public "
                         "information, broadcast in cleartext polls)")
+    if not character:
+        # Fail fast, before anything is staged: the DM
+        # vault list is empty by construction on this
+        # build, so without a configured character the
+        # direct load is never sent and the session
+        # idles in the lobby until the in-world timeout
+        # (Dec 3, 2026).
+        raise ToolError(
+            "DM entry needs a character resref: pass "
+            "'character' or set NWN_DM_CHARACTER - the DM "
+            "vault list is empty by construction, so there "
+            "is no default to fall back to")
     pass_file = os.path.expanduser(
-        _str_arg(args, "password_file", "dm_connect")
+        _connect_str_arg(args, "password_file", "dm_connect")
         or _env("NWN_DM_PASS_FILE")
         or "~/.nwn-dm-pass")
-    try:
-        with open(pass_file) as f:
-            password = f.read().strip()
-    except OSError as e:
-        raise ToolError(f"cannot read DM password file "
-                        f"{pass_file}: {e.strerror or e}")
+    password = _read_password_file(pass_file, "DM")
     if not password:
         raise ToolError(f"DM password file {pass_file} is empty; "
                         "the server silently drops passwordless "
                         "logins")
     cdkey_ini = os.path.expanduser(
-        _str_arg(args, "cdkey_ini", "connect")
+        _connect_str_arg(args, "cdkey_ini", "connect")
         or _env("NWN_CDKEY_INI")
         or "~/.local/share/Neverwinter Nights/cdkey.ini")
     try:
         cdkey = load_cdkey_token(cdkey_ini)
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
-    flood_file = _str_arg(args, "flood_file", "connect") \
+    flood_file = _connect_str_arg(args, "flood_file",
+                                  "connect") \
         or _env("NWN_FLOOD_FILE")
     if not flood_file:
         raise ToolError(
@@ -224,43 +412,56 @@ def tool_connect(args):
             "without it the server never sends the character "
             "message and the session never reaches in-world state "
             "(AUTH.md SS6)")
-    try:
-        with open(os.path.expanduser(flood_file)) as f:
-            flood_frames = [bytes.fromhex(ln.strip()) for ln in f
-                            if ln.strip()]
-    except (OSError, ValueError) as e:
-        raise ToolError(f"cannot read flood file {flood_file}: {e}")
-    bridge_db = _str_arg(args, "bridge_db", "dm_connect") \
-        or _env("NWN_BRIDGE_DB")
-    if bridge_db:
-        CTX.bridge_db = bridge_db
+    flood_frames = _load_flood_frames(flood_file)
+    # Bridge DB resolves fresh on every connect (#306):
+    # an explicit path commits on success, bridge_db=""
+    # clears it (env does not resurrect it), and absent
+    # leaves it unset so NWN_BRIDGE_DB is read at use
+    # time. It used to be sticky: a reconnect could
+    # neither clear nor re-point it.
+    if args.get("bridge_db") == "":
+        bridge_db = False
+    else:
+        bridge_db = _connect_str_arg(args, "bridge_db",
+                                     "dm_connect")
     try:
         hydrogen.load()
     except Exception as e:
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
-    if not character:
-        # Fail fast, before the login: the DM vault list is
-        # empty by construction on this build, so without a
-        # configured character the direct load is never sent
-        # and the session idles in the lobby until the
-        # in-world timeout (Dec 3, 2026).
-        raise ToolError(
-            "DM entry needs a character resref: pass "
-            "'character' or set NWN_DM_CHARACTER - the DM "
-            "vault list is empty by construction, so there "
-            "is no default to fall back to")
-    _configure_seat_events(CTX.session, "NWN_DM", args,
-                           f"{account}-dm", dm=True)
+    # Stage standing-state mutations and restore them on
+    # any failure (#306): a refused connect used to
+    # leave bridge tools queueing into the newly named
+    # DB and seat events emitting to the newly named
+    # file - state from a connect that never happened.
+    # Staging before the login keeps frame-time emission
+    # during connect; only success commits.
+    prior_bridge_db = CTX.bridge_db
+    prior_events = (CTX.session.event_config,
+                    CTX.session.event_sink)
     try:
+        _configure_seat_events(CTX.session, "NWN_DM", args,
+                               f"{account}-dm", dm=True)
+        CTX.bridge_db = bridge_db
         st = CTX.session.connect(
             host, port, account, public_id,
             password, cdkey, flood_frames,
             in_world_timeout=in_world_timeout,
             character=character)
     except SessionError as e:
+        CTX.bridge_db = prior_bridge_db
+        CTX.session.configure_events(*prior_events)
         raise ToolError(str(e))
+    except ToolError:
+        CTX.bridge_db = prior_bridge_db
+        CTX.session.configure_events(*prior_events)
+        raise
+    except (OSError, ValueError) as e:
+        CTX.bridge_db = prior_bridge_db
+        CTX.session.configure_events(*prior_events)
+        raise ToolError(f"seat events configuration "
+                        f"failed: {e}")
     lines = [
         f"Connected and in-world as DM '{account}'.",
         f"Server: {st['server_name'] or '(unnamed)'} "
@@ -276,14 +477,13 @@ def tool_connect(args):
                      f"{st['selected_character']} "
                      f"(entry requested"
                      f"{', confirmed by server' if st.get('ifo_confirmed') else ''})")
-    if CTX.bridge_db:
-        lines.append(f"Bridge DB: {CTX.bridge_db}")
+    if _bridge_db():
+        lines.append(f"Bridge DB: {_bridge_db()}")
     else:
         lines.append("Bridge DB: not configured (bridge tools "
                      "will say so until NWN_BRIDGE_DB is set or "
                      "bridge_db is passed here).")
     return _text("\n".join(lines))
-
 
 def tool_disconnect(args):
     if CTX.session.disconnect():
@@ -330,7 +530,7 @@ def tool_status(args):
     if st.get("seat_events"):
         lines.append(_seat_events_line(st["seat_events"]))
     lines.append(f"Bridge DB: "
-                 f"{CTX.bridge_db or 'not configured'}")
+                 f"{_bridge_db() or 'not configured'}")
     if st["last_error"]:
         lines.append(f"Last error: {st['last_error']}")
     return _text("\n".join(lines))
@@ -338,13 +538,13 @@ def tool_status(args):
 
 def tool_who(args):
     st = CTX.session.status()
-    host = _str_arg(args, "host", "dm_who") or st["host"] \
+    host = _connect_str_arg(args, "host", "dm_who") or st["host"] \
         or _env("NWN_DM_HOST")
     port = _connect_port(args, "dm_who", st["port"],
                          _env("NWN_DM_PORT"))
-    account = _str_arg(args, "account", "dm_who") \
+    account = _connect_str_arg(args, "account", "dm_who") \
         or st["account"] or _env("NWN_ACCOUNT") or "dm"
-    public_id = _str_arg(args, "public_id", "dm_who") \
+    public_id = _connect_str_arg(args, "public_id", "dm_who") \
         or _env("NWN_PUBLIC_ID") or ""
     lines = []
     polled = None
@@ -1030,14 +1230,15 @@ def _load_cdkey_and_flood(args):
     """Shared cdkey.ini + settings-flood loading for connect
     tools (same sources and errors as tool_connect)."""
     cdkey_ini = os.path.expanduser(
-        _str_arg(args, "cdkey_ini", "connect")
+        _connect_str_arg(args, "cdkey_ini", "connect")
         or _env("NWN_CDKEY_INI")
         or "~/.local/share/Neverwinter Nights/cdkey.ini")
     try:
         cdkey = load_cdkey_token(cdkey_ini)
     except (OSError, ValueError) as e:
         raise ToolError(f"cannot load CD key from {cdkey_ini}: {e}")
-    flood_file = _str_arg(args, "flood_file", "connect") \
+    flood_file = _connect_str_arg(args, "flood_file",
+                                  "connect") \
         or _env("NWN_FLOOD_FILE")
     if not flood_file:
         raise ToolError(
@@ -1045,13 +1246,7 @@ def _load_cdkey_and_flood(args):
             "NWN_FLOOD_FILE. The flood replay is required - "
             "without it the server never sends the character "
             "list and the session never progresses (PLAYER.md)")
-    try:
-        with open(os.path.expanduser(flood_file)) as f:
-            flood_frames = [bytes.fromhex(ln.strip()) for ln in f
-                            if ln.strip()]
-    except (OSError, ValueError) as e:
-        raise ToolError(f"cannot read flood file {flood_file}: {e}")
-    return cdkey, flood_frames
+    return cdkey, _load_flood_frames(flood_file)
 
 
 def _player_world_config(args, account, charname):
@@ -1074,7 +1269,7 @@ def _player_world_config(args, account, charname):
     Returns a dict, or None when no world DB is configured
     (placement + bridge movement are then unavailable and
     the seat behaves as it did before they existed)."""
-    db = _str_arg(args, "world_db", "player_connect") \
+    db = _connect_str_arg(args, "world_db", "player_connect") \
         or _env("NWN_PLAYER_WORLD_DB")
     if not db:
         return None
@@ -1098,10 +1293,10 @@ def _player_world_config(args, account, charname):
         "db": os.path.expanduser(db),
         "account": account,
         "charname": charname,
-        "bridge_tag": _str_arg(args, "bridge_tag",
+        "bridge_tag": _connect_str_arg(args, "bridge_tag",
                                "player_connect")
         or _env("NWN_PLAYER_BRIDGE_TAG"),
-        "entry_area": _str_arg(args, "entry_area",
+        "entry_area": _connect_str_arg(args, "entry_area",
                                "player_connect")
         or _env("NWN_PLAYER_ENTRY_AREA") or "dmfi_start_area",
         "entry_x": entry_x,
@@ -1273,20 +1468,20 @@ def _bridge_row(db_path, row_id):
 
 
 def tool_player_connect(args):
-    host = _str_arg(args, "host", "player_connect") \
+    host = _connect_str_arg(args, "host", "player_connect") \
         or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' argument "
                         "or set NWN_DM_HOST")
     port = _connect_port(args, "player_connect",
                          _env("NWN_DM_PORT"))
-    account = _str_arg(args, "account", "player_connect") \
+    account = _connect_str_arg(args, "account", "player_connect") \
         or _env("NWN_ACCOUNT") or "player"
-    public_id = _str_arg(args, "public_id", "player_connect") \
+    public_id = _connect_str_arg(args, "public_id", "player_connect") \
         or _env("NWN_PUBLIC_ID")
     in_world_timeout = _connect_timeout(
         args, "player_connect", "NWN_IN_WORLD_TIMEOUT", 25.0)
-    character = _str_arg(args, "character", "player_connect")
+    character = _connect_str_arg(args, "character", "player_connect")
     if not public_id:
         raise ToolError("no public CD key id: pass 'public_id' or "
                         "set NWN_PUBLIC_ID (it is public "
@@ -1295,17 +1490,12 @@ def tool_player_connect(args):
     # no player password set): no file is required, unlike the
     # DM login. A file is read only when one is named.
     password = ""
-    pass_file = _str_arg(args, "password_file",
-                         "player_connect") \
+    pass_file = _connect_str_arg(args, "password_file",
+                                 "player_connect") \
         or _env("NWN_PLAYER_PASS_FILE")
     if pass_file:
-        pass_file = os.path.expanduser(pass_file)
-        try:
-            with open(pass_file) as f:
-                password = f.read().strip()
-        except OSError as e:
-            raise ToolError(f"cannot read player password file "
-                            f"{pass_file}: {e.strerror or e}")
+        password = _read_password_file(
+            os.path.expanduser(pass_file), "player")
     cdkey, flood_frames = _load_cdkey_and_flood(args)
     try:
         hydrogen.load()
@@ -1313,15 +1503,28 @@ def tool_player_connect(args):
         raise ToolError(f"libhydrogen unavailable ({e}); set "
                         "HYDROGEN_LIB to a pre-overhaul build "
                         "(see hydrogen.py)")
-    _configure_seat_events(CTX.player, "NWN_PLAYER", args,
-                           f"{account}-player", dm=False)
+    # Stage seat events, restore on failure (#306): a
+    # refused player connect must not leave emission
+    # pointing at the newly named file.
+    prior_events = (CTX.player.event_config,
+                    CTX.player.event_sink)
     try:
+        _configure_seat_events(CTX.player, "NWN_PLAYER", args,
+                               f"{account}-player", dm=False)
         st = CTX.player.connect(
             host, port, account, public_id, password, cdkey,
             flood_frames, in_world_timeout=in_world_timeout,
             character=character)
     except SessionError as e:
+        CTX.player.configure_events(*prior_events)
         raise ToolError(str(e))
+    except ToolError:
+        CTX.player.configure_events(*prior_events)
+        raise
+    except (OSError, ValueError) as e:
+        CTX.player.configure_events(*prior_events)
+        raise ToolError(f"seat events configuration "
+                        f"failed: {e}")
     lines = [
         f"Player login accepted for '{account}' "
         f"(phase: {st['phase']}, state: {st['state']}).",
@@ -1402,7 +1605,7 @@ def tool_player_create(args):
     Connection arguments mirror player_connect's; the
     character file is 'bic_file', a path on the driver
     host."""
-    bic_file = _str_arg(args, "bic_file", "player_create")
+    bic_file = _connect_str_arg(args, "bic_file", "player_create")
     if not bic_file:
         raise ToolError("player_create needs 'bic_file': "
                         "the path of the .bic to upload")
@@ -1416,16 +1619,16 @@ def tool_player_create(args):
     if len(bic) < 100:
         raise ToolError(f"bic file {bic_file} is only "
                         f"{len(bic)} bytes - not a character")
-    host = _str_arg(args, "host", "player_create") \
+    host = _connect_str_arg(args, "host", "player_create") \
         or _env("NWN_DM_HOST")
     if not host:
         raise ToolError("no server host: pass the 'host' "
                         "argument or set NWN_DM_HOST")
     port = _connect_port(args, "player_create",
                          _env("NWN_DM_PORT"))
-    account = _str_arg(args, "account", "player_create") \
+    account = _connect_str_arg(args, "account", "player_create") \
         or _env("NWN_ACCOUNT") or "player"
-    public_id = _str_arg(args, "public_id", "player_create") \
+    public_id = _connect_str_arg(args, "public_id", "player_create") \
         or _env("NWN_PUBLIC_ID")
     in_world_timeout = _connect_timeout(
         args, "player_create", "NWN_IN_WORLD_TIMEOUT", 60.0)
@@ -1433,18 +1636,12 @@ def tool_player_create(args):
         raise ToolError("no public CD key id: pass "
                         "'public_id' or set NWN_PUBLIC_ID")
     password = ""
-    pass_file = _str_arg(args, "password_file",
-                         "player_create") \
+    pass_file = _connect_str_arg(args, "password_file",
+                                 "player_create") \
         or _env("NWN_PLAYER_PASS_FILE")
     if pass_file:
-        pass_file = os.path.expanduser(pass_file)
-        try:
-            with open(pass_file) as f:
-                password = f.read().strip()
-        except OSError as e:
-            raise ToolError(f"cannot read player password "
-                            f"file {pass_file}: "
-                            f"{e.strerror or e}")
+        password = _read_password_file(
+            os.path.expanduser(pass_file), "player")
     cdkey, flood_frames = _load_cdkey_and_flood(args)
     try:
         hydrogen.load()
@@ -2258,6 +2455,23 @@ def _str_arg(args, key, tool):
             f"got {value!r}")
     _refuse_lone_surrogates(value, tool, key)
     return value
+
+
+def _connect_str_arg(args, key, tool):
+    # Connect-family strings strip, and whitespace-only
+    # refuses (#306): host/account/seat_name/events_file
+    # of " " were truthy and flowed through as real
+    # values (an events file literally named space).
+    # Chat text keeps _str_arg: its whitespace is content.
+    value = _str_arg(args, key, tool)
+    if value is None:
+        return None
+    stripped = value.strip()
+    if not stripped:
+        raise ToolError(
+            f"{tool} {key!r} is whitespace-only - pass a "
+            f"real value or omit it")
+    return stripped
 
 
 def _connect_port(args, tool, *fallbacks):
@@ -4350,7 +4564,7 @@ def _bridge_enqueue_id(action, fields):
     insert fails. _bridge_enqueue is the text-returning wrapper
     the other DM bridge tools use.
     """
-    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    db = _bridge_db()
     if not db:
         raise BridgeError(
             "No bridge DB configured: set NWN_BRIDGE_DB or pass "
@@ -4363,7 +4577,7 @@ def _bridge_enqueue_id(action, fields):
 
 
 def _bridge_enqueue(action, fields):
-    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    db = _bridge_db()
     if not db:
         return _text(
             "No bridge DB configured: set NWN_BRIDGE_DB or pass "
@@ -4481,7 +4695,7 @@ def tool_jump(args):
     # that will actually be consumed.
     if not target_tag:
         _check_location_arg(args, "dm_jump")
-    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    db = _bridge_db()
     try:
         jump_id = _bridge_enqueue_id("jump", {
             "actor_tag": actor,
@@ -4566,7 +4780,7 @@ def tool_spawn(args):
             target_tag, "dm_spawn", "target_tag")
     _check_location_arg(args, "dm_spawn")
     actor = _tag_arg(args, "actor_tag", "dm_spawn") or ""
-    db = CTX.bridge_db or _env("NWN_BRIDGE_DB")
+    db = _bridge_db()
     try:
         row_id = _bridge_enqueue_id("spawn", {
             "actor_tag": actor,
@@ -4789,7 +5003,7 @@ def tool_player_resolve_tag(args):
     db = (_str_arg(args, "bridge_db",
                    "player_resolve_tag")
           or (CTX.player_world or {}).get("db")
-          or CTX.bridge_db or _env("NWN_BRIDGE_DB")
+          or _bridge_db()
           or _env("NWN_PLAYER_WORLD_DB"))
     if db and not isinstance(db, str):
         raise ToolError(
@@ -4935,7 +5149,11 @@ TOOLS = [
                        "lobby forever), send the entry request, "
                        "and hold the in-world session open. "
                        "Credentials come from arguments or "
-                       "environment, never from the repo.",
+                       "environment, never from the repo. "
+                       "'bridge_db' resolves fresh each "
+                       "connect: a path commits on success, "
+                       "an empty string clears it, absent "
+                       "reads NWN_BRIDGE_DB at use time.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4946,6 +5164,8 @@ TOOLS = [
                 "character": _STR,
                 "events_file": _STR, "seat_name": _STR,
                 "own_names": _STR, "mention_names": _STR,
+                "always_channels": _STR,
+                "mention": {"type": "boolean"},
                 "in_world_timeout": {"type": "number"},
             },
         },
@@ -5318,6 +5538,8 @@ TOOLS = [
                 "flood_file": _STR, "character": _STR,
                 "events_file": _STR, "seat_name": _STR,
                 "own_names": _STR, "mention_names": _STR,
+                "always_channels": _STR,
+                "mention": {"type": "boolean"},
                 "world_db": _STR, "bridge_tag": _STR,
                 "entry_area": _STR,
                 "entry_x": {"type": "number"},
