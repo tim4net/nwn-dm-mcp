@@ -31,7 +31,8 @@ recipe errors found in the 2026-12-15 audits:
   its sibling with Set Trap 4.
 
 Census note: nothing here flips docs/census.md. Rows
-stay as counted (34/15/4/2) until live evidence.
+stay as counted (40 works / 11 partial / 2 missing /
+2 not exercised) until live evidence.
 
 2026-12-15 19:05 CT lane B adds: the second-wizard
 rig spec that unblocks counterspell Option 1 (#114:
@@ -49,7 +50,9 @@ items in-session, so baseline/post diffs ride the
 tool surface; the saved .bic stays the hard witness
 for gold and Identified, which no tool reads.
 """
+import copy
 import math
+from types import MappingProxyType
 
 OBJECT_INVALID = 2130706432
 
@@ -84,12 +87,15 @@ def _require_oid(oid, what):
         raise ValueError(what)
 
 
-# Wire positions are FLOAT (float32); a finite double
-# past this packs as OverflowError downstream.
-_FLOAT32_MAX = 3.4028234663852886e38
+# Wire positions are FLOAT (float32), but a staging
+# position must also be area-plausible (#299): NWN
+# areas cap at 32x32 tiles of 10 m, so 1000 m per axis
+# is already generous headroom; 1e38 is a recipe
+# error, not a ground point.
+_POSITION_MAX = 1000.0
 
 
-def _require_position(x, y, z, what):
+def _require_position(x, y, z, what, allow_origin=True):
     for coord in (x, y, z):
         if isinstance(coord, bool) \
                 or not isinstance(coord, (int, float)):
@@ -99,8 +105,11 @@ def _require_position(x, y, z, what):
         except OverflowError:
             raise ValueError(what)
         if not math.isfinite(value) \
-                or abs(value) > _FLOAT32_MAX:
+                or abs(value) > _POSITION_MAX:
             raise ValueError(what)
+    if not allow_origin and float(x) == 0.0 \
+            and float(y) == 0.0 and float(z) == 0.0:
+        raise ValueError(what)
 
 
 def _require_index(value, what, hi=None):
@@ -119,6 +128,11 @@ def _require_index(value, what, hi=None):
 # spells -- a spec that validates here is what a
 # live window fires, so type confusion must refuse
 # as ValueError, never pass or traceback.
+# Default-spec sentinel: explicit None is a malformed
+# spec and must refuse, not silently mean the pin.
+_DEFAULT = object()
+
+
 def _is_int(value):
     return isinstance(value, int) \
         and not isinstance(value, bool)
@@ -155,36 +169,104 @@ def _validate_fresh(spec, what):
                 "fresh-upload rules: XP/gold/items 0")
 
 
+# Feat/spell ids index 2da tables; 2047 is a generous
+# ceiling for both (pinned ids top out under 1000), so
+# 999999 is a recipe error, not a sheet (#299).
+_ID_MAX = 2047
+
+
 def _validate_id_list(spec, key, what):
     values = _spec_field(spec, key, what)
     if not isinstance(values, (list, tuple)) \
-            or any(not _is_int(v) or v < 0
+            or any(not _is_int(v) or v < 0 or v > _ID_MAX
                    for v in values) \
             or len(set(values)) != len(values):
         raise ValueError(
-            "%s %s must be distinct int ids" % (what, key))
+            "%s %s must be distinct int ids 0..%d"
+            % (what, key, _ID_MAX))
     return values
 
 
-def _validate_optional_shape(spec, what):
-    if "feats" in spec:
-        _validate_id_list(spec, "feats", what)
-    if "skill_points_left" in spec:
-        left = spec["skill_points_left"]
-        if not _is_int(left) or left < 0:
+def _check_keys(spec, pinned, what):
+    # Unknown/typo keys refuse instead of silently
+    # dropping their validation (#299, same class as
+    # dm_remote config keys #297).
+    if not isinstance(spec, dict):
+        raise ValueError("%s spec must be a dict" % what)
+    unknown = set(spec) - set(pinned)
+    if unknown:
+        raise ValueError(
+            "%s spec unknown keys %r"
+            % (what, sorted(map(repr, unknown))))
+
+
+def _pin_fields(spec, pinned, keys, what):
+    # Identity fields must equal the pinned rig exactly
+    # (#299): a validator that passes a different sheet
+    # is not validating the rig the live leg fires.
+    for key in keys:
+        value = _spec_field(spec, key, what)
+        want = pinned[key]
+        if isinstance(want, int) \
+                and not isinstance(want, bool):
+            ok = _is_int(value) and value == want
+        elif isinstance(want, (list, tuple)):
+            ok = isinstance(value, (list, tuple)) \
+                and list(value) == list(want)
+        else:
+            ok = type(value) is type(want) \
+                and value == want
+        if not ok:
             raise ValueError(
-                "%s skill_points_left must be int >= 0"
-                % what)
-    if "hp" in spec:
-        hp = spec["hp"]
-        if not isinstance(hp, (list, tuple)) \
-                or len(hp) != 2 \
-                or any(not _is_int(v) or v < 1
-                       for v in hp) \
-                or hp[0] > hp[1]:
-            raise ValueError(
-                "%s hp must be (current, max) ints"
-                % what)
+                "%s %s must be pinned %r, got %r"
+                % (what, key, want, value))
+
+
+def _validate_hp(spec, what, hp_max):
+    hp = _spec_field(spec, "hp", what)
+    if not isinstance(hp, (list, tuple)) \
+            or len(hp) != 2 \
+            or any(not _is_int(v) or v < 1 for v in hp) \
+            or hp[0] > hp[1] or hp[1] > hp_max:
+        raise ValueError(
+            "%s hp must be (current, max) ints with "
+            "max <= %d (hit die + CON)" % (what, hp_max))
+    return hp
+
+
+def _validate_points_left(spec, what, spent, allowance):
+    left = _spec_field(spec, "skill_points_left", what)
+    if not _is_int(left) or left < 0 \
+            or spent + left > allowance:
+        raise ValueError(
+            "%s skill_points_left must fit the allowance "
+            "(spent %d of %d)" % (what, spent, allowance))
+
+
+def _validate_abilities(spec, what):
+    abilities = _spec_field(spec, "abilities", what)
+    if not isinstance(abilities, dict) \
+            or set(abilities) != {"str", "dex", "con",
+                                  "int", "wis", "cha"} \
+            or any(not _is_int(v) or not 3 <= v <= 18
+                   for v in abilities.values()):
+        raise ValueError(
+            "%s abilities must be the six chargen scores, "
+            "ints 3..18" % what)
+    return abilities
+
+
+def _require_relative_path(value, what):
+    # Build paths stay inside the checkout (#299): no
+    # absolute paths, no traversal, no backslashes.
+    if not isinstance(value, str) or not value \
+            or value.startswith(("-", "/", "\\")) \
+            or "\\" in value or ":" in value.split("/")[0] \
+            or ".." in value.split("/"):
+        raise ValueError(
+            "%s must be a relative path inside the "
+            "checkout" % what)
+    return value
 
 # --- Trap rig spec (#115) ---------------------------------
 # Sibling of fixtures/bic/rgxrogue1.bic (see
@@ -238,16 +320,53 @@ TRAP_ITEM = {
 }
 
 
-def validate_trap_rig(spec=TRAP_RIG):
-    """Raise ValueError if the rig spec is not a legal
-    Rogue-1 sheet shape for the traps legs."""
+# Validator defaults read an import-time snapshot, not
+# the live module dict (#299): mutating TRAP_RIG after
+# import cannot silently re-pin what validate_*()
+# accepts; a mutated spec passed explicitly refuses on
+# the identity pins below.
+_PINNED_TRAP_RIG = copy.deepcopy(TRAP_RIG)
+_PINNED_TRAP_ITEM = copy.deepcopy(TRAP_ITEM)
+
+
+def validate_trap_item(spec=_DEFAULT):
+    """Raise ValueError if the trap item spec is not
+    the pinned module-verified kit (#299)."""
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_TRAP_ITEM)
+    _check_keys(spec, _PINNED_TRAP_ITEM, "trap item")
+    _pin_fields(spec, _PINNED_TRAP_ITEM, ("resref",),
+                "trap item")
+    for key in ("label", "provenance"):
+        value = _spec_field(spec, key, "trap item")
+        if not isinstance(value, str) or not value:
+            raise ValueError(
+                "trap item %s must be a non-empty string"
+                % key)
+    if _spec_field(spec, "module_verified",
+                   "trap item") is not True:
+        raise ValueError(
+            "trap item module_verified must be True")
+    return True
+
+
+def validate_trap_rig(spec=_DEFAULT):
+    """Raise ValueError if the rig spec is not the
+    pinned Rogue-1 trap rig sheet (#299)."""
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_TRAP_RIG)
+    _check_keys(spec, _PINNED_TRAP_RIG, "trap rig")
+    _pin_fields(
+        spec, _PINNED_TRAP_RIG,
+        ("fixture", "first_name", "last_name", "tag",
+         "class_id", "level", "template", "feats"),
+        "trap rig")
     # Rogue fixture SkillList carries 28 skills (0..27).
     ranks = _validate_ranks(spec, "trap rig", 27)
-    if _spec_field(spec, "class_id", "trap rig") != 8 \
-            or not _is_int(spec["class_id"]) \
-            or _spec_field(spec, "level", "trap rig") != 1 \
-            or not _is_int(spec["level"]):
-        raise ValueError("trap rig must be Rogue 1")
+    if ranks != _PINNED_TRAP_RIG["ranks"]:
+        raise ValueError(
+            "trap rig ranks must be the pinned skill set "
+            "%r" % (_PINNED_TRAP_RIG["ranks"],))
     if ranks.get(SKILL_SET_TRAP, 0) < 1:
         raise ValueError("trap rig needs Set Trap ranks")
     if ranks.get(SKILL_DISABLE_TRAP, 0) < 1:
@@ -257,15 +376,40 @@ def validate_trap_rig(spec=TRAP_RIG):
         raise ValueError(
             "ranks total %d, Rogue-1 allowance is 32" % total)
     _validate_fresh(spec, "trap rig")
-    _validate_optional_shape(spec, "trap rig")
+    _validate_id_list(spec, "feats", "trap rig")
+    # Rogue d6 + CON 1 = 7 max at level 1.
+    _validate_hp(spec, "trap rig", 7)
+    _pin_fields(spec, _PINNED_TRAP_RIG, ("hp",),
+                "trap rig")
+    _validate_points_left(spec, "trap rig", total, 32)
     return True
 
 
-def trap_rig_build_commands(spec=TRAP_RIG):
-    """Exact desk commands to build + verify the rig,
-    mirroring the rgxrogue1 construction. Returns a
-    list of argv lists; running them is a desk lane
-    step, not done by importing this module."""
+def trap_rig_build_commands(spec=_DEFAULT):
+    """PARTIAL desk build sequence for the rig (#299):
+    returns only the bic_builder argv, mirroring the
+    rgxrogue1 construction. Executing the returned
+    commands alone builds an UNVERIFIED half-rig: the
+    caller must still run the gff_edit skill/HP/feat
+    rebuild and the re-parse verify noted below before
+    the fixture is usable. Running anything is a desk
+    lane step, not done by importing this module."""
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_TRAP_RIG)
+    if isinstance(spec, dict):
+        # Path safety first, so a clobber/traversal
+        # attempt names itself instead of failing an
+        # identity pin downstream.
+        template = _require_relative_path(
+            _spec_field(spec, "template", "trap rig"),
+            "trap rig template")
+        fixture = _require_relative_path(
+            _spec_field(spec, "fixture", "trap rig"),
+            "trap rig fixture")
+        if template == fixture:
+            raise ValueError(
+                "trap rig fixture must not overwrite the "
+                "template in place")
     validate_trap_rig(spec)
     # Every argv entry must be a plain string; a
     # dash-leading name/tag would be parsed as an
@@ -305,7 +449,9 @@ def set_trap_call(kit_oid, x, y, z, property_index=0):
     2026-12-16, #115 comment 7776954639).
 
     kit_oid is the kit item oid from the inventory
-    read after dm_give. property_index is the index
+    read after dm_give (caller duty: it must name the
+    kit, not the seat or a placed trap -- oid shape
+    alone cannot tell). property_index is the index
     of the type-0x46 property in the kit property
     list -- verify it against the saved .bic
     PropertiesList before firing; 0 is only the
@@ -353,11 +499,11 @@ def set_trap_skill_call(x, y, z, subskill=0):
     _require_position(
         x, y, z,
         "set skill arm position must be finite numbers")
-    # Subskill rides a BYTE (protocol build_input_
-    # use_skill); server caps it at 0xFF.
+    # Only subskills 0/1 are pinned arms (#299); other
+    # BYTE values are untested recipe drift.
     _require_index(
-        subskill, "set skill arm needs a subskill 0..255",
-        hi=255)
+        subskill, "set skill arm needs a subskill 0 or 1",
+        hi=1)
     return {"skill": "set_trap",
             "object_id": OBJECT_INVALID,
             "subskill": subskill,
@@ -367,7 +513,8 @@ def set_trap_skill_call(x, y, z, subskill=0):
 def disable_trap_call(trap_oid, x, y, z):
     """player_use_skill args for the disable leg.
     trap_oid comes from perception/inspect of the
-    placed trap. Subskill 0 (plain form); recover
+    placed trap (caller duty: not the kit oid or the
+    seat itself). Subskill 0 (plain form); recover
     semantics are unpinned until a state witness
     (kit returned to inventory or not) pins them."""
     _require_oid(trap_oid, "disable leg needs a real trap oid")
@@ -384,7 +531,9 @@ def disable_trap_call(trap_oid, x, y, z):
 def counterspell_toggle(caster_oid):
     """player_toggle_mode args to toggle counterspell
     ON or OFF: both directions send this exact full
-    form. A bare counterspell toggle (no oid) is
+    form. Caller duty: caster_oid is the OTHER seat,
+    never the counter seat itself. A bare counterspell
+    toggle (no oid) is
     refused client-side; there is no clear-target
     verb. NO queue witness exists for ToggleMode;
     a silent toggle window proves nothing."""
@@ -397,7 +546,7 @@ def counterspell_toggle(caster_oid):
 # family): Dispel Magic is 3rd level, so at this
 # level the counter must be the SAME spell the
 # caster casts (Magic Missile memorized on both).
-COUNTERSPELL_OPTION1 = [
+COUNTERSPELL_OPTION1 = (
     "counter seat: rest, player_memorize Magic Missile; "
     "baseline memorized slots from saved .bic readback",
     "caster seat: second wizard rig, Magic Missile "
@@ -417,7 +566,7 @@ COUNTERSPELL_OPTION1 = [
     "failure legs: caster out of range; caster casts "
     "a spell not memorized on the counter seat "
     "(expect no counter); toggle on a non-caster oid",
-]
+)
 
 # Option 2 (repeatable): module-scripts/rgx_cs_cue.nss
 # on a spawned caster, fired via dm_runscript after
@@ -500,18 +649,27 @@ WIZARD_RIG = {
 }
 
 
-def validate_wizard_rig(spec=WIZARD_RIG):
-    """Raise ValueError if the spec is not a legal
-    Wizard-1 sheet shape that can memorize/cast 107."""
-    if _spec_field(spec, "class_id", "wizard rig") != 10 \
-            or not _is_int(spec["class_id"]) \
-            or _spec_field(spec, "level", "wizard rig") != 1 \
-            or not _is_int(spec["level"]):
-        raise ValueError("wizard rig must be Wizard 1")
-    abilities = _spec_field(spec, "abilities", "wizard rig")
-    if not isinstance(abilities, dict) \
-            or not _is_int(abilities.get("int")):
-        raise ValueError("wizard rig needs int Int")
+_PINNED_WIZARD_RIG = copy.deepcopy(WIZARD_RIG)
+
+
+def validate_wizard_rig(spec=_DEFAULT):
+    """Raise ValueError if the spec is not the pinned
+    Wizard-1 rig sheet that memorizes/casts 107 (#299)."""
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_WIZARD_RIG)
+    _check_keys(spec, _PINNED_WIZARD_RIG, "wizard rig")
+    _pin_fields(
+        spec, _PINNED_WIZARD_RIG,
+        ("fixture", "first_name", "last_name", "tag",
+         "class_id", "level", "school", "template",
+         "race", "feats", "known_l0", "known_l1",
+         "memorized_l1", "memorized_l1_target"),
+        "wizard rig")
+    abilities = _validate_abilities(spec, "wizard rig")
+    if abilities != _PINNED_WIZARD_RIG["abilities"]:
+        raise ValueError(
+            "wizard rig abilities must be the pinned "
+            "scores %r" % (_PINNED_WIZARD_RIG["abilities"],))
     intel = abilities["int"]
     if intel < 11:
         raise ValueError(
@@ -523,20 +681,26 @@ def validate_wizard_rig(spec=WIZARD_RIG):
     if len(known_l1) != 3 + (intel - 10) // 2:
         raise ValueError(
             "known L1 count must be 3 + Int mod")
-    if "known_l0" in spec:
-        _validate_id_list(spec, "known_l0", "wizard rig")
+    _validate_id_list(spec, "known_l0", "wizard rig")
+    # L1 slots derive from Int (#299): base 1 plus the
+    # bonus-spell table (Int mod 1..4 -> +1, 5..8 -> +2).
+    int_mod = (intel - 10) // 2
+    bonus = 0 if int_mod < 1 else 1 + (int_mod - 1) // 4
     slots = _spec_field(spec, "l1_slots_per_day",
                         "wizard rig")
-    if not _is_int(slots) or slots < 1:
-        raise ValueError("needs at least one L1 slot")
+    if not _is_int(slots) or slots != 1 + bonus:
+        raise ValueError(
+            "l1_slots_per_day must be %d for Int %d"
+            % (1 + bonus, intel))
     # Wizard fixture SkillList carries 39 skills (0..38).
     ranks = _validate_ranks(spec, "wizard rig", 38)
+    if ranks != _PINNED_WIZARD_RIG["ranks"]:
+        raise ValueError(
+            "wizard rig ranks must be the pinned "
+            "allocation %r" % (_PINNED_WIZARD_RIG["ranks"],))
     # Cross-class ranks cap at 2 at level 1; wizard
     # class skills are Concentration/Lore/Spellcraft
-    # plus Craft Armor/Weapon (25/26). The built
-    # allocation is the template level-1 record
-    # verbatim (human template, SkillPoints 0), so no
-    # allowance arithmetic is re-derived here.
+    # plus Craft Armor/Weapon (25/26).
     for skill, rank in ranks.items():
         if skill not in (1, 7, 16, 25, 26) and rank > 2:
             raise ValueError(
@@ -547,20 +711,39 @@ def validate_wizard_rig(spec=WIZARD_RIG):
             raise ValueError(
                 "wizard class skill %d unranked" % needed)
     _validate_fresh(spec, "wizard rig")
-    _validate_optional_shape(spec, "wizard rig")
+    _validate_id_list(spec, "feats", "wizard rig")
+    # Wizard d4 + CON mod (12 -> +1) = 5 max at level 1.
+    _validate_hp(spec, "wizard rig",
+                 4 + (abilities["con"] - 10) // 2)
+    _pin_fields(spec, _PINNED_WIZARD_RIG, ("hp",),
+                "wizard rig")
+    # Template level-1 record spent its allowance
+    # (SkillPoints 0); banked points contradict it.
+    _validate_points_left(
+        spec, "wizard rig", sum(ranks.values()),
+        sum(ranks.values()))
     return True
 
 
-def memorize_magic_missile_call(spell_slot):
+def memorize_magic_missile_call(spell_slot,
+                               slots_per_day=2):
     """player_memorize args for 107. spell_slot is the
     recorded empty L1 slot index from the saved .bic
     readback (0-based within the level); memorize on
-    an occupied slot is a no-op (CAST_REST_RESEARCH)."""
-    # Spell slot rides a BYTE (protocol memorize);
-    # server caps it at 0xFF.
+    an occupied slot is a no-op (CAST_REST_RESEARCH).
+    slots_per_day is the rig slot count the slot must
+    fall inside (#299; wizard rig default 2) -- a slot
+    the sheet does not have is a recipe error, not a
+    BYTE-range value to fire."""
+    if not _is_int(slots_per_day) \
+            or not 1 <= slots_per_day <= 16:
+        raise ValueError(
+            "slots_per_day must be int 1..16")
     _require_index(
-        spell_slot, "needs a recorded L1 slot index 0..255",
-        hi=255)
+        spell_slot,
+        "needs a recorded L1 slot index below "
+        "slots_per_day",
+        hi=slots_per_day - 1)
     return {"spell_id": SPELL_MAGIC_MISSILE,
             "spell_slot": spell_slot, "multi_class": 0}
 
@@ -568,7 +751,8 @@ def memorize_magic_missile_call(spell_slot):
 def cast_magic_missile_call(target_oid):
     """player_cast cue args: flags=1 HAS_TARGET form.
     Default flags 0 is the self-cast form and is NOT
-    the recipe cast."""
+    the recipe cast. Caller duty: target_oid is the
+    counter seat, never the caster itself."""
     _require_oid(target_oid, "cue cast needs a target oid")
     return {"spell_id": SPELL_MAGIC_MISSILE, "flags": 1,
             "target": target_oid, "multi_class": 0}
@@ -584,7 +768,7 @@ def cast_magic_missile_call(target_oid):
 # the hostile leg is player_attack from the caster
 # seat BEFORE the toggle, only if the non-hostile
 # cast draws no counter (pinned negative first).
-COUNTERSPELL_FIRE_ORDER = [
+COUNTERSPELL_FIRE_ORDER = (
     "0. seats in range, same area; record both oids "
     "from perception/roster and baseline saved-.bic "
     "MemorizedList1 (spell, Ready) on BOTH seats",
@@ -617,7 +801,7 @@ COUNTERSPELL_FIRE_ORDER = [
     "7. failure legs: caster out of range; caster "
     "casts a spell not memorized on counter seat "
     "(expect no counter); toggle on a non-caster oid",
-]
+)
 
 
 # --- Lockflip ranked seat (#108 arm B) --------------------
@@ -632,40 +816,72 @@ COUNTERSPELL_FIRE_ORDER = [
 # same way as the wizard rig.
 ROGUE_RIG = {
     "fixture": "fixtures/bic/rgxrogue1.bic",
+    "first_name": "Rig",
+    "last_name": "Rogue",
     "tag": "RGX_ROGUE1",
     "class_id": 8,  # Rogue
     "level": 1,
     "dex": 13,
+    # Fresh-upload fields pinned like the sibling rigs
+    # (#299); fixture re-parse in test_staging_specs.py
+    # carries XP/gold/items 0, feats [0, 3], HP 7/7,
+    # SkillPoints 0.
+    "xp": 0,
+    "gold": 0,
+    "items": 0,
+    "hp": (7, 7),
+    "feats": [0, 3],
+    "skill_points_left": 0,
     "ranks": {2: 4, 5: 4, 6: 4, 8: 4, 9: 4,
               13: 4, 14: 4, 21: 4},
 }
 
+_PINNED_ROGUE_RIG = copy.deepcopy(ROGUE_RIG)
 
-def validate_rogue_rig(spec=ROGUE_RIG):
-    """Raise ValueError if the rogue rig cannot fire
-    the lockflip pick leg (Open Lock trained-only)."""
+
+def validate_rogue_rig(spec=_DEFAULT):
+    """Raise ValueError if the spec is not the pinned
+    rgxrogue1 sheet (lockflip/pickpocket legs, #299)."""
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_ROGUE_RIG)
+    _check_keys(spec, _PINNED_ROGUE_RIG, "rogue rig")
+    _pin_fields(
+        spec, _PINNED_ROGUE_RIG,
+        ("fixture", "first_name", "last_name", "tag",
+         "class_id", "level", "dex", "feats"),
+        "rogue rig")
     ranks = _validate_ranks(spec, "rogue rig", 27)
-    if _spec_field(spec, "class_id", "rogue rig") != 8 \
-            or not _is_int(spec["class_id"]) \
-            or _spec_field(spec, "level", "rogue rig") != 1 \
-            or not _is_int(spec["level"]):
-        raise ValueError("rogue rig must be Rogue 1")
-    if not _is_int(_spec_field(spec, "dex", "rogue rig")):
-        raise ValueError("rogue rig needs int Dex")
+    if ranks != _PINNED_ROGUE_RIG["ranks"]:
+        raise ValueError(
+            "rogue rig ranks must be the pinned skill "
+            "set %r" % (_PINNED_ROGUE_RIG["ranks"],))
     if ranks.get(SKILL_OPEN_LOCK, 0) < 1:
         raise ValueError(
             "lockflip pick leg needs Open Lock ranks "
             "(trained-only; 0 ranks cannot attempt)")
     if sum(ranks.values()) != 32:
         raise ValueError("Rogue-1 allowance is 32")
+    _validate_fresh(spec, "rogue rig")
+    _validate_id_list(spec, "feats", "rogue rig")
+    _validate_hp(spec, "rogue rig", 7)
+    _pin_fields(spec, _PINNED_ROGUE_RIG, ("hp",),
+                "rogue rig")
+    _validate_points_left(spec, "rogue rig",
+                          sum(ranks.values()), 32)
     return True
 
 
 def _dex_total(spec, skill, what):
-    ranks = _validate_ranks(spec, what, 27)
-    dex = _spec_field(spec, "dex", what)
-    if not _is_int(dex):
-        raise ValueError("%s needs int Dex" % what)
+    # Totals route through rig validation (#299): a
+    # bare ranks dict must not read as the pinned +5.
+    if spec is _DEFAULT:
+        spec = copy.deepcopy(_PINNED_ROGUE_RIG)
+    validate_rogue_rig(spec)
+    ranks = spec["ranks"]
+    dex = spec["dex"]
+    if not 3 <= dex <= 18:
+        raise ValueError("%s Dex out of chargen range"
+                         % what)
     if ranks.get(skill, 0) < 1:
         raise ValueError(
             "%s needs skill %d ranks (trained-only; "
@@ -673,7 +889,7 @@ def _dex_total(spec, skill, what):
     return ranks[skill] + (dex - 10) // 2
 
 
-def open_lock_total(spec=ROGUE_RIG):
+def open_lock_total(spec=_DEFAULT):
     """Open Lock check total: ranks + Dex mod. Take-20
     out of combat caps the pickable DC at 20 + total
     (rgxrogue1: +5, DC <= 25)."""
@@ -694,7 +910,7 @@ def open_lock_call(door_oid, x, y, z):
             "x": x, "y": y, "z": z}
 
 
-LOCKFLIP_FIRE_ORDER = [
+LOCKFLIP_FIRE_ORDER = (
     "0. read door lock fields first (bridge inspect / "
     "module extract): Lockable, Locked, KeyRequired, "
     "KeyTag, OpenLockDC, LockDC; confirm rig saved "
@@ -718,7 +934,7 @@ LOCKFLIP_FIRE_ORDER = [
     "0->1 flip via player verbs (not DM state "
     "change), feedback ids pinned; census flips "
     "only on that evidence",
-]
+)
 
 
 # --- Pickpocket leg 2 + store control (#105) --------------
@@ -730,7 +946,8 @@ LOCKFLIP_FIRE_ORDER = [
 # twin and no client store-open verb (store must be
 # open server-side). Identify lore route already PASS
 # live (seat 8800, row 937 Identified=1; census
-# identify PARTIAL, 34/15/4/2); what remains on #105
+# identify PARTIAL, 40 works / 11 partial / 2 missing /
+# 2 not exercised); what remains on #105
 # is pickpocket leg 2 and the store control.
 # ROGUE_RIG above is the same rgxrogue1 sheet: Pick
 # Pocket (skill 13) 4 ranks, Dex 13, total +5.
@@ -746,16 +963,18 @@ LOCKFLIP_FIRE_ORDER = [
 # drift (Glimmer wart on #158, 2026-12-16). Only
 # 4/5/46/47/48 remain predictions, until observed
 # (observed-ids-only rule).
-PICKPOCKET_PREDICTED_FEEDBACK = {
+# Frozen (#299): an importer mutating the watch list
+# must not re-pin what later readers quote.
+PICKPOCKET_PREDICTED_FEEDBACK = MappingProxyType({
     4: "SKILL_PICKPOCKET_STOLE_ITEM",
     5: "SKILL_PICKPOCKET_STOLE_GOLD",
     46: "SKILL_PICKPOCKET_ATTEMPTING_TO_STEAL",
     47: "SKILL_PICKPOCKET_STOLE_ITEM_TARGET",
     48: "SKILL_PICKPOCKET_STOLE_GOLD_TARGET",
-}
+})
 
 
-def pickpocket_total(spec=ROGUE_RIG):
+def pickpocket_total(spec=_DEFAULT):
     """Pick Pocket check total: ranks + Dex mod
     (rgxrogue1: 4 + 1 = +5)."""
     return _dex_total(spec, SKILL_PICKPOCKET,
@@ -765,19 +984,22 @@ def pickpocket_total(spec=ROGUE_RIG):
 def pickpocket_call(target_oid, x, y, z):
     """player_use_skill args for leg 2 (6/07 skill
     13). Target is a staged non-hostile creature,
-    never a held tester seat; pass its perceived
-    position explicitly, not the (0,0,0) default."""
+    never a held tester seat or the seat itself
+    (caller duty); pass its perceived position
+    explicitly, not the (0,0,0) default."""
     _require_oid(
         target_oid, "pickpocket leg needs a real target oid")
     _require_position(
         x, y, z,
-        "pickpocket leg position must be finite numbers")
+        "pickpocket leg position must be the perceived "
+        "target position, not (0,0,0)",
+        allow_origin=False)
     return {"skill": "pickpocket",
             "object_id": target_oid,
             "x": x, "y": y, "z": z}
 
 
-PICKPOCKET_FIRE_ORDER = [
+PICKPOCKET_FIRE_ORDER = (
     "0. upload rgxrogue1.bic on a rig account (Tim "
     "plain-words gate; never a held tester seat); "
     "confirm saved .bic SkillList[13].Rank = 4 "
@@ -812,9 +1034,9 @@ PICKPOCKET_FIRE_ORDER = [
     "inventory before any respawn noise); no queue "
     "witness at all (untrained/range gate -- back "
     "to staging, do not retry blind)",
-]
+)
 
-STORE_IDENTIFY_FIRE_ORDER = [
+STORE_IDENTIFY_FIRE_ORDER = (
     "0. fresh unidentified item on the seat (do not "
     "reuse the lore-leg item; spares from that leg "
     "stay Identified=0), record item oid and gold "
@@ -835,7 +1057,7 @@ STORE_IDENTIFY_FIRE_ORDER = [
     "logout; silent no-flip legs: store not open, "
     "insufficient gold, already identified, "
     "wrong oid -- change one variable per retry",
-]
+)
 
 
 def _main(argv):
@@ -848,9 +1070,16 @@ def _main(argv):
     if argv:
         print("usage: staging_specs.py [--help]")
         return 2
-    validate_trap_rig()
-    validate_wizard_rig()
-    validate_rogue_rig()
+    try:
+        validate_trap_rig()
+        validate_trap_item()
+        validate_wizard_rig()
+        validate_rogue_rig()
+    except ValueError as exc:
+        # Clean refusal, not a traceback (#299).
+        import sys
+        print("staging_specs: %s" % exc, file=sys.stderr)
+        return 2
     print("trap rig spec ok:", TRAP_RIG["fixture"],
           "ranks", TRAP_RIG["ranks"])
     print("wizard rig spec ok:", WIZARD_RIG["fixture"],
@@ -858,7 +1087,7 @@ def _main(argv):
     print("rogue rig spec ok:", ROGUE_RIG["fixture"],
           "open lock total", open_lock_total(),
           "pickpocket total", pickpocket_total())
-    print("set leg:", set_trap_call(424243, 0.0, 0.0, 0.0))
+    print("set leg:", set_trap_call(424243, 10.0, 20.0, 0.0))
     print("counterspell:", counterspell_toggle(12345))
     return 0
 

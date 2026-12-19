@@ -61,25 +61,29 @@ def main():
     assert counterspell_toggle(0xFFFFFFFE)["object_id"] \
         == 0xFFFFFFFE
 
-    # BYTE fields.
-    for bad in (256, 99999):
+    # Slot/subskill are pinned-arm ranges (#299), not
+    # bare BYTE ranges: rig has 2 L1 slots, subskill
+    # arms are 0/1 only.
+    for bad in (2, 256, 99999):
         expect_value_error(
             lambda s=bad: memorize_magic_missile_call(s),
             "spell_slot %r" % (bad,))
+    for bad in (2, 256, 99999):
         expect_value_error(
             lambda s=bad: set_trap_skill_call(
                 0, 0, 0, subskill=s),
             "subskill %r" % (bad,))
-    assert memorize_magic_missile_call(255)["spell_slot"] == 255
+    assert memorize_magic_missile_call(1)["spell_slot"] == 1
     assert set_trap_skill_call(
-        0, 0, 0, subskill=255)["subskill"] == 255
+        0, 0, 0, subskill=1)["subskill"] == 1
 
-    # Positions must pack as wire FLOAT.
-    for bad in (1e308, -1e308, 10 ** 400, 3.5e38):
+    # Positions must be area-plausible (#299), not just
+    # packable as wire FLOAT.
+    for bad in (1e308, -1e308, 10 ** 400, 3.5e38, 1e30):
         expect_value_error(
             lambda p=bad: disable_trap_call(5, p, 0, 0),
             "position %r" % (bad,))
-    assert disable_trap_call(5, 1e30, 0, 0)["x"] == 1e30
+    assert disable_trap_call(5, 320.0, 0, 0)["x"] == 320.0
 
     # Malformed specs raise ValueError, never crash.
     for validate in (validate_trap_rig,
