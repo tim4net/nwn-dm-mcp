@@ -1058,27 +1058,128 @@ def _parse_inspect_result_str(result):
     }
 
 
+# (name, type, notnull, pk) as PRAGMA table_info reports the
+# CREATE_TABLE_SQL shape; the NWScript consumer creates the
+# identical table (rgx_bridge_init.nss), so a pre-existing
+# table that differs is the wrong database or a foreign schema
+# and refuses by name instead of failing later (#303).
+_QUEUE_SCHEMA = [
+    ("id", "INTEGER", 0, 1),
+    ("created_at", "TEXT", 0, 0),
+    ("actor_tag", "TEXT", 0, 0),
+    ("action", "TEXT", 1, 0),
+    ("target_tag", "TEXT", 0, 0),
+    ("location", "TEXT", 0, 0),
+    ("message", "TEXT", 0, 0),
+    ("param", "TEXT", 0, 0),
+    ("status", "TEXT", 1, 0),
+    ("result", "TEXT", 0, 0),
+    ("sent_at", "TEXT", 0, 0),
+]
+# Writer-side field caps (#303): generous multiples of every
+# legal caller value (tags/resrefs are <=32 chars, message is
+# a stack count today), bounded so a runaway field cannot mint
+# an unbounded row the consumer then has to swallow.
+_FIELD_CAPS = {"action": 64, "actor_tag": 256,
+               "target_tag": 256, "location": 256,
+               "message": 8192, "param": 4096}
+_SQLITE_INT64_MAX = 2 ** 63 - 1
+
+
+def _check_field(name, value, required):
+    if value is None:
+        if required:
+            raise BridgeError(f"bridge {name} must be a string")
+        return
+    if not isinstance(value, str):
+        raise BridgeError(
+            f"bridge {name} must be a string, got "
+            f"{type(value).__name__}")
+    if len(value) > _FIELD_CAPS[name]:
+        raise BridgeError(
+            f"bridge {name} exceeds {_FIELD_CAPS[name]} chars")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as e:
+        raise BridgeError(
+            f"bridge {name} is not encodable text: {e}") from e
+
+
 class BridgeQueue:
     def __init__(self, db_path: str):
+        # Refuse private/temporary databases before connecting
+        # (#303): ":memory:"/"" accept rows the server-side
+        # consumer, polling a different database, never sees -
+        # a misconfiguration presenting as a successful queue.
+        if not isinstance(db_path, str) or not db_path.strip() \
+                or db_path.strip() == ":memory:":
+            raise BridgeError(
+                "bridge DB path must name a real database file, "
+                f"got {db_path!r}")
+        try:
+            db_path.encode("utf-8")
+        except UnicodeEncodeError as e:
+            raise BridgeError(
+                f"bridge DB path is not encodable text: {e}"
+            ) from e
         self.db_path = db_path
+        self._closed = False
         parent = os.path.dirname(os.path.abspath(db_path))
         if not os.path.isdir(parent):
             raise BridgeError(
                 f"bridge DB directory does not exist: {parent}")
+        conn = None
         try:
-            self._conn = sqlite3.connect(db_path)
-            self._conn.execute(CREATE_TABLE_SQL)
-            self._conn.commit()
+            # Explicit busy timeout: the inspect poll SELECTs
+            # while the consumer claims/updates the same row;
+            # ride out its write transaction instead of
+            # surfacing a bare "database is locked" (#303).
+            # Journal mode stays the database default - the
+            # NWNX consumer shares this file, so WAL is its
+            # call, not the writer tail's.
+            conn = sqlite3.connect(db_path, timeout=5.0)
+            conn.execute("PRAGMA busy_timeout = 5000")
+            conn.execute(CREATE_TABLE_SQL)
+            schema = [(r[1], (r[2] or "").upper(), r[3], r[5])
+                      for r in conn.execute(
+                          "PRAGMA table_info(bridge_action_queue)"
+                      ).fetchall()]
+            if schema != _QUEUE_SCHEMA:
+                raise BridgeError(
+                    "bridge_action_queue in "
+                    f"{db_path!r} has an incompatible schema "
+                    f"{[s[0] for s in schema]}; refusing to "
+                    "queue into the wrong database")
+            conn.commit()
+        except BridgeError:
+            if conn is not None:
+                conn.close()
+            raise
         except (sqlite3.Error, UnicodeEncodeError) as e:
             # A lone-surrogate path raises
-            # UnicodeEncodeError, not sqlite3.Error.
+            # UnicodeEncodeError, not sqlite3.Error. Close on
+            # any failure so no file lock outlives the refusal.
+            if conn is not None:
+                conn.close()
             raise BridgeError(
                 f"cannot open bridge DB {db_path!r}: {e}") from e
+        self._conn = conn
 
     def enqueue(self, action: str, actor_tag: str = "",
                 target_tag: str = None, location: str = None,
                 message: str = None, param: str = None) -> int:
         """Insert one pending action row; returns its row id."""
+        _check_field("action", action, required=True)
+        if not action.strip() or any(
+                c.isspace() for c in action):
+            raise BridgeError(
+                f"bridge action must be one verb, got {action!r}")
+        # actor_tag "" = default actor; None is not that.
+        _check_field("actor_tag", actor_tag, required=True)
+        _check_field("target_tag", target_tag, required=False)
+        _check_field("location", location, required=False)
+        _check_field("message", message, required=False)
+        _check_field("param", param, required=False)
         created_at = datetime.now(timezone.utc).strftime(
             "%Y-%m-%d %H:%M:%S")
         try:
@@ -1090,24 +1191,56 @@ class BridgeQueue:
                 (created_at, actor_tag, action, target_tag,
                  location, message, param))
             self._conn.commit()
-        except (sqlite3.Error, UnicodeEncodeError) as e:
+        except (sqlite3.Error, UnicodeEncodeError,
+                OverflowError) as e:
             # A lone-surrogate field raises
             # UnicodeEncodeError from the sqlite
             # parameter binding, not sqlite3.Error:
-            # it escaped every BridgeError wrap.
+            # it escaped every BridgeError wrap. Roll back so
+            # a failed insert cannot land as a phantom row on
+            # a later successful commit of a reused queue.
+            try:
+                self._conn.rollback()
+            except sqlite3.Error:
+                pass
             raise BridgeError(f"bridge insert failed: {e}") from e
         return cur.lastrowid
 
     def row(self, row_id: int) -> dict:
-        cur = self._conn.execute(
-            "SELECT id, created_at, actor_tag, action, target_tag,"
-            " location, message, param, status, result, sent_at"
-            " FROM bridge_action_queue WHERE id = ?", (row_id,))
-        r = cur.fetchone()
+        # Real int only: "1"/1.0/True match id 1 by column
+        # affinity and None presents as a clean miss (#303).
+        if isinstance(row_id, bool) \
+                or not isinstance(row_id, int) \
+                or not -_SQLITE_INT64_MAX - 1 <= row_id \
+                <= _SQLITE_INT64_MAX:
+            raise BridgeError(
+                f"bridge row id must be an int64, got "
+                f"{row_id!r}")
+        try:
+            cur = self._conn.execute(
+                "SELECT id, created_at, actor_tag, action, "
+                "target_tag, location, message, param, status, "
+                "result, sent_at FROM bridge_action_queue "
+                "WHERE id = ?", (row_id,))
+            r = cur.fetchone()
+            cols = [d[0] for d in cur.description]
+        except (sqlite3.Error, UnicodeEncodeError,
+                OverflowError) as e:
+            # Same BridgeError contract as enqueue: pollers
+            # catch BridgeError only, so a locked/corrupt DB
+            # or a closed queue must not escape bare.
+            raise BridgeError(f"bridge row read failed: {e}") \
+                from e
         if r is None:
             return None
-        cols = [d[0] for d in cur.description]
         return dict(zip(cols, r))
 
     def close(self):
-        self._conn.close()
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            self._conn.close()
+        except sqlite3.Error as e:
+            raise BridgeError(
+                f"bridge DB close failed: {e}") from e
