@@ -62,7 +62,9 @@ def base_args(d, **extra):
         "password_file": write(d, "pass", "secret\n"),
         "cdkey_ini": write(
             d, "cdkey.ini",
-            "[CDKEY]\nKey1=ABCD-EFGH-IJKL-MNOP\n"),
+            # Synthetic 41-char stored-key shape (#339).
+            "[CDKEY]\nKey1=ABCDE-12345-FGHIJ-67890-"
+            "KLMNP-QRSTU-VWXYZ\n"),
         "flood_file": write(d, "flood", "aabb\nccdd\n"),
     }
     args.update(extra)

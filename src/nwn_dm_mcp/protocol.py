@@ -20,6 +20,7 @@ login (p 02 0f), and player chat (9, 1).
 """
 import hashlib
 import math
+import os
 import re
 import struct
 
@@ -44,7 +45,21 @@ BNVR_CODES = {
 
 
 def md5hex(s: str) -> str:
-    return hashlib.md5(s.encode()).hexdigest()
+    """MD5 hex of a string, with the named ValueError family
+    (#339): a non-str used to raise AttributeError and a
+    surrogate-bearing str an unnamed UnicodeEncodeError, far
+    from the login step that fed it in. Empty is legal (the
+    community-name response hashes the empty stored string)."""
+    if not isinstance(s, str):
+        raise ValueError(
+            f"md5hex input must be a string, got "
+            f"{type(s).__name__}")
+    try:
+        encoded = s.encode()
+    except UnicodeEncodeError:
+        raise ValueError(
+            "md5hex input is not encodable as UTF-8") from None
+    return hashlib.md5(encoded).hexdigest()
 
 
 # ---------------------------------------------------------------- auth
@@ -62,7 +77,14 @@ def platform_specific_identifier() -> str:
 def community_name_response(in1: str, challenge: str) -> str:
     """CMstNetLayer::GenerateCommunityNameResponse =
     md5hex(md5hex(in1) + challenge). For direct-connect the stored
-    community string in1 is empty."""
+    community string in1 is empty. The challenge is pinned to
+    the BNCR shape (#339): called directly with an empty or
+    non-hex challenge this used to mint a valid-looking
+    response, bypassing _check_challenges entirely."""
+    if not isinstance(challenge, str) \
+            or not re.fullmatch(r"[0-9a-f]{32}", challenge):
+        raise ValueError(
+            "challenge is not 32-char lowercase hex")
     return md5hex(md5hex(in1) + challenge)
 
 
@@ -80,20 +102,54 @@ def _check_challenges(challenges, want: int) -> list:
                 or not re.fullmatch(r"[0-9a-f]{32}", ch):
             raise ValueError(
                 "BNCR challenge is not 32-char lowercase hex")
+    # Distinctness (#339, carried from #304): a repeated
+    # challenge hashes the same string in two roles, so the
+    # three BNVS strings collapse toward each other with no
+    # local cause when the server refuses.
+    if len(set(challenges)) != len(challenges):
+        raise ValueError("BNCR challenges are not distinct")
     return list(challenges)
+
+
+# Stored CD key form (AUTH.md / CDKEY.md): 41 chars, seven
+# dash-separated groups of five; the binary itself requires
+# length 0x29. The value is hashed exactly as stored, so case
+# is preserved and never printed.
+_CDKEY_TOKEN_RE = re.compile(
+    r"[A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){6}")
+
+
+def _check_public_id(public_id) -> None:
+    """public_id rides verbatim in BNCS and at the head of
+    the space-separated BNVS s1, so one rule at both steps
+    (#339): printable ASCII, no whitespace. Space/DEL/C1/
+    non-ASCII used to build and ship in BNCS, then refuse
+    (or shift fields) at the BNVS step with the desync
+    already sent."""
+    if not isinstance(public_id, str) or not public_id \
+            or any(not 0x21 <= ord(c) <= 0x7E
+                   for c in public_id):
+        raise ValueError(
+            "public_id must be a non-empty printable-ASCII "
+            "string without whitespace")
+    if len(public_id) > 255:
+        raise ValueError(
+            "public_id exceeds the 255-byte BNCS field")
 
 
 def _check_bnvs_inputs(cdkey, public_id, password) -> None:
     for name, val in (("cdkey", cdkey),
-                      ("public_id", public_id),
                       ("password", password)):
         if not isinstance(val, str) or not val:
             raise ValueError(f"{name} must be a non-empty string")
-    # public_id rides verbatim at the head of s1 in the
-    # space-separated BNVS form; whitespace there shifts
-    # every following field (#304).
-    if any(c.isspace() or ord(c) < 0x20 for c in public_id):
-        raise ValueError("public_id must not contain whitespace")
+    # cdkey shape pinned to the stored-token form (#339): any
+    # non-empty string used to hash into a plausible BNVS that
+    # failed at the server as a bad key with no local cause.
+    if not _CDKEY_TOKEN_RE.fullmatch(cdkey):
+        raise ValueError(
+            "cdkey is not the 41-char stored-key form "
+            "(seven dash-separated groups of five)")
+    _check_public_id(public_id)
 
 
 def bnvs_strings(cdkey: str, public_id: str, password: str,
@@ -133,34 +189,73 @@ def load_cdkey_token(ini_path: str) -> str:
     section) used to win and the login hashed the wrong
     string, presenting as a bad-key rejection with no local
     cause. The value is never printed or logged, including
-    in errors."""
-    with open(ini_path, "rb") as f:
-        raw = f.read(65536)
+    in errors.
+
+    Second pass (#339): the whole file is scanned, so a
+    duplicate Key1 line or duplicate [CDKEY] section refuses
+    as ambiguous instead of the stale first entry winning;
+    a file past the 64 KiB cap refuses instead of silently
+    truncating (a Key1 past the cap, or straddling it,
+    hashed wrong or reported missing); a UTF-8 BOM before a
+    first-line [CDKEY] header is stripped; the token is
+    pinned to the 41-char stored form (an 8-char truncated
+    value used to pass); path errors join the named
+    ValueError family instead of escaping as OSError /
+    TypeError."""
+    if not isinstance(ini_path, (str, os.PathLike)):
+        raise ValueError(
+            f"cdkey.ini path must be a string, got "
+            f"{type(ini_path).__name__}")
     try:
-        text = raw.decode("utf-8")
+        with open(ini_path, "rb") as f:
+            raw = f.read(65537)
+    except OSError as exc:
+        raise ValueError(
+            f"cannot read cdkey.ini: "
+            f"{exc.strerror or type(exc).__name__}") from None
+    if len(raw) > 65536:
+        raise ValueError(
+            "cdkey.ini exceeds the 65536-byte read cap; "
+            "refusing to parse a truncated file")
+    try:
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ValueError(
             "cdkey.ini is not valid UTF-8 text") from None
     section = None
+    seen_cdkey_section = False
+    token = None
     for line in text.splitlines():
         line = line.strip()
         if not line or line[0] in ";#":
             continue
         if line.startswith("[") and line.endswith("]"):
             section = line[1:-1].strip().lower()
+            if section == "cdkey":
+                if seen_cdkey_section:
+                    raise ValueError(
+                        "cdkey.ini has a duplicate [CDKEY] "
+                        "section; refusing to guess which "
+                        "Key1 the client hashes")
+                seen_cdkey_section = True
             continue
         if section == "cdkey" and "=" in line:
             key, _, value = line.partition("=")
             if key.strip().lower() == "key1":
-                token = value.strip()
-                if not re.fullmatch(
-                        r"[A-Za-z0-9][A-Za-z0-9\-]{7,}", token):
+                if token is not None:
                     raise ValueError(
-                        "cdkey.ini [CDKEY] Key1 is not a "
-                        "well-formed key token")
-                return token
-    raise ValueError(
-        "no [CDKEY] Key1 entry found in cdkey.ini")
+                        "cdkey.ini [CDKEY] has a duplicate "
+                        "Key1 entry; refusing to guess "
+                        "which one the client hashes")
+                token = value.strip()
+    if token is None:
+        raise ValueError(
+            "no [CDKEY] Key1 entry found in cdkey.ini")
+    if not _CDKEY_TOKEN_RE.fullmatch(token):
+        raise ValueError(
+            "cdkey.ini [CDKEY] Key1 is not the 41-char "
+            "stored-key form")
+    return token
 
 
 # ---------------------------------------------------------------- BN messages
@@ -172,36 +267,67 @@ def build_bncs(account: str, public_id: str, udp_port: int,
     """Assemble a fresh BNCS (layout per SendBNCSMessage). The
     connection-record byte at [6] selects the login class:
     0x20 DM (default), 0x10 player."""
-    if conn_byte not in (BNCS_CONN_BYTE,
-                         BNCS_CONN_BYTE_PLAYER) \
-            or isinstance(conn_byte, bool):
+    # True-int check BEFORE membership (#339): 32.0 equals
+    # 0x20, passed the in-tuple test, then bytes([32.0])
+    # raised a bare TypeError instead of the named family.
+    if not isinstance(conn_byte, int) \
+            or isinstance(conn_byte, bool) \
+            or conn_byte not in (BNCS_CONN_BYTE,
+                                 BNCS_CONN_BYTE_PLAYER):
         raise ValueError(
             f"conn_byte must be a known login class "
             f"(0x20 DM / 0x10 player), got {conn_byte!r}")
     _word_field("udp_port", udp_port)
+    if udp_port == 0:
+        # Pinned (#339): BNCS advertises the client UDP port
+        # the server answers on; 0 is the ephemeral-request
+        # value, never a bound port to advertise.
+        raise ValueError(
+            "udp_port must be the bound client UDP port, "
+            "not 0")
     if not isinstance(client_random, int) \
             or isinstance(client_random, bool) \
             or not 0 <= client_random <= 0xFFFFFFFF:
         raise ValueError(
             f"client_random must be a u32, got "
             f"{client_random!r}")
+    # public_id gets the BNVS rule here, at step one (#339),
+    # not after BNCS has shipped: printable ASCII, no
+    # whitespace/DEL/C1/non-ASCII. Account keeps the wider
+    # rule (non-ASCII account names are a legal form, #304).
+    _check_public_id(public_id)
+    if not isinstance(account, str) or not account \
+            or any(ord(c) < 0x20 or ord(c) == 0x7F
+                   for c in account):
+        raise ValueError(
+            "account must be a non-empty string without "
+            "control characters")
     fields = []
     for name, val in (("account", account),
                       ("public_id", public_id)):
-        if not isinstance(val, str) or not val \
-                or any(ord(c) < 0x20 for c in val):
-            raise ValueError(
-                f"{name} must be a non-empty string without "
-                f"control characters")
         # Length prefix counts ENCODED bytes, not characters:
         # a non-ASCII value desynced every following field
         # when the prefix counted characters (#304).
-        enc = val.encode()
+        try:
+            enc = val.encode()
+        except UnicodeEncodeError:
+            raise ValueError(
+                f"{name} is not encodable as UTF-8") from None
         if len(enc) > 255:
             raise ValueError(
                 f"{name} exceeds the 255-byte BNCS field")
         fields.append(enc)
     psi = platform_specific_identifier()
+    # The PSI length byte assumed under 256 chars with no
+    # check (#339); a longer or non-str identifier wrapped
+    # the prefix and desynced the trailing fields.
+    if not isinstance(psi, str) or not psi \
+            or len(psi) > 255 \
+            or any(not 0x21 <= ord(c) <= 0x7E for c in psi):
+        raise ValueError(
+            "platform specific identifier must be a "
+            "non-empty printable-ASCII string of at most "
+            "255 chars")
     out = bytearray()
     out += b"BNCS"
     out += struct.pack("<H", udp_port)          # [4:6] client UDP port
@@ -221,44 +347,88 @@ def build_bncs(account: str, public_id: str, udp_port: int,
     return bytes(out)
 
 
+def _bytes_field(name, value) -> bytes:
+    """Bytes-like input as bytes, named ValueError otherwise
+    (#339). One rule for payloads, packets, frames and crc
+    input: bytes / bytearray / byte-format memoryview. A
+    memoryview over a non-byte format (16-bit units, say)
+    used to be silently reinterpreted as its raw byte image
+    by bytes(); a str/int/list escaped as a bare TypeError
+    mid-parse. The parsers below disagreed with parse_frame
+    on memoryview; now they all share this."""
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value)
+    if isinstance(value, memoryview):
+        if value.format not in (None, "B", "b", "c") \
+                or value.ndim != 1:
+            raise ValueError(
+                f"{name} must be a byte-format buffer, got "
+                f"memoryview format {value.format!r}")
+        return value.tobytes()
+    raise ValueError(
+        f"{name} must be bytes, got {type(value).__name__}")
+
+
 def parse_bncr(packet: bytes) -> list:
     """BNCR carries the server's challenges as 32-char hex
     strings. Exact shapes only (#304): DM is 106 B
     (BNCR + 02 14 'P ' + 3 space-separated challenges),
     player 73 B (02 14 'V ' + 2). Regex-mining any hex run
     anywhere let a false/truncated challenge pad the list
-    and hash the wrong string with no local cause."""
-    if not isinstance(packet, (bytes, bytearray)) \
-            or packet[:4] != b"BNCR" \
+    and hash the wrong string with no local cause.
+    Memoryview accepted like parse_frame, duplicate
+    challenges refused (#339)."""
+    try:
+        packet = _bytes_field("BNCR packet", packet)
+    except ValueError:
+        raise ValueError(
+            "not a BNCR challenge packet") from None
+    if packet[:4] != b"BNCR" \
             or packet[4:6] != b"\x02\x14" \
             or packet[6:7] not in (b"P", b"V") \
             or packet[7:8] != b" ":
         raise ValueError("not a BNCR challenge packet")
     want = 3 if packet[6:7] == b"P" else 2
-    parts = bytes(packet[8:]).split(b" ")
+    parts = packet[8:].split(b" ")
     if len(parts) != want or any(
             not re.fullmatch(rb"[0-9a-f]{32}", p)
             for p in parts):
         raise ValueError(
             f"BNCR marker {chr(packet[6])} must carry "
             f"{want} 32-char lowercase-hex challenges")
+    if len(set(parts)) != len(parts):
+        raise ValueError("BNCR challenges are not distinct")
     return [p.decode() for p in parts]
 
 
-def _check_bnvs_fields(fields) -> None:
-    # Space-separated wire form: whitespace/control inside a
-    # field shifts every following field (#304).
-    for i, s in enumerate(fields):
-        if not isinstance(s, str) or not s \
-                or any(c.isspace() or ord(c) < 0x20
-                       for c in s):
+def _check_bnvs_fields(s1, rest) -> None:
+    """BNVS role shapes (#339). Space-separated wire form:
+    whitespace/control inside a field shifts every following
+    field (#304). On top of that, each field now carries its
+    role shape so a malformed string refuses locally instead
+    of failing at the server as a bad key/password: s1 is
+    public_id (printable ASCII, bounded by the 255-byte BNCS
+    field) plus a 32-char lowercase-hex proof; every later
+    field is exactly a 32-char lowercase-hex response. Two
+    same-shape responses swapped between slots remain
+    indistinguishable here by construction; bnvs_strings is
+    the authoritative slot assignment."""
+    if not isinstance(s1, str) \
+            or not re.fullmatch(
+                r"[!-~]{1,255}[0-9a-f]{32}", s1):
+        raise ValueError(
+            "BNVS field 1 must be public_id plus a 32-char "
+            "lowercase-hex proof")
+    for i, s in enumerate(rest, start=2):
+        if not isinstance(s, str) \
+                or not re.fullmatch(r"[0-9a-f]{32}", s):
             raise ValueError(
-                f"BNVS field {i + 1} must be a non-empty "
-                f"string without whitespace")
+                f"BNVS field {i} must be a 32-char "
+                f"lowercase-hex response")
 
 
 def build_bnvs(s1: str, s2: str, s3: str) -> bytes:
-    _check_bnvs_fields((s1, s2, s3))
+    _check_bnvs_fields(s1, (s2, s3))
     return (b"BNVS" + b"\x50\x01\x28" + s1.encode() + b" "
             + s2.encode() + b" " + s3.encode())
 
@@ -267,7 +437,7 @@ def build_player_bnvs(s1: str, s3: str) -> bytes:
     """Player BNVS: the 'V' (0x56) prefix form matching the
     player BNCR marker, carrying the key proof and the password
     response (PLAYER.md)."""
-    _check_bnvs_fields((s1, s3))
+    _check_bnvs_fields(s1, (s3,))
     return (b"BNVS" + b"\x56\x01\x28" + s1.encode() + b" "
             + s3.encode())
 
@@ -275,16 +445,27 @@ def build_player_bnvs(s1: str, s3: str) -> bytes:
 def parse_bnvr(packet: bytes):
     """BNVR success is a 21-byte packet (byte 4 == 0x41); rejection
     is exactly 'BNVR' + 'R' (0x52) + a code byte (see
-    BNVR_CODES). Anything else is unknown and reports only
-    its length, never the packet hex (#304)."""
-    if isinstance(packet, (bytes, bytearray)) \
-            and packet[:4] == b"BNVR":
+    BNVR_CODES). Anything else bytes-like is unknown and
+    reports only its length, never the packet hex (#304).
+
+    Second pass (#339): memoryview accepted like parse_frame;
+    a rejection code outside BNVR_CODES (0 included) returns
+    ("rejected_unknown_code", code) instead of an unflagged
+    rejection; non-bytes-like input raises the named
+    ValueError instead of a witness-shaped unknown length
+    for a packet that never existed. The 16 success-tail
+    bytes carry no documented shape in AUTH.md, so they stay
+    opaque: exact length plus the 0x41 marker is the pin,
+    and inventing a tail rule could refuse a live success."""
+    packet = _bytes_field("BNVR packet", packet)
+    if packet[:4] == b"BNVR":
         if len(packet) == 6 and packet[4] == 0x52:
-            return ("rejected", packet[5])
+            if packet[5] in BNVR_CODES:
+                return ("rejected", packet[5])
+            return ("rejected_unknown_code", packet[5])
         if len(packet) == 21 and packet[4] == 0x41:
             return ("success", None)
-    return ("unknown", len(packet)
-            if hasattr(packet, "__len__") else 0)
+    return ("unknown", len(packet))
 
 
 # ---------------------------------------------------------------- frame layer
@@ -299,7 +480,10 @@ for _i in range(256):
 
 def crc_block(data: bytes) -> int:
     """CNetLayerInternal::CRCBlock: reflected CRC-32 recurrence,
-    init 0, no final XOR."""
+    init 0, no final XOR. Bytes-like only (#339): a str or
+    int used to escape as a bare TypeError mid-recurrence
+    instead of the named ValueError family."""
+    data = _bytes_field("crc input", data)
     crc = 0
     for b in data:
         crc = (crc >> 8) ^ _CRC_TABLE[(crc ^ b) & 0xFF]
@@ -307,18 +491,37 @@ def crc_block(data: bytes) -> int:
 
 
 def frame_checksum(frame: bytes) -> int:
+    """Checksum over frame bytes [3:]. Refuses a buffer
+    shorter than the magic-plus-checksum prefix (#339):
+    under 3 bytes this used to checksum the empty slice and
+    return a plausible value for a non-frame."""
+    frame = _bytes_field("frame", frame)
+    if len(frame) < 3:
+        raise ValueError(
+            f"frame buffer too short for a checksum: "
+            f"{len(frame)} B, header prefix alone is 3")
     return crc_block(frame[3:]) & 0xFFFF
 
 
 FRAME_PAYLOAD_CAP = 948  # 960-byte frame cap minus 12-byte header
+FRAME_CAP = 960  # CExoNet::MAX_MESSAGE_LENGTH, header included
+# Documented frame types (AUTH.md): DATA 0x0A login phase /
+# 0x4A in-world, control 0x10. Anything else is not a frame
+# this module may ship (#339).
+FRAME_TYPES = (0x0A, 0x4A, 0x10)
 
 
 def _check_payload(payload) -> bytes:
-    if not isinstance(payload, (bytes, bytearray, memoryview)):
+    return _bytes_field("payload", payload)
+
+
+def _check_ftype(ftype) -> int:
+    _byte_field("ftype", ftype)
+    if ftype not in FRAME_TYPES:
         raise ValueError(
-            f"payload must be bytes, got "
-            f"{type(payload).__name__}")
-    return bytes(payload)
+            f"ftype must be a documented frame type "
+            f"(0x0A/0x4A DATA, 0x10 control), got {ftype!r}")
+    return ftype
 
 
 def build_frame(frame_id: int, ack: int, ftype: int,
@@ -338,7 +541,7 @@ def build_frame(frame_id: int, ack: int, ftype: int,
     of silently dropping it."""
     _word_field("frame_id", frame_id)
     _word_field("ack", ack)
-    _byte_field("ftype", ftype)
+    _check_ftype(ftype)
     payload = _check_payload(payload)
     if ftype == 0x10 and payload:
         raise ValueError(
@@ -381,13 +584,29 @@ def build_frame_multi(frame_id: int, ack: int, ftype: int,
     (it hardcodes [8:10] = 00 01 and caps [11] at 255).
     Header fields validate rather than mask (#304): a
     total_frames of 0/65536 used to ship as 0, and the
-    948-byte chunk cap was stated but never enforced."""
+    948-byte chunk cap was stated but never enforced.
+    Second pass (#339): ftype is pinned to the documented
+    set, control type 0x10 refuses here exactly as in
+    build_frame (this builder used to ship the
+    control-with-payload form the sibling refuses), and
+    total_frames == 1 refuses naming build_frame, so one
+    message has one wire form. No total-vs-chunk-size
+    relation is pinned: this builder emits one frame of a
+    message at an unknown position, and a 1-byte final
+    chunk of a large message is a legal form."""
     _word_field("frame_id", frame_id)
     _word_field("ack", ack)
-    _byte_field("ftype", ftype)
+    _check_ftype(ftype)
+    if ftype == 0x10:
+        raise ValueError(
+            "control frame (0x10) carries no payload; "
+            "use build_frame for the 12-byte control form")
     _word_field("total_frames", total_frames)
-    if total_frames < 1:
-        raise ValueError("total_frames must be at least 1")
+    if total_frames < 2:
+        raise ValueError(
+            "total_frames must be at least 2 in the "
+            "multi-frame form; a single-frame message is "
+            "build_frame in its established form")
     chunk = _check_payload(chunk)
     if not chunk:
         raise ValueError("chunk must not be empty")
@@ -419,11 +638,22 @@ def parse_frame(buf: bytes) -> dict:
     # A length that does not fit (fragment forms carry 0,
     # surprises happen) falls back to the rest of the
     # buffer, never worse than the old parse.
-    if not isinstance(buf, (bytes, bytearray, memoryview)):
-        raise ValueError(
-            f"frame buffer must be bytes, got "
-            f"{type(buf).__name__}")
-    buf = bytes(buf)
+    #
+    # Second pass (#339): build_frame caps [11] at 255 for
+    # payloads of 256..948 bytes ([10]=0, [11]=255,
+    # [8:10]=00 01), and reading [10:12] as a u16 length
+    # truncated that own form to 255 bytes with a false
+    # checksum verdict and no fallback flag. That capped
+    # form is now recognised: the payload end is the split
+    # (256..948, or the whole buffer) whose checksum
+    # verifies, so a batched capped frame also bounds
+    # correctly. With no verifying split the parse falls
+    # back to the rest of the buffer with length_capped and
+    # length_fallback both set, never truncated-and-
+    # confident. total_frames ([8:10]) is returned as the
+    # reassembly signal, and a bounded frame past the
+    # 960-byte cap is flagged oversize.
+    buf = _bytes_field("frame buffer", buf)
     if len(buf) < 12:
         raise ValueError(
             f"frame buffer too short: {len(buf)} B, "
@@ -431,8 +661,36 @@ def parse_frame(buf: bytes) -> dict:
     if buf[0] != 0x4D:
         raise ValueError(
             f"frame magic must be 0x4D, got 0x{buf[0]:02x}")
+    total_frames = int.from_bytes(buf[8:10], "big")
     lenf = int.from_bytes(buf[10:12], "big")
-    if 0 < lenf <= len(buf) - 12:
+    stored = int.from_bytes(buf[1:3], "big")
+    capped = total_frames == 1 and buf[10] == 0 \
+        and buf[11] == 255 and len(buf) - 12 > 255
+    if capped:
+        payload = None
+        bounded = None
+        # Whole buffer first (the unbatched form), then
+        # every split a following batched frame could start
+        # at; the checksum is the only length witness the
+        # capped form carries.
+        candidates = [len(buf) - 12] + [
+            n for n in range(
+                256, min(FRAME_PAYLOAD_CAP,
+                         len(buf) - 24) + 1)]
+        for n in candidates:
+            if n > FRAME_PAYLOAD_CAP:
+                continue
+            if frame_checksum(buf[:12 + n]) == stored:
+                payload = buf[12:12 + n]
+                bounded = buf[:12 + n]
+                break
+        if payload is None:
+            payload = buf[12:]
+            bounded = buf
+            fallback = True
+        else:
+            fallback = False
+    elif 0 < lenf <= len(buf) - 12:
         payload = buf[12:12 + lenf]
         bounded = buf[:12 + lenf]
         fallback = False
@@ -449,13 +707,16 @@ def parse_frame(buf: bytes) -> dict:
         # buffer a correctly batched first frame reported
         # False, the exact case the payload bound exists
         # for (#304).
-        "checksum_ok": frame_checksum(bounded)
-        == int.from_bytes(buf[1:3], "big"),
+        "checksum_ok": frame_checksum(bounded) == stored,
         "frame_id": int.from_bytes(buf[3:5], "big"),
         "ack": int.from_bytes(buf[5:7], "big"),
         "type": buf[7],
         "payload": payload,
         "length_fallback": fallback,
+        "length_capped": capped,
+        "total_frames": total_frames,
+        "frame_length": len(bounded),
+        "oversize": len(bounded) > FRAME_CAP,
     }
 
 

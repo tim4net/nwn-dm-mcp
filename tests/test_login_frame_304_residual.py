@@ -20,6 +20,8 @@ from nwn_dm_mcp.protocol import (  # noqa: E402
     load_cdkey_token, parse_bncr, parse_bnvr, parse_frame)
 
 CH = ["a" * 32, "b" * 32, "c" * 32]
+# Synthetic 41-char stored-key shape (#339 pin); not real.
+KEY41 = "ABCDE-12345-FGHIJ-67890-KLMNP-QRSTU-VWXYZ"
 
 
 def refuses(fn, *args, **kw):
@@ -55,8 +57,8 @@ def main():
     # parse_frame: short, bad magic, batched checksum, fallback
     refuses(parse_frame, b"\x4d\x00\x00\x00")
     refuses(parse_frame, b"\x00" * 12)
-    f1 = build_frame_multi(7, 0, 0x4A, b"hello", 1)
-    f2 = build_frame_multi(8, 0, 0x4A, b"world!", 1)
+    f1 = build_frame_multi(7, 0, 0x4A, b"hello", 2)
+    f2 = build_frame_multi(8, 0, 0x4A, b"world!", 2)
     fr = parse_frame(f1 + f2)
     assert fr["payload"] == b"hello", fr
     assert fr["checksum_ok"] is True, fr
@@ -112,10 +114,11 @@ def main():
     refuses(build_bnvs, "a b", "c", "d")
     refuses(build_bnvs, "", "c", "d")
     refuses(build_player_bnvs, "a\nb", "c")
-    assert build_bnvs("a", "b", "c").startswith(b"BNVS")
-    refuses(bnvs_strings, "key", "pub id", "pw", CH)
-    refuses(bnvs_strings, "key", "pub", "pw", CH[:2])
-    refuses(bnvs_strings, "key", "pub", "pw",
+    assert build_bnvs("PUBID123" + "a" * 32, "b" * 32,
+                      "c" * 32).startswith(b"BNVS")
+    refuses(bnvs_strings, KEY41, "pub id", "pw", CH)
+    refuses(bnvs_strings, KEY41, "pub", "pw", CH[:2])
+    refuses(bnvs_strings, KEY41, "pub", "pw",
             ["A" * 32] + CH[1:])
 
     # load_cdkey_token anchored to [CDKEY] Key1
@@ -124,8 +127,8 @@ def main():
         with open(ini, "w") as fh:
             fh.write("; decoy DECOYTOKEN-12345678 here\n"
                      "[OTHER]\nKey1=WRONGTOKEN-1234567\n"
-                     "[CDKEY]\nKey1=REALTOKEN-123456789\n")
-        assert load_cdkey_token(ini) == "REALTOKEN-123456789"
+                     "[CDKEY]\nKey1=" + KEY41 + "\n")
+        assert load_cdkey_token(ini) == KEY41
         with open(ini, "w") as fh:
             fh.write("[CDKEY]\nKey1=has space token here\n")
         refuses(load_cdkey_token, ini)

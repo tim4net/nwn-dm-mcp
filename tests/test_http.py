@@ -221,7 +221,9 @@ def main():
                     f.write("dummy-password\n")
                 ini = os.path.join(td, "cdkey.ini")
                 with open(ini, "w") as f:
-                    f.write("[CDKEY]\nKey1=DUMMY-KEY-TOKEN-0000\n")
+                    # Synthetic 41-char stored-key shape (#339).
+                    f.write("[CDKEY]\nKey1=ABCDE-12345-FGHIJ-"
+                            "67890-KLMNP-QRSTU-VWXYZ\n")
                 flood = os.path.join(td, "flood.txt")
                 with open(flood, "w") as f:
                     f.write("4d00000000ffff0a00010003700100\n")
