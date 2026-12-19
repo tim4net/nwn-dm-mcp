@@ -152,15 +152,18 @@ def test_hostname_second_resolved_addr_accepted():
 
 
 def test_timeout_budget_not_extended_by_spoofs():
-    # A zero budget expires before any receive is attempted, so a
-    # stream of spoofed datagrams cannot hold the poll open.
+    # A zero budget is refused before anything is sent (#300:
+    # timeout is validated up front, not after BNES leaves), so
+    # a stream of spoofed datagrams cannot hold the poll open.
     queue = [(bner("Spoofed Name"), WRONG_IP)] * 5
+    holder = []
     try:
-        run_poll(queue, timeout=0.0)
-    except real_socket.timeout:
+        run_poll(queue, timeout=0.0, holder=holder)
+    except ValueError:
         pass
     else:
-        raise AssertionError("timeout not raised")
+        raise AssertionError("zero timeout not refused")
+    assert holder[0].sent == [], holder[0].sent
 
 
 def test_single_resolution_survives_dns_flip():
@@ -355,19 +358,21 @@ def test_bnxr_from_other_resolved_addr_ignored():
 
 def test_only_bnxr_from_other_resolved_addr_times_out():
     # Pinning is fail-closed: if only the other resolved address
-    # sends a BNXR, the poll times out rather than reporting
-    # that server module as the responder.
+    # sends a BNXR, that module is never reported as the
+    # responder. The valid BNER answer is returned as a partial
+    # with a bnxr timeout error instead of being discarded
+    # (#300).
     second = ("192.0.2.11", PORT)
     queue = [
         (bner("Real Name"), GOOD),
         (bnxr("OtherModule"), second),
     ]
-    try:
-        run_poll(queue, resolved=[GOOD, second])
-    except real_socket.timeout:
-        pass
-    else:
-        raise AssertionError("timeout not raised")
+    result, fake = run_poll(queue, resolved=[GOOD, second])
+    assert result["server_name"] == "Real Name", result
+    assert result["error"] == "bnxr timeout", result
+    assert "module" not in result, result
+    assert "count_byte" not in result, result
+    assert fake.closed
 
 
 def main():

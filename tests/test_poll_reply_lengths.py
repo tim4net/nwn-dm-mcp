@@ -81,8 +81,9 @@ def test_bnxi_module_overrun_refused():
     info = poll.parse_bnxi_reply(bnxr_declared(200, b"Mod1"))
     assert "module" not in info, info
     assert info["error"] == "truncated BNXR module record", info
-    # Count byte is fixed-offset and still reported.
-    assert info["count_byte"] == 1, info
+    # Count byte is omitted on a parse error so no caller can
+    # present the count from a refused reply (#300).
+    assert "count_byte" not in info, info
 
 
 def test_bnxi_module_missing_record_refused():
