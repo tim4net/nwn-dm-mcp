@@ -143,7 +143,8 @@ def _fake_feed(handler):
 
 
 def test_auto_stage_single_run_all_legs_pass():
-    state = {"walked": False, "looted": False}
+    state = {"walked": False, "looted": False,
+             "bought": False, "chats": 0}
 
     def handler(tool, args):
         if tool == "player_status":
@@ -162,13 +163,20 @@ def test_auto_stage_single_run_all_legs_pass():
                          " (1, 1 s ago):\n"
                          "- item 8512 'Helm' grid (0, 0)"
                          " base_item 10\n")
+                if state["bought"]:
+                    text += ("- item 9002 'Torch' grid (1, 0)"
+                             " base_item 11\n")
             return text
         if tool == "player_drive_abort":
             return "AbortDriveControl sent"
         if tool == "player_attack":
             assert args["object_id"] == 0x7BD6, args
             assert args["timeout"] == 10.0, args
-            return "Attack queued\nQueue witness: mask 0x42"
+            return ("Attack queued on the player session "
+                    "(target object 0x00007bd6)\n"
+                    "Queue witness: a (5, 1) UpdateObject "
+                    "mask 0x42 for this creature naming "
+                    "the target arrived")
         if tool == "player_inventory":
             if args["action"] == "repository_move":
                 assert args["item_id"] == 8512, args
@@ -178,13 +186,21 @@ def test_auto_stage_single_run_all_legs_pass():
                 assert "x" in args and "y" in args, args
                 assert args["timeout"] == 10.0, args
                 state["looted"] = True
-                return "Repository move sent\nReply (12, 9) ok"
+                return ("Inventory repository_move sent "
+                        "(item 0x00002140)\n"
+                        "Reply (12, 9) naming the item "
+                        "arrived")
             return "GuiInventory sent"
         if tool == "player_store":
             assert args["item_id"] == 9001, args
-            return "Store buy sent\nConfirm reply (7, 3) gold=9"
+            state["bought"] = True
+            return ("Store buy sent (item 0x00002329)\n"
+                    "Confirm reply (7, 3) naming the item "
+                    "arrived: store gold=9")
         if tool == "player_chat":
-            return "Hero has died."
+            state["chats"] += 1
+            return "" if state["chats"] == 1 else \
+                "Hero has died."
         if tool in ("player_respawn", "player_connect"):
             return "respawned in-world"
         raise AssertionError(tool)
@@ -281,7 +297,8 @@ def test_loot_take_retries_after_cancel_at_free_grid():
     # retry at another free cell and record both attempts,
     # never sending the occupied (0, 0) default.
     moves = []
-    state = {"walked": False, "looted": False}
+    state = {"walked": False, "looted": False,
+             "bought": False, "chats": 0}
 
     def handler(tool, args):
         if tool == "player_status":
@@ -299,29 +316,47 @@ def test_loot_take_retries_after_cancel_at_free_grid():
                 text += ("- Goblin object 0x00007bd6 (creature)"
                          " @ (57.0, 35.0) - updated 1 s ago\n")
             if state["looted"]:
-                text += ("- item 8512 'Helm' grid (2, 0)"
+                text += ("Repository items [R inventory]"
+                         " (2, 1 s ago):\n"
+                         "- item 7001 'Boots' grid (0, 0)"
+                         " base_item 20\n"
+                         "- item 8512 'Helm' grid (2, 0)"
                          " base_item 10\n")
+            if state["bought"]:
+                text += ("- item 9002 'Torch' grid (3, 0)"
+                         " base_item 11\n")
             return text
         if tool == "player_drive_abort":
             return "AbortDriveControl sent"
         if tool == "player_attack":
-            return "Attack queued\nQueue witness: mask 0x42"
+            return ("Attack queued (target object "
+                    "0x00007bd6)\nQueue witness: mask 0x42 "
+                    "naming the target arrived")
         if tool == "player_inventory":
             if args["action"] == "repository_move":
                 moves.append((args["item_id"],
                               args["x"], args["y"]))
                 assert (args["x"], args["y"]) != (0, 0), args
                 if len(moves) == 1:
-                    return ("Inventory repository_move sent\n"
+                    return ("Inventory repository_move sent "
+                            "(item 0x00002140)\n"
                             "Reply (12, 10) naming the item: "
                             "cancel minor, witnessed refusal")
                 state["looted"] = True
-                return "Repository move sent\nReply (12, 9) ok"
+                return ("Inventory repository_move sent "
+                        "(item 0x00002140)\n"
+                        "Reply (12, 9) naming the item "
+                        "arrived")
             return "GuiInventory sent"
         if tool == "player_store":
-            return "Store buy sent\nConfirm reply (7, 3) gold=9"
+            state["bought"] = True
+            return ("Store buy sent (item 0x00002329)\n"
+                    "Confirm reply (7, 3) naming the item "
+                    "arrived: store gold=9")
         if tool == "player_chat":
-            return "Hero has died."
+            state["chats"] += 1
+            return "" if state["chats"] == 1 else \
+                "Hero has died."
         if tool in ("player_respawn", "player_connect"):
             return "respawned in-world"
         raise AssertionError(tool)
@@ -381,7 +416,9 @@ def test_stuck_walk_aborts_retries_then_attack_retries():
             state["attacks"] += 1
             if state["attacks"] == 1:
                 return "No queue witness within 10 s"
-            return "Attack queued\nQueue witness: mask 0x42"
+            return ("Attack queued (target object "
+                    "0x00007bd6)\nQueue witness: mask 0x42 "
+                    "naming the target arrived")
         raise AssertionError(tool)
 
     srv = _fake_feed(handler)
