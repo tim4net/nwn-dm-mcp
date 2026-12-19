@@ -121,7 +121,8 @@ def test_robustness():
     assert parse_examine_reply(b"P\x09\x01xxxxxxx") is None
     assert parse_examine_reply(b"P\x1B\x09xxxxxxx") is None
     # A truncated creature body parses no panel but keeps
-    # the fallback fields (oid + strings).
+    # the fallback fields (oid + strings); the refusal is
+    # explicit since #333 (panel None + panel_refused).
     name = b"Eltharion"
     body = (struct.pack("<I", 0xFFFFFFB2)
             + struct.pack("<I", 4) + b"desc"
@@ -129,7 +130,8 @@ def test_robustness():
     payload = (b"P" + bytes([0x1B, 0x03])
                + struct.pack("<I", 6 + len(body)) + body)
     r = parse_examine_reply(payload)
-    assert r is not None and "panel" not in r, r
+    assert r is not None and r["panel"] is None, r
+    assert r["panel_refused"], r
     assert r["target_oid"] == 0xFFFFFFB2, r
     # A body ending right after the portrait: tail empty,
     # no tail fields, no trailing byte, no crash.

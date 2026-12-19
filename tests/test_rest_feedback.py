@@ -46,12 +46,13 @@ def main():
     assert f["id"] == 19 and f["name"] == "REST_FINISHED_REST", f
     assert f["bit_region"] == 0x61 and "text" not in f, f
 
-    # Floaty text 94: object id -3 + "You have begun to rest".
+    # Floaty text 94: object id 0xFFFFFFFD (unsigned since
+    # #333; the wire word is the -3 form) + rest text.
     f = parse_feedback_message(bytes.fromhex(
         "5e00fdffffff16000000"
         "596f75206861766520626567756e20746f2072657374" "92"))
     assert f["id"] == 94 and f["name"] == "FLOATY_TEXT_STRING", f
-    assert f["object_id"] == -3, f
+    assert f["object_id"] == 0xFFFFFFFD, f
     assert f["text"] == "You have begun to rest", f
     assert f["bit_region"] == 0x92, f
 
