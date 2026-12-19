@@ -144,11 +144,17 @@ def test_old_cursor_falls_back_to_scan():
         events, last = seat_feed.read_events(path, total)
         assert events == [] and last == total, last
         # ...but a cursor older than the tail still gets
-        # every event, via the streaming scan.
-        events, last = seat_feed.read_events(path, 0)
-        assert [e["idx"] for e in events] == list(
-            range(1, total + 1)), last
-        assert last == total, last
+        # every event, via the streaming scan, paged at
+        # the reply cap with a continuation cursor (#291).
+        page = seat_feed.read_events_page(path, 0)
+        assert page["truncated"] is True, page
+        assert [e["idx"] for e in page["events"]] == list(
+            range(1, seat_feed.MAX_EVENTS_REPLY + 1))
+        rest = seat_feed.read_events_page(path, page["last"])
+        assert [e["idx"] for e in rest["events"]] == list(
+            range(seat_feed.MAX_EVENTS_REPLY + 1,
+                  total + 1)), rest
+        assert rest["last"] == total, rest
         # A cursor inside the retained tail is served from
         # the cache with no re-parse.
         (events, last), parses = counted_parses(
@@ -209,7 +215,7 @@ def test_stale_scan_does_not_hold_tail_lock():
         path = os.path.join(d, "events.jsonl")
         write_events(path, range(1, total + 1))
         seat_feed.read_events(path, total)
-        orig = seat_feed._scan_events
+        orig = seat_feed._scan_events_page
         lock_free = []
 
         def spy(p, since):
@@ -220,15 +226,16 @@ def test_stale_scan_does_not_hold_tail_lock():
                 seat_feed._tail_lock.release()
             return orig(p, since)
 
-        seat_feed._scan_events = spy
+        seat_feed._scan_events_page = spy
         try:
-            events, last = seat_feed.read_events(path, 0)
+            page = seat_feed.read_events_page(path, 0)
         finally:
-            seat_feed._scan_events = orig
+            seat_feed._scan_events_page = orig
         assert lock_free == [True], lock_free
-        assert [e["idx"] for e in events] == list(
-            range(1, total + 1)), last
-        assert last == total, last
+        assert page["truncated"] is True, page
+        assert [e["idx"] for e in page["events"]] == list(
+            range(1, seat_feed.MAX_EVENTS_REPLY + 1))
+        assert page["last"] == seat_feed.MAX_EVENTS_REPLY
 
 
 def main():

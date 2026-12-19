@@ -11,7 +11,9 @@ watcher hook short-polling over SSH) works unchanged:
     GET /events?since=<seq>&wait=<secs>
         -> {"seat": <id>,
             "events": [{"idx": <seq>, "event": {...}}, ...],
-            "last": <newest seq in the stream, or `since`>}
+            "last": <newest seq, or continuation cursor>,
+            "reset": <since ahead of stream newest seq>,
+            "truncated": <reply capped, page from last>}
 
 `wait` long-polls (clamped 0..30, default 25): the reply is
 held until at least one event newer than `since` exists or
@@ -91,6 +93,16 @@ MAX_EVENT_LINE_BYTES = 1024 * 1024
 # KB at the outside. The cap refuses a declared length the
 # handler would otherwise park a thread (and buffer) on.
 MAX_CALL_BODY_BYTES = 1024 * 1024
+
+# One /events reply bound, matching the retained tail: a
+# stale cursor pages from the continuation `last` instead
+# of replaying the whole stream in one body (#291).
+MAX_EVENTS_REPLY = MAX_CACHED_EVENTS
+
+# Bounded wait for the serialized /call lock: a verb queued
+# behind a wedged call refuses instead of firing minutes
+# later, out of the context that sent it (#291).
+CALL_LOCK_WAIT_S = 5.0
 
 
 def _no_dup_object(pairs):
@@ -289,7 +301,10 @@ def _parse_event_line(line):
         # skipped like a mid-write line.
         return None
     seq = ev.get("seq")
-    if not isinstance(seq, int) or isinstance(seq, bool):
+    if not isinstance(seq, int) or isinstance(seq, bool) \
+            or seq < 1:
+        # The sink stamps seq >= 1; junk seq lines evicted
+        # real events from the tail (#291).
         return None
     return ev
 
@@ -318,8 +333,13 @@ def _fresh_tail(dev, ino):
 
 def _record_tail_event(state, ev):
     seq = ev["seq"]
-    if state["last"] is None or seq > state["last"]:
-        state["last"] = seq
+    if state["last"] is not None and seq <= state["last"]:
+        # Duplicate / non-increasing seq: permanently
+        # invisible past an advanced cursor, and it evicted
+        # real events from the tail. The sink contract is
+        # unique and increasing; skip the rest (#291).
+        return
+    state["last"] = seq
     events = state["events"]
     if len(events) == MAX_CACHED_EVENTS:
         evicted = events[0]["idx"]
@@ -416,15 +436,26 @@ def _refresh_tail(path):
 
 
 def _scan_events(path, since):
+    page = _scan_events_page(path, since)
+    return page["events"], page["last"]
+
+
+def _scan_events_page(path, since):
     """Streaming full scan for a cursor older than the
     retained tail: line by line, never the whole file in
-    memory at once."""
+    memory at once. The reply is capped at
+    MAX_EVENTS_REPLY with `truncated` set and `last` as
+    the continuation cursor; `reset` marks a cursor ahead
+    of the stream newest seq (#291)."""
     events = []
-    last = since
+    true_last = 0
+    prev_seq = 0
+    truncated = False
     try:
         f = open(path, "rb")
     except OSError:
-        return events, last
+        return {"events": events, "last": since,
+                "reset": False, "truncated": False}
     with f:
         while True:
             line = f.readline(MAX_EVENT_LINE_BYTES + 2)
@@ -449,25 +480,49 @@ def _scan_events(path, since):
             if ev is None:
                 continue
             seq = ev["seq"]
-            if seq > last:
-                last = seq
+            if seq <= prev_seq:
+                continue
+            prev_seq = seq
+            true_last = seq
             if seq > since:
-                events.append({"idx": seq, "event": ev})
-    return events, last
+                if len(events) >= MAX_EVENTS_REPLY:
+                    truncated = True
+                else:
+                    events.append({"idx": seq, "event": ev})
+    if truncated:
+        last = events[-1]["idx"]
+    elif since > true_last and true_last:
+        last = true_last
+    elif since > true_last:
+        last = 0
+    else:
+        last = true_last if true_last else since
+    return {"events": events, "last": last,
+            "reset": since > true_last,
+            "truncated": truncated}
 
 
 def read_events(path, since):
-    """All events in the JSONL stream with seq > since, as
-    (events, last_seq). A missing or partially written file
-    is not an error: the seat may not have emitted yet, and a
-    line caught mid-write is skipped this round and read
-    whole on the next. Only appended bytes are parsed per
-    call (see the tail cache above); a cursor older than
-    the retained tail takes one streaming full scan."""
+    page = read_events_page(path, since)
+    return page["events"], page["last"]
+
+
+def read_events_page(path, since):
+    """Events with seq > since as a page dict: events,
+    last, reset, truncated. A missing or partially written
+    file is not an error. Only appended bytes are parsed
+    per call (see the tail cache above); a cursor older
+    than the retained tail takes one streaming full scan.
+    `reset` marks a cursor ahead of the stream newest seq
+    (rotated/truncated stream) with the true last, instead
+    of silence indistinguishable from a quiet seat;
+    `truncated` marks a capped reply whose `last` is the
+    continuation cursor (#291)."""
     with _tail_lock:
         state = _refresh_tail(path)
         if state is None:
-            return [], since
+            return {"events": [], "last": since,
+                    "reset": False, "truncated": False}
         if state["evicted_max"] is not None and \
                 since < state["evicted_max"]:
             stale = True
@@ -477,25 +532,30 @@ def read_events(path, since):
                        "event": dict(e["event"])}
                       for e in state["events"]
                       if e["idx"] > since]
-            last = since
-            if state["last"] is not None and \
-                    state["last"] > last:
-                last = state["last"]
+            true_last = state["last"] or 0
             tail = state["tail_ev"]
-            if tail is not None:
-                if tail["seq"] > last:
-                    last = tail["seq"]
+            if tail is not None and \
+                    tail["seq"] > true_last:
+                true_last = tail["seq"]
                 if tail["seq"] > since:
                     events.append({"idx": tail["seq"],
                                    "event": dict(tail)})
+            truncated = len(events) > MAX_EVENTS_REPLY
+            if truncated:
+                events = events[:MAX_EVENTS_REPLY]
+                last = events[-1]["idx"]
+            else:
+                last = true_last
+            return {"events": events, "last": last,
+                    "reset": since > true_last,
+                    "truncated": truncated}
     if stale:
         # The whole-file scan runs OUTSIDE the tail lock:
         # holding it stalled every other poll and /health
         # behind one stale cursor rescan. The writer
         # appends without the lock either way, so the
         # scan loses no atomicity it ever provided (#107).
-        return _scan_events(path, since)
-    return events, last
+        return _scan_events_page(path, since)
 
 
 def read_last_seq(path):
@@ -586,6 +646,15 @@ def load_config(path):
     if not isinstance(cfg, dict):
         raise ValueError(
             f"seat feed config {path} must be a JSON object")
+    unknown = sorted(set(cfg) - {
+        "seat", "events_file", "port", "bind",
+        "driver_config", "pin_connect"})
+    if unknown:
+        # A misspelled pin_connect silently dropped the
+        # identity pin while /call kept working (#291).
+        raise ValueError(
+            f"seat feed config {path} unknown keys: "
+            f"{unknown}")
     for key in ("seat", "events_file"):
         if not isinstance(cfg.get(key), str) or not cfg[key]:
             raise ValueError(
@@ -763,15 +832,23 @@ def make_handler(seat, events_file, driver_config=None,
                 # caller-supplied connect arguments are
                 # ignored wholesale.
                 args = dict(pin_connect)
+            if not call_lock.acquire(
+                    timeout=CALL_LOCK_WAIT_S):
+                self._json(503, {
+                    "ok": False, "tool": tool,
+                    "error": "seat busy: call queue wait "
+                             "exceeded"})
+                return
             try:
-                with call_lock:
-                    text, is_error = call_driver(
-                        driver_config, tool, args)
+                text, is_error = call_driver(
+                    driver_config, tool, args)
             except Exception as e:
                 self._json(502, {"ok": False, "tool": tool,
                                  "error": f"{type(e).__name__}: "
                                           f"{e}"})
                 return
+            finally:
+                call_lock.release()
             self._json(200, {"ok": not is_error, "tool": tool,
                              "text": text, "is_error": is_error})
 
@@ -814,13 +891,17 @@ def make_handler(seat, events_file, driver_config=None,
                 return
             deadline = time.time() + wait
             while True:
-                events, last = read_events(events_file, since)
-                if events or time.time() >= deadline:
+                page = read_events_page(events_file, since)
+                if page["events"] or page["reset"] or \
+                        time.time() >= deadline:
                     break
                 time.sleep(min(POLL_TICK_S,
                                max(0.0, deadline - time.time())))
-            self._json(200, {"seat": seat, "events": events,
-                             "last": last})
+            self._json(200, {"seat": seat,
+                             "events": page["events"],
+                             "last": page["last"],
+                             "reset": page["reset"],
+                             "truncated": page["truncated"]})
 
     return FeedHandler
 
@@ -857,7 +938,8 @@ def main(argv=None):
     server.daemon_threads = True
     print(f"seat feed '{seat}' on {bind}:{port} "
           f"serving {events_file}"
-          f"{' with /call drive' if driver_config else ''}",
+          f"{' with /call drive' if driver_config else ''}"
+          f" pin_connect={'on' if pin_connect else 'off'}",
           file=sys.stderr, flush=True)
     try:
         server.serve_forever()
