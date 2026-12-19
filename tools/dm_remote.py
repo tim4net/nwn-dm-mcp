@@ -51,6 +51,7 @@ Exit status is non-zero when the tool result is an error or
 the transport fails.
 """
 import argparse
+import fcntl
 import json
 import math
 import os
@@ -81,6 +82,17 @@ DEFAULT_MAX_HEARTBEAT_AGE = 180.0
 MAX_REQUEST_LINE_BYTES = 1024 * 1024
 MAX_REPLY_LINE_BYTES = 16 * 1024 * 1024
 CLIENT_READ_TIMEOUT = 30.0
+# Residual hardening (#297): absolute read deadlines
+# (a per-recv timeout let a trickling peer hold a
+# thread/caller effectively forever), bounded daemon
+# client threads, a short grace after a malformed
+# server reply before its caller fails fast with the
+# cause instead of the full REQUEST_TIMEOUT, and a
+# small clock-skew allowance for heartbeat epochs.
+MAX_CLIENT_THREADS = 32
+MALFORMED_REPLY_GRACE = 5.0
+HEARTBEAT_MAX_SKEW = 60.0
+MAX_HEARTBEAT_BYTES = 128
 
 
 def _no_dup_object(pairs):
@@ -207,10 +219,23 @@ class DriverError(Exception):
     pass
 
 
-def _read_line_capped(sock, cap):
-    """One newline-terminated line, at most cap bytes."""
+def _read_line_capped(sock, cap, timeout=None):
+    """One newline-terminated line, at most cap bytes.
+
+    timeout is an absolute deadline for the whole line,
+    not a per-recv timeout: a peer trickling one byte
+    just inside each recv window otherwise holds the
+    reader up to the byte cap (#297)."""
+    deadline = None if timeout is None \
+        else time.monotonic() + timeout
     data = b""
     while not data.endswith(b"\n"):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise DriverError(
+                    "socket line read deadline exceeded")
+            sock.settimeout(remaining)
         chunk = sock.recv(65536)
         if not chunk:
             break
@@ -304,6 +329,19 @@ def load_config(path):
     if not isinstance(cfg, dict):
         raise DriverError(
             f"driver config {path} must be a JSON object")
+    # Unknown keys silently did nothing (#297): a typo
+    # in bridge_db_by_port / default_port / state_dir
+    # loaded clean and paired bridge rows with no (or
+    # the wrong) database, fell back to the default
+    # port, or spawned a second daemon. Refuse, naming
+    # the offender.
+    unknown = sorted(set(cfg) - {
+        "ssh_command", "remote_launcher", "state_dir",
+        "default_port", "bridge_db_by_port"})
+    if unknown:
+        raise DriverError(
+            f"driver config {path} unknown key(s): "
+            + ", ".join(unknown))
     ssh_command = cfg.get("ssh_command")
     if not isinstance(ssh_command, list) or not ssh_command \
             or not all(isinstance(a, str) and a
@@ -331,14 +369,21 @@ def load_config(path):
             f"driver config {path} default_port must be "
             "an integer 1-65535")
     bridge = cfg.get("bridge_db_by_port")
+    # Keys must be canonical port strings (#297):
+    # "05122" / "5122.0" / "spike" never matched a call
+    # port and never warned, silently dropping pairing.
     if bridge is not None and (
             not isinstance(bridge, dict)
             or not all(isinstance(k, str)
+                       and k.isdigit()
+                       and str(int(k)) == k
+                       and 1 <= int(k) <= 65535
                        and isinstance(v, str) and v
                        for k, v in bridge.items())):
         raise DriverError(
             f"driver config {path} bridge_db_by_port "
-            "must map port strings to path strings")
+            "must map canonical port strings (1-65535) "
+            "to path strings")
     cfg["_path"] = path
     return cfg
 
@@ -360,7 +405,15 @@ def read_heartbeat(state_dir):
     """
     try:
         with open(os.path.join(state_dir, "heartbeat")) as f:
-            parts = f.read().split()
+            # Bounded read, exact two-field parse (#297):
+            # the whole file was read unbounded and extra
+            # fields ignored.
+            raw = f.read(MAX_HEARTBEAT_BYTES + 1)
+        if len(raw) > MAX_HEARTBEAT_BYTES:
+            return None
+        parts = raw.split()
+        if len(parts) != 2:
+            return None
     except OSError:
         return None
     try:
@@ -373,6 +426,15 @@ def read_heartbeat(state_dir):
     # fired on the wedged daemon it exists to catch.
     # Same for a non-positive pid: not a daemon.
     if pid <= 0 or not math.isfinite(epoch):
+        return None
+    # Cross-check the ready file when one exists: a
+    # heartbeat naming another pid is not this daemon.
+    try:
+        with open(os.path.join(state_dir, "ready")) as f:
+            ready_pid = int(f.read(MAX_HEARTBEAT_BYTES).strip())
+    except (OSError, ValueError):
+        ready_pid = None
+    if ready_pid is not None and ready_pid != pid:
         return None
     return {"pid": pid, "epoch": epoch}
 
@@ -392,6 +454,12 @@ def classify_staleness(heartbeat, now,
     if heartbeat is None:
         return "missing", None
     age = now - heartbeat["epoch"]
+    # A far-future epoch (clock step, hand-written
+    # file) read as negative age = fresh, masking a
+    # wedged daemon for the full skew (#297). Beyond a
+    # small skew allowance it is not fresh evidence.
+    if age < -HEARTBEAT_MAX_SKEW:
+        return "stale", age
     return ("stale" if age > max_age else "fresh"), age
 
 
@@ -411,30 +479,57 @@ class Daemon:
         self.serving = False
         self.started = time.time()
         self.last_rx = None          # last valid reply from server
+        self._client_sem = threading.BoundedSemaphore(
+            MAX_CLIENT_THREADS)
+        self._malformed_at = None    # monotonic, last bad reply
+        self._log = None
 
     # -- server process -------------------------------------------------
 
     def start_server(self):
         cmd = list(self.cfg["ssh_command"]) + [self.cfg["remote_launcher"]]
-        log = open(os.path.join(self.cfg["state_dir"], "server.log"),
-                   "ab", buffering=0)
-        self.proc = subprocess.Popen(
-            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=log)
+        try:
+            log = open(os.path.join(
+                self.cfg["state_dir"], "server.log"),
+                "ab", buffering=0)
+        except OSError as e:
+            raise DriverError(
+                f"cannot open server log in state dir "
+                f"{self.cfg['state_dir']}: {e}")
+        self._log = log
+        try:
+            self.proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=log)
+        except Exception:
+            log.close()
+            self._log = None
+            raise
         threading.Thread(target=self._reader, daemon=True).start()
-        resp = self.request({
-            "jsonrpc": "2.0", "id": 1, "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "dm-remote-driver",
-                               "version": "1"},
-            }})
-        if not resp or "result" not in resp:
-            raise DriverError(f"initialize failed: {resp}")
-        self.request({"jsonrpc": "2.0",
-                      "method": "notifications/initialized"},
-                     wait=False)
+        try:
+            resp = self.request({
+                "jsonrpc": "2.0", "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "dm-remote-driver",
+                                   "version": "1"},
+                }})
+            if not resp or "result" not in resp:
+                raise DriverError(
+                    f"initialize failed: {resp}")
+            self.request({"jsonrpc": "2.0",
+                          "method":
+                              "notifications/initialized"},
+                         wait=False)
+        except Exception:
+            # Initialize failure/timeout orphaned the
+            # child holding the seat session (#297):
+            # reap it (terminate -> kill) and close the
+            # log before propagating.
+            self.stop_server()
+            raise
 
     def _reader(self):
         try:
@@ -454,6 +549,7 @@ class Daemon:
                     # spewing or wedged peer read as
                     # freshly heard from (Glimmer wart
                     # on #194).
+                    self._malformed_at = time.monotonic()
                     continue
                 if raw is None:
                     break
@@ -475,6 +571,7 @@ class Daemon:
                     # killed the seat driver, the same
                     # fate the non-object refusal below
                     # already prevents.
+                    self._malformed_at = time.monotonic()
                     continue
                 if not isinstance(msg, dict):
                     # A valid-JSON non-object line crashed
@@ -482,6 +579,7 @@ class Daemon:
                     # marks the server dead and exits the
                     # serving daemon - one stray line
                     # killed the seat driver.
+                    self._malformed_at = time.monotonic()
                     continue
                 if "id" not in msg or "method" in msg:
                     # A server notification (no id key)
@@ -505,6 +603,7 @@ class Daemon:
                     # into the outer except (daemon
                     # dead + exit while serving), or
                     # landing bool True in slot 1.
+                    self._malformed_at = time.monotonic()
                     continue
                 # Only a parsed protocol reply stamps
                 # last_rx; over-cap, malformed, and
@@ -531,8 +630,12 @@ class Daemon:
                     slot[0].set()
         except Exception:
             pass
-        self.dead = "server process ended"
+        # dead is set under the responses lock so a
+        # request registering concurrently either lands
+        # in this snapshot or sees dead on its re-check
+        # (#297 dead-check race).
         with self.lock:
+            self.dead = "server process ended"
             slots = list(self.responses.values())
         for event, _buf in slots:
             event.set()
@@ -573,6 +676,16 @@ class Daemon:
                 raise DriverError(
                     f"rpc id {mid!r} already in flight")
             self.responses[key] = (event, buf)
+            # Re-check dead under the lock (#297): the
+            # reader may have died between the early
+            # check and registration, snapshotting
+            # responses without this slot; without the
+            # re-check the caller waited the full
+            # timeout on a pipe nobody reads.
+            if self.dead:
+                del self.responses[key]
+                raise DriverError(self.dead)
+        registered_at = time.monotonic()
         try:
             try:
                 with self.wlock:
@@ -580,10 +693,30 @@ class Daemon:
                     self.proc.stdin.flush()
             except (BrokenPipeError, OSError):
                 raise DriverError("server stdin closed")
-            if not event.wait(REQUEST_TIMEOUT):
-                raise DriverError(
-                    f"no response to {msg.get('method')} "
-                    f"within {REQUEST_TIMEOUT:.0f} s")
+            deadline = time.monotonic() + REQUEST_TIMEOUT
+            while not event.wait(min(
+                    0.25,
+                    max(0.0, deadline - time.monotonic()))):
+                # A malformed/over-cap reply line was
+                # skipped by the reader and its caller
+                # never woken (#297): after a short
+                # grace for a resync reply to land, fail
+                # fast with the real cause instead of
+                # 180 s of "no response" inviting a retry
+                # of a verb that executed.
+                bad = self._malformed_at
+                if bad is not None \
+                        and bad >= registered_at \
+                        and time.monotonic() - bad \
+                        >= MALFORMED_REPLY_GRACE:
+                    raise DriverError(
+                        "malformed reply from server "
+                        f"to {msg.get('method')}")
+                if time.monotonic() >= deadline:
+                    raise DriverError(
+                        f"no response to "
+                        f"{msg.get('method')} within "
+                        f"{REQUEST_TIMEOUT:.0f} s")
         finally:
             # Every exit path releases the slot. The
             # timeout and write-failure raises used to
@@ -618,14 +751,48 @@ class Daemon:
                 "call needs a string tool name and an "
                 "args object")
         args = dict(args)
-        if name == "dm_connect" and "bridge_db" not in args:
-            port = str(args.get("port")
-                       or self.cfg.get("default_port", 5122))
-            db = (self.cfg.get("bridge_db_by_port") or {}).get(port)
-            if db:
-                args["bridge_db"] = db
-                print(f"dm_remote: bridge_db for port {port}: {db}",
-                      file=sys.stderr)
+        if name == "dm_connect":
+            # Explicit null bridge_db suppressed pairing
+            # and passed null through (#297); null is
+            # absent. The effective port is validated
+            # before injection: 5122.0 stringified to a
+            # non-matching key, port 0 was falsy and
+            # injected the DEFAULT port database while
+            # the server saw port 0, and true injected
+            # nothing -- all silently, before the server
+            # could refuse. Canonical numeric strings
+            # stay legal, matching the server.
+            if args.get("bridge_db") is None:
+                args.pop("bridge_db", None)
+            raw_port = args.get("port")
+            if raw_port is None or raw_port == "":
+                port = self.cfg.get("default_port", 5122)
+            elif isinstance(raw_port, bool):
+                raise DriverError(
+                    f"dm_connect port must be an integer "
+                    f"1-65535, got {raw_port!r}")
+            elif isinstance(raw_port, int):
+                port = raw_port
+            elif isinstance(raw_port, str) \
+                    and raw_port.isdigit() \
+                    and str(int(raw_port)) == raw_port:
+                port = int(raw_port)
+            else:
+                raise DriverError(
+                    f"dm_connect port must be an integer "
+                    f"1-65535, got {raw_port!r}")
+            if not 1 <= port <= 65535:
+                raise DriverError(
+                    f"dm_connect port must be an integer "
+                    f"1-65535, got {raw_port!r}")
+            if "bridge_db" not in args:
+                db = (self.cfg.get("bridge_db_by_port")
+                      or {}).get(str(port))
+                if db:
+                    args["bridge_db"] = db
+                    print(f"dm_remote: bridge_db for "
+                          f"port {port}: {db}",
+                          file=sys.stderr)
         with self.lock:
             self.next_id += 1
             mid = self.next_id
@@ -634,15 +801,34 @@ class Daemon:
             "params": {"name": name, "arguments": args}})
 
     def stop_server(self):
+        # terminate -> bounded wait -> kill -> wait
+        # (#297): stop used to terminate and never wait
+        # again or kill, so a wrapper ignoring SIGTERM
+        # survived daemon exit holding the seat.
         try:
-            if self.proc and self.proc.poll() is None:
-                self.proc.stdin.close()   # server drops the session
+            proc = self.proc
+            if proc and proc.poll() is None:
                 try:
-                    self.proc.wait(timeout=10)
+                    proc.stdin.close()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
-                    self.proc.terminate()
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait(timeout=5)
         except Exception:
             pass
+        if self._log is not None:
+            try:
+                self._log.close()
+            except Exception:
+                pass
+            self._log = None
 
     # -- unix socket front end ------------------------------------------
 
@@ -650,29 +836,69 @@ class Daemon:
         self.serving = True
         os.makedirs(self.cfg["state_dir"], exist_ok=True)
         path = sock_path(self.cfg)
-        try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
+        # Never unlink a live socket (#297): a second
+        # daemon used to unlink the first daemon socket
+        # and orphan its seat session. A socket that
+        # accepts a connection is live; a refused one
+        # is stale and may be removed.
+        if os.path.exists(path):
+            probe = socket.socket(
+                socket.AF_UNIX, socket.SOCK_STREAM)
+            probe.settimeout(2)
+            try:
+                probe.connect(path)
+            except OSError:
+                try:
+                    os.unlink(path)
+                except FileNotFoundError:
+                    pass
+            else:
+                probe.close()
+                raise DriverError(
+                    f"driver socket {path} is already "
+                    "served by a live daemon")
+            finally:
+                probe.close()
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(path)
-        srv.listen(8)
+        srv.listen(MAX_CLIENT_THREADS)
         with open(os.path.join(self.cfg["state_dir"], "ready"),
                   "w") as f:
             f.write(str(os.getpid()))
+        self._write_heartbeat()
         threading.Thread(target=self._heartbeat,
                          daemon=True).start()
         try:
             while True:
                 conn, _ = srv.accept()
-                threading.Thread(target=self._client,
-                                 args=(conn,), daemon=True).start()
+                # Bounded client threads (#297): thread
+                # per accept with no bound let trickling
+                # clients accumulate without limit.
+                if not self._client_sem.acquire(
+                        blocking=False):
+                    conn.close()
+                    continue
+                threading.Thread(
+                    target=self._client, args=(conn, True),
+                    daemon=True).start()
         finally:
             self.stop_server()
             try:
                 os.unlink(path)
             except FileNotFoundError:
                 pass
+
+    def _write_heartbeat(self):
+        # Write-temp-then-rename (#297): truncating in
+        # place let a concurrent stale-check read an
+        # empty file and report missing for a live
+        # daemon.
+        tmp = "%s.tmp%d" % (heartbeat_path(self.cfg),
+                            os.getpid())
+        with open(tmp, "w") as f:
+            f.write("%d %.3f\n"
+                    % (os.getpid(), time.time()))
+        os.replace(tmp, heartbeat_path(self.cfg))
 
     def _heartbeat(self):
         # Independent of server traffic: an idle in-world seat
@@ -681,22 +907,21 @@ class Daemon:
         # and scheduling, not that the game session is busy.
         while True:
             try:
-                with open(heartbeat_path(self.cfg), "w") as f:
-                    f.write("%d %.3f\n"
-                            % (os.getpid(), time.time()))
+                self._write_heartbeat()
             except OSError:
                 pass
             time.sleep(HEARTBEAT_EVERY)
 
-    def _client(self, conn):
+    def _client(self, conn, acquired=False):
         try:
-            # Per-operation timeout: bounds a client that
-            # trickles or holds a partial line; the tool
-            # dispatch between read and reply is not a
-            # socket operation and is unaffected.
-            conn.settimeout(CLIENT_READ_TIMEOUT)
+            # Absolute read deadline (#297): bounds a
+            # client that trickles or holds a partial
+            # line; the tool dispatch between read and
+            # reply is not a socket operation and is
+            # unaffected.
             data = _read_line_capped(
-                conn, MAX_REQUEST_LINE_BYTES)
+                conn, MAX_REQUEST_LINE_BYTES,
+                timeout=CLIENT_READ_TIMEOUT)
             req = json.loads(
                 data.decode(),
                 object_pairs_hook=_no_dup_object,
@@ -756,19 +981,29 @@ class Daemon:
                 conn.close()
             except OSError:
                 pass
+            if acquired:
+                self._client_sem.release()
 
 
 def run_daemon(cfg):
     d = Daemon(cfg)
     try:
         d.start_server()
+        # serve() failures (socket path over the AF_UNIX
+        # limit, bind permission, live socket) used to
+        # die in daemon.log while ensure_daemon polled
+        # the full 60 s undiagnosed (#297).
+        d.serve()
     except Exception as e:
-        os.makedirs(cfg["state_dir"], exist_ok=True)
-        with open(os.path.join(cfg["state_dir"], "start-error"),
-                  "w") as f:
-            f.write(f"{type(e).__name__}: {e}\n")
+        try:
+            os.makedirs(cfg["state_dir"], exist_ok=True)
+            with open(os.path.join(
+                    cfg["state_dir"], "start-error"),
+                    "w") as f:
+                f.write(f"{type(e).__name__}: {e}\n")
+        except OSError:
+            pass
         raise
-    d.serve()
 
 
 # ---------------------------------------------------------------- client
@@ -779,7 +1014,8 @@ def send_op(cfg, op_obj, timeout=REQUEST_TIMEOUT + 30):
     s.connect(sock_path(cfg))
     try:
         s.sendall((json.dumps(op_obj) + "\n").encode())
-        data = _read_line_capped(s, MAX_REPLY_LINE_BYTES)
+        data = _read_line_capped(
+            s, MAX_REPLY_LINE_BYTES, timeout=timeout)
     finally:
         s.close()
     if not data:
@@ -829,31 +1065,56 @@ def daemon_alive(cfg):
 def ensure_daemon(cfg):
     if daemon_alive(cfg):
         return
-    os.makedirs(cfg["state_dir"], exist_ok=True)
-    for name in ("ready", "start-error", "heartbeat"):
-        try:
-            os.unlink(os.path.join(cfg["state_dir"], name))
-        except FileNotFoundError:
-            pass
-    log = open(os.path.join(cfg["state_dir"], "daemon.log"),
-               "ab", buffering=0)
-    subprocess.Popen(
-        [sys.executable, os.path.abspath(__file__),
-         "--config", cfg["_path"], "_daemon"],
-        stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-        start_new_session=True)
-    deadline = time.time() + 60
-    while time.time() < deadline:
-        err = os.path.join(cfg["state_dir"], "start-error")
-        if os.path.exists(err):
-            with open(err) as f:
-                raise DriverError(f"daemon failed to start: "
-                                  f"{f.read().strip()}")
+    # Start lock held across spawn-and-wait (#297):
+    # two CLI calls racing when no daemon answered
+    # both spawned, and the second daemon unlinked
+    # the first live socket. The loser of the lock
+    # re-checks and finds the winner daemon.
+    try:
+        os.makedirs(cfg["state_dir"], exist_ok=True)
+        lock = open(os.path.join(cfg["state_dir"],
+                                 "start.lock"), "a+")
+    except OSError as e:
+        raise DriverError(
+            f"cannot set up driver state dir "
+            f"{cfg['state_dir']}: {e}")
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
         if daemon_alive(cfg):
             return
-        time.sleep(0.25)
-    raise DriverError("daemon did not become ready within 60 s "
-                      "(see daemon.log in the state dir)")
+        for name in ("ready", "start-error", "heartbeat"):
+            try:
+                os.unlink(os.path.join(cfg["state_dir"], name))
+            except FileNotFoundError:
+                pass
+        try:
+            log = open(os.path.join(cfg["state_dir"],
+                                    "daemon.log"),
+                       "ab", buffering=0)
+        except OSError as e:
+            raise DriverError(
+                f"cannot open daemon log in state dir "
+                f"{cfg['state_dir']}: {e}")
+        subprocess.Popen(
+            [sys.executable, os.path.abspath(__file__),
+             "--config", cfg["_path"], "_daemon"],
+            stdin=subprocess.DEVNULL, stdout=log,
+            stderr=log, start_new_session=True)
+        deadline = time.time() + 60
+        while time.time() < deadline:
+            err = os.path.join(cfg["state_dir"],
+                               "start-error")
+            if os.path.exists(err):
+                with open(err) as f:
+                    raise DriverError(
+                        f"daemon failed to start: "
+                        f"{f.read().strip()}")
+            if daemon_alive(cfg):
+                return
+            time.sleep(0.25)
+        raise DriverError(
+            "daemon did not become ready within 60 s "
+            "(see daemon.log in the state dir)")
 
 
 def tool_text(resp):
