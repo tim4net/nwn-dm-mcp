@@ -151,8 +151,13 @@ def main():
     s._raw_queue.get_nowait()
 
     # Recorder: a (35, 2) frame in a payload is parsed.
-    frame = build_barter_start(OTHER, OID)
-    payload = b"P" + bytes([0x23, 2]) + frame[3:]
+    # Server-shaped body (two OBJECTIDs, exact length
+    # per #328) - not the client builder frame, whose
+    # trailing zero byte is client framing slack.
+    reply_body = struct.pack("<II", OTHER, OID)
+    payload = (b"P" + bytes([0x23, 2])
+               + struct.pack("<I", 2 + 4 + len(reply_body))
+               + reply_body)
     s._record_barter(payload)
     assert s.barter_events[-1]["minor"] == 2
     assert s.barter_events[-1]["parsed"]["kind"] == "start"
