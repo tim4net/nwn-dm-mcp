@@ -2399,14 +2399,31 @@ def parse_object_update(payload: bytes):
         #   census with a known record, and the derived
         #   movement "target" had to be guarded against
         #   misreading the embedded oid (BUGS.md 16).
+        #   The following-record gate admits every
+        #   record start the main walk knows (0x55
+        #   Update, 0x49 PlayerUpdate, 0x44 Delete,
+        #   0x47 repository G): gating on 0x55/0x49
+        #   alone tailed the group whole whenever a
+        #   Delete rode behind it, swallowing the
+        #   despawn so it never popped (#21 residual,
+        #   2026-12-19). Sentinel embedded oids do
+        #   not decode either: 0x80000000 is roster
+        #   id 0 and 0xFF000000 is OBJECT_INVALID in
+        #   wire form - neither names a target, and
+        #   decoding one let a witness event name a
+        #   non-object exact. Creature roster ids
+        #   near 0x7FFFFFFF are real and still decode.
         if mask & 0x40 and mask & 0x07 != 0x07 \
                 and p + 12 <= end \
                 and body[p + 5:p + 8] == b"\xff\xff\xff" \
                 and body[p + 9:p + 12] == b"\x00\x00\x01" \
                 and (p + 12 == end
-                     or body[p + 12] in (0x55, 0x49)):
+                     or body[p + 12]
+                     in (0x55, 0x49, 0x44, 0x47)):
             (awire,) = struct.unpack_from("<I", body, p + 1)
-            if awire & 0x80000000:
+            if awire & 0x80000000 \
+                    and awire not in (0x80000000,
+                                      0xFF000000):
                 rec["action_target_id"] = \
                     awire & 0x7FFFFFFF
                 rec["action_target_wire_oid"] = awire
