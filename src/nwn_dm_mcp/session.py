@@ -31,6 +31,8 @@ from .hydrogen import XXClient, secretbox_decrypt, secretbox_encrypt
 from .poll import poll_server
 from .protocol import (BNCS_CONN_BYTE_PLAYER, BNVR_CODES,
                        CHAT_CHANNELS, OBJECT_INVALID,
+                       PICKPOCKET_PREDICTED_FEEDBACK,
+                       SKILL_PICKPOCKET,
                        PLAYER_CTX, PLAY_MODULE_LIST_REQUEST,
                        BARTER_MAJOR,
                        build_barter_accept,
@@ -4650,10 +4652,108 @@ class PlayerSession(DMSession):
                             position=(0.0, 0.0, 0.0),
                             timeout: float = 6.0) -> dict:
         self._check_in_world("use a skill")
+        if skill_id == SKILL_PICKPOCKET:
+            return self.pickpocket_witnessed(
+                object_id, subskill, position, timeout)
         return self._effect_witnessed(
             lambda: self.use_skill(skill_id, object_id,
                                    subskill, position),
             object_id, timeout)
+
+    def pickpocket_witnessed(self, object_id: int,
+                             subskill: int = 0,
+                             position=(0.0, 0.0, 0.0),
+                             timeout: float = 6.0) -> dict:
+        """Pick pocket (skill 13) with the transfer
+        bracket (#105). The generic _effect_witnessed
+        bracket carries queue/feedback/traffic but not
+        the one thing pick pocket flips on -- an item
+        (or gold) changing hands -- so this wraps it:
+        snapshot the R/I repository union by oid before
+        the send, diff after the window, and classify
+        each new feedback id observed (57/150, pinned
+        in FEEDBACK_NAMES) / predicted (4/5/46/47/48,
+        PICKPOCKET_PREDICTED_FEEDBACK, named as a
+        prediction and never promoted) / other.
+
+        Honesty bars: success is always None -- a
+        repository gain inside the window is the
+        in-session hint, the saved .bic after logout
+        (item + gold; no surface reads own gold) stays
+        the hard witness, and queue/feedback traffic
+        proves send/attempt only. An unseen baseline
+        (R/I never streamed) yields gained/lost None
+        plus a witness_limit, never every post item as
+        gained. Diff is by oid across the R+I union,
+        so an R->I equip move is neither gain nor
+        loss. Age is last-touch, not full-refresh age:
+        refresh before firing (player_inventory
+        refresh) and again after, as separate caller
+        steps -- never gui-refresh inside the window."""
+        before = self.inventory_snapshot()
+        res = self._effect_witnessed(
+            lambda: self.use_skill(
+                SKILL_PICKPOCKET, object_id, subskill,
+                position),
+            object_id, timeout)
+        after = self.inventory_snapshot()
+
+        def by_oid(snap):
+            out = {}
+            for tag, slot in snap["tags"].items():
+                for it in slot["items"]:
+                    oid = it.get("object_id")
+                    if oid is not None:
+                        out[oid] = (tag, it)
+            return out
+
+        res["inventory_before"] = before
+        res["inventory_after"] = after
+        res["success"] = None
+        if not before["seen"] or not after["seen"]:
+            res["inventory_gained"] = None
+            res["inventory_lost"] = None
+            limit = (
+                "own-inventory repository unseen at "
+                + ("baseline" if not before["seen"]
+                   else "window end")
+                + " (R/I tags never streamed); transfer "
+                "delta is unknown, not empty -- refresh "
+                "with player_inventory {action: read, "
+                "refresh: true} before firing")
+            res["witness_limit"] = (
+                res["witness_limit"] + "; " + limit
+                if res.get("witness_limit") else limit)
+        else:
+            bmap, amap = by_oid(before), by_oid(after)
+            res["inventory_gained"] = [{
+                "object_id": oid,
+                "name": amap[oid][1].get("name"),
+                "tag_before": None,
+                "tag_after": amap[oid][0]}
+                for oid in sorted(amap.keys() - bmap.keys())]
+            res["inventory_lost"] = [{
+                "object_id": oid,
+                "name": bmap[oid][1].get("name"),
+                "tag_before": bmap[oid][0],
+                "tag_after": None}
+                for oid in sorted(bmap.keys() - amap.keys())]
+        for t in res.get("server_texts_new") or []:
+            fid = t.get("feedback_id")
+            if fid is None:
+                t["feedback_class"] = None
+                t["predicted_name"] = None
+            elif t.get("feedback_name") is not None:
+                t["feedback_class"] = "observed"
+                t["predicted_name"] = None
+            elif fid in PICKPOCKET_PREDICTED_FEEDBACK:
+                t["feedback_class"] = "predicted"
+                t["predicted_name"] = \
+                    PICKPOCKET_PREDICTED_FEEDBACK[fid]
+            else:
+                t["feedback_class"] = "other"
+                t["predicted_name"] = None
+        return res
 
     def use_feat(self, feat_id: int, object_id: int,
                  subfeat: int = 0, position=None):

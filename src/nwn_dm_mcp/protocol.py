@@ -3744,6 +3744,22 @@ FEEDBACK_NAMES = {
     204: "SEND_MESSAGE_TO_PC",
 }
 
+# Predicted pickpocket feedback ids (niv FeedbackType
+# enum), NOT observed on the wire yet (#105). Kept in
+# their own table beside FEEDBACK_NAMES so the session
+# wrapper can classify a first-fire id as a prediction
+# without promoting it; tools/staging_specs.py carries
+# the same literal for its fire order and a test asserts
+# the two agree. An id moves into FEEDBACK_NAMES only
+# when observed live.
+PICKPOCKET_PREDICTED_FEEDBACK = {
+    4: "SKILL_PICKPOCKET_STOLE_ITEM",
+    5: "SKILL_PICKPOCKET_STOLE_GOLD",
+    46: "SKILL_PICKPOCKET_ATTEMPTING_TO_STEAL",
+    47: "SKILL_PICKPOCKET_STOLE_ITEM_TARGET",
+    48: "SKILL_PICKPOCKET_STOLE_GOLD_TARGET",
+}
+
 
 def parse_feedback_message(body: bytes):
     """Parse one (18, 0x0B) feedback body (message body

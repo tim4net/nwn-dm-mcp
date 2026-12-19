@@ -148,6 +148,12 @@ Use a fresh unidentified item, not the lore-leg one.
 
 ## Census note (2026-12-15 19:10 CT re-check)
 
+Superseded counts: census is now 55 = 40 works / 11
+partial / 2 missing / 2 not exercised and pick pocket
+is PARTIAL (queue witness + feedback 150, no transfer
+yet, #105). Transfer bracket: `docs/pickpocket-witness.md`.
+The dated note below is the historical record.
+
 docs/census.md reads 55 = 34 works / 15 partial
 / 4 missing / 2 not exercised (17:40 CT narrow,
 PR #122): identify MISSING->PARTIAL on the lore PASS,
