@@ -141,4 +141,200 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Traceback" not in proc.stderr, proc.stderr
         assert not os.path.exists(out), argv
 
+# --- #293 residual audit: rendering injectivity + parser/CLI ---
+HEADER = struct.Struct("<4s4s12I")
+
+
+class Synth:
+    """Minimal synthetic GFF builder (root struct is index 0)."""
+
+    def __init__(self):
+        self.labels = []      # raw 16-byte label slots
+        self.fields = []      # (ftype, label_idx, data_or_off)
+        self.structs = [[]]   # field-index lists; 0 is root
+        self.fd = bytearray()
+        self.li = bytearray()
+
+    def label(self, name):
+        raw = name if isinstance(name, bytes) else name.encode()
+        raw = raw.ljust(16, b"\x00")[:16]
+        if raw not in self.labels:
+            self.labels.append(raw)
+        return self.labels.index(raw)
+
+    def field(self, name, ftype, doo):
+        self.fields.append((ftype, self.label(name), doo))
+        return len(self.fields) - 1
+
+    def payload(self, raw):
+        off = len(self.fd)
+        self.fd += raw
+        return off
+
+    def string_field(self, name, raw):
+        return self.field(name, 10, self.payload(
+            struct.pack("<I", len(raw)) + raw))
+
+    def locstring_field(self, name, raw):
+        sub = struct.pack("<II", 0, len(raw)) + raw
+        return self.field(name, 12, self.payload(
+            struct.pack("<III", 8 + len(sub), 0, 1) + sub))
+
+    def double_field(self, name, value):
+        return self.field(name, 9, self.payload(
+            struct.pack("<d", value)))
+
+    def float_field(self, name, value):
+        return self.field(name, 8, struct.unpack(
+            "<I", struct.pack("<f", value))[0])
+
+    def list_field(self, name, members):
+        off = len(self.li)
+        self.li += struct.pack("<%dI" % (len(members) + 1),
+                               len(members), *members)
+        return self.field(name, 15, off)
+
+    def struct(self, field_indices):
+        self.structs.append(list(field_indices))
+        return len(self.structs) - 1
+
+    def build(self, root_fields):
+        self.structs[0] = list(root_fields)
+        fi = bytearray()
+        struct_recs = []
+        for fis in self.structs:
+            if len(fis) == 0:
+                struct_recs.append((0, 0, 0))
+            elif len(fis) == 1:
+                struct_recs.append((0, fis[0], 1))
+            else:
+                struct_recs.append((0, len(fi), len(fis)))
+                fi += struct.pack("<%dI" % len(fis), *fis)
+        struct_off = HEADER.size
+        field_off = struct_off + len(struct_recs) * 12
+        label_off = field_off + len(self.fields) * 12
+        fd_off = label_off + len(self.labels) * 16
+        fi_off = fd_off + len(self.fd)
+        li_off = fi_off + len(fi)
+        out = bytearray()
+        out += HEADER.pack(
+            b"BIC ", b"V3.2",
+            struct_off, len(struct_recs),
+            field_off, len(self.fields),
+            label_off, len(self.labels),
+            fd_off, len(self.fd),
+            fi_off, len(fi),
+            li_off, len(self.li))
+        for rec in struct_recs:
+            out += struct.pack("<III", *rec)
+        for rec in self.fields:
+            out += struct.pack("<III", *rec)
+        for raw in self.labels:
+            out += raw
+        out += self.fd + fi + self.li
+        return bytes(out)
+
+
+def dump_of(blob):
+    return Dumper(GFF(blob)).dump()
+
+
+# 1. Root-level VarTable renders count only, owner stamp hidden.
+s = Synth()
+elem = s.struct([s.string_field("Name", b"ownerstamp"),
+                 s.field("Value", 5, 7)])
+blob = s.build([s.list_field("VarTable", [elem])])
+text = dump_of(blob)
+assert "ownerstamp" not in text, text
+assert "VarTable" in text and "count=1" in text, text
+
+# 2. Strings differing only past char 200 dump differently,
+# with the full length and a truncation marker named.
+def long_string_dump(tail):
+    s = Synth()
+    return dump_of(s.build([s.string_field(
+        "Note", b"a" * 250 + tail)]))
+assert long_string_dump(b"X") != long_string_dump(b"Y")
+assert "len=251" in long_string_dump(b"X")
+assert "truncated" in long_string_dump(b"X")
+def long_loc_dump(tail):
+    s = Synth()
+    return dump_of(s.build([s.locstring_field(
+        "Name", b"b" * 250 + tail)]))
+assert long_loc_dump(b"X") != long_loc_dump(b"Y")
+
+# 3. Float/double rounding must not hide mutations.
+def double_dump(v):
+    s = Synth()
+    return dump_of(s.build([s.double_field("Pos", v)]))
+assert double_dump(1.0) != double_dump(1.0 + 1e-9)
+def float_dump(v):
+    s = Synth()
+    return dump_of(s.build([s.float_field("Pos", v)]))
+assert float_dump(0.0) != float_dump(-0.0)
+assert float_dump(1.0) != float_dump(1.0 + 1e-7)
+
+# 4. Zero-struct file refuses with ValueError, clean CLI exit.
+zero = HEADER.pack(b"BIC ", b"V3.2", *([HEADER.size, 0] * 6))
+refused(lambda: GFF(zero), "zero-struct GFF")
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "zero.bic")
+    with open(path, "wb") as fh:
+        fh.write(zero)
+    proc = subprocess.run(
+        [sys.executable, os.path.join(ROOT, "tools/gff_dump.py"),
+         path], capture_output=True, text=True)
+    assert proc.returncode != 0, proc.stdout
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+# 5. Aliased sections / header aliasing / bad file_type refuse.
+s = Synth()
+good = s.build([s.field("Gold", 4, 5)])
+assert dump_of(good)
+mut = bytearray(good)
+struct.pack_into("<I", mut, 16, HEADER.size)  # field_off := struct_off
+refused(lambda: GFF(bytes(mut)), "field section aliasing struct")
+mut = bytearray(good)
+struct.pack_into("<I", mut, 8, 0)  # struct_off into header
+refused(lambda: GFF(bytes(mut)), "struct section in header")
+mut = bytearray(good)
+mut[0:4] = b"B\x00C "
+refused(lambda: GFF(bytes(mut)), "non-printable file_type")
+
+# 6. Non-decodable bytes render escaped and distinctly; label
+# bytes after the first NUL are flagged, not ignored.
+def string_dump(raw):
+    s = Synth()
+    return dump_of(s.build([s.string_field("Note", raw)]))
+assert string_dump(b"\xff") != string_dump(b"\xfe")
+assert "\ufffd" not in string_dump(b"\xff")
+def label_dump(raw_label):
+    s = Synth()
+    return dump_of(s.build([s.field(raw_label, 4, 5)]))
+assert label_dump(b"Gold\x00JUNK") != label_dump(b"Gold")
+assert label_dump(b"G\xffld") != label_dump(b"G\xfeld")
+assert "\ufffd" not in label_dump(b"G\xffld")
+
+# 7. CLI: outfile == infile refuses intact, extra argv exits 2,
+# --help exits 0 with usage.
+with tempfile.TemporaryDirectory() as tmp:
+    path = os.path.join(tmp, "char.bic")
+    with open(path, "wb") as fh:
+        fh.write(good)
+    tool = os.path.join(ROOT, "tools/gff_dump.py")
+    proc = subprocess.run([sys.executable, tool, path, path],
+                          capture_output=True, text=True)
+    assert proc.returncode != 0, proc.stdout
+    assert "Traceback" not in proc.stderr, proc.stderr
+    with open(path, "rb") as fh:
+        assert fh.read() == good
+    proc = subprocess.run(
+        [sys.executable, tool, path, os.path.join(tmp, "o.txt"),
+         "extra"], capture_output=True, text=True)
+    assert proc.returncode == 2, (proc.returncode, proc.stdout)
+    proc = subprocess.run([sys.executable, tool, "--help"],
+                          capture_output=True, text=True)
+    assert proc.returncode == 0, (proc.returncode, proc.stderr)
+    assert "usage" in (proc.stdout + proc.stderr).lower()
+
 print("test_gff_dump_edit: PASS")

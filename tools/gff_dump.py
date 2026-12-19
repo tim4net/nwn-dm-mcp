@@ -17,9 +17,18 @@ Integrity: header section offsets/counts and every field-data /
 indices offset are bounds-checked against the section they claim
 to live in. A truncated or corrupt file raises ValueError instead
 of silently dumping bytes borrowed from a neighbouring section
-(or a short string reported at its declared length).
+(or a short string reported at its declared length). Sections
+may not alias the header or each other, the file type must be
+printable ASCII, and a zero-struct file refuses. Rendering is
+injective for diffing: strings carry their full length and a
+truncation marker past MAX_STRING, floats/doubles render
+unrounded with their bit pattern, non-decodable bytes render
+escaped instead of collapsing to the replacement character,
+and VarTable is count-only on every path, at any depth.
 """
 
+import hashlib
+import os
 import struct
 import sys
 
@@ -44,7 +53,21 @@ MAX_STRING = 200
 
 
 def decode_text(raw):
-    return raw.decode("utf-8", errors="replace")
+    # backslashreplace, not replace: distinct corrupt byte
+    # sequences must not collapse to the same replacement
+    # character in a diff witness.
+    return raw.decode("utf-8", errors="backslashreplace")
+
+
+def fmt_string(value):
+    """String rendering that cannot hide a tail mutation."""
+    if len(value) <= MAX_STRING:
+        return repr(value)
+    digest = hashlib.sha256(
+        value.encode("utf-8", errors="backslashreplace")
+    ).hexdigest()[:16]
+    return "%r len=%d truncated sha256=%s" % (
+        value[:MAX_STRING], len(value), digest)
 
 
 class GFF:
@@ -60,24 +83,44 @@ class GFF:
          self.field_data_off, self.field_data_count,
          self.field_indices_off, self.field_indices_count,
          self.list_indices_off, self.list_indices_count) = HEADER.unpack_from(data, 0)
+        if not all(0x20 <= b <= 0x7E for b in self.file_type):
+            raise ValueError("GFF file type %r is not printable "
+                             "ASCII" % self.file_type)
+        if self.struct_count < 1:
+            raise ValueError("GFF has no root struct "
+                             "(struct_count=0)")
         if self.file_version != b"V3.2":
             raise ValueError("unsupported GFF version %r, "
                              "expected V3.2" % self.file_version)
-        for name, off, size in (
-                ("struct", self.struct_off, self.struct_count * 12),
-                ("field", self.field_off, self.field_count * 12),
-                ("label", self.label_off, self.label_count * 16),
-                ("field-data", self.field_data_off,
-                 self.field_data_count),
-                ("field-indices", self.field_indices_off,
-                 self.field_indices_count),
-                ("list-indices", self.list_indices_off,
-                 self.list_indices_count)):
+        sections = [
+            ("header", 0, HEADER.size),
+            ("struct", self.struct_off, self.struct_count * 12),
+            ("field", self.field_off, self.field_count * 12),
+            ("label", self.label_off, self.label_count * 16),
+            ("field-data", self.field_data_off,
+             self.field_data_count),
+            ("field-indices", self.field_indices_off,
+             self.field_indices_count),
+            ("list-indices", self.list_indices_off,
+             self.list_indices_count),
+        ]
+        for name, off, size in sections:
             if off + size > len(data):
                 raise ValueError(
                     "truncated GFF: %s section at %d+%d runs past "
                     "end of file (%d bytes)"
                     % (name, off, size, len(data)))
+        live = [(name, off, off + size)
+                for name, off, size in sections if size > 0]
+        for i, (name_a, start_a, end_a) in enumerate(live):
+            for name_b, start_b, end_b in live[i + 1:]:
+                if start_a < end_b and start_b < end_a:
+                    raise ValueError(
+                        "GFF %s section [%d, %d) overlaps %s "
+                        "section [%d, %d); refusing to dump "
+                        "borrowed bytes as a witness"
+                        % (name_a, start_a, end_a,
+                           name_b, start_b, end_b))
         if self.field_indices_count % 4 or self.list_indices_count % 4:
             raise ValueError("indices byte counts must be multiples "
                              "of 4 (field %d, list %d)"
@@ -92,9 +135,21 @@ class GFF:
                 raise ValueError("field %d has unknown type %d"
                                  % (fi, ftype))
         self.labels = []
+        self.label_display = []
         for i in range(self.label_count):
             raw = data[self.label_off + i * 16: self.label_off + (i + 1) * 16]
-            self.labels.append(raw.split(b"\x00", 1)[0].decode("ascii", errors="replace"))
+            head, sep, tail = raw.partition(b"\x00")
+            self.labels.append(head.decode(
+                "ascii", errors="replace"))
+            # Display form stays injective: non-ASCII bytes
+            # escaped, non-zero bytes after the first NUL
+            # flagged instead of silently ignored. self.labels
+            # keeps its legacy semantics for edit/rebuild.
+            display = head.decode(
+                "ascii", errors="backslashreplace")
+            if sep and tail.strip(b"\x00"):
+                display += "<trailing:%s>" % tail.hex()
+            self.label_display.append(display)
         # NOTE: the two indices counts in the header are BYTE counts,
         # not entry counts (verified against the section offsets).
         self.field_indices = struct.unpack_from(
@@ -177,7 +232,7 @@ class GFF:
         if length > 16:
             raise ValueError("ResRef length %d exceeds 16" % length)
         raw = self._fd(data_or_off + 1, length, "ResRef")
-        return raw.decode("ascii", errors="replace")
+        return raw.decode("ascii", errors="backslashreplace")
 
     def locstring_value(self, data_or_off):
         total, strref, count = struct.unpack(
@@ -236,7 +291,14 @@ class GFF:
 
 def fmt_scalar(value, ftype):
     if ftype in (8, 9):
-        return repr(round(value, 6))
+        # Unrounded, with the bit pattern: rounding to 6
+        # decimals hid sub-1e-6 mutations (and NaN payloads)
+        # from the diff witness.
+        bits = struct.unpack(
+            "<I" if ftype == 8 else "<Q",
+            struct.pack("<f" if ftype == 8 else "<d", value))[0]
+        return "%r bits=0x%0*x" % (
+            value, 8 if ftype == 8 else 16, bits)
     return repr(value)
 
 
@@ -263,24 +325,43 @@ class Dumper:
                                  % (fi, label_idx, g.label_count))
             label = g.labels[label_idx]
             tname = TYPE_NAMES.get(ftype, "T%d" % ftype)
-            self._field(label, tname, ftype, data_or_off, depth + (0 if top else 1))
+            self._field(label, tname, ftype, data_or_off,
+                        depth + (0 if top else 1),
+                        display=g.label_display[label_idx])
 
-    def _field(self, label, tname, ftype, data_or_off, depth):
+    def _field(self, label, tname, ftype, data_or_off, depth,
+               display=None):
         g = self.gff
         indent = "  " * depth
+        if display is None:
+            display = label
+        label = display
+        if display == "VarTable":
+            # Owner stamps ride VarTable entries; count only
+            # on every path, at any depth, whatever the type
+            # (DIFF-NOTES hygiene rule, #280/#293).
+            if ftype == 15:
+                self.lines.append(
+                    "%sVarTable [%s] count=%d" % (
+                        indent, tname,
+                        len(g.list_struct_indices(data_or_off))))
+            else:
+                self.lines.append(
+                    "%sVarTable [%s] (suppressed)" % (indent, tname))
+            return
         if ftype in SCALAR_FMT:
             val = g.scalar_value(ftype, data_or_off)
             self.lines.append("%s%s [%s] = %s" % (indent, label, tname, fmt_scalar(val, ftype)))
         elif ftype == 10:
             val = g.string_value(data_or_off)
-            self.lines.append("%s%s [%s] = %r" % (indent, label, tname,
-                                                   val[:MAX_STRING]))
+            self.lines.append("%s%s [%s] = %s" % (indent, label, tname,
+                                                   fmt_string(val)))
         elif ftype == 11:
             val = g.resref_value(data_or_off)
             self.lines.append("%s%s [%s] = %r" % (indent, label, tname, val))
         elif ftype == 12:
             strref, subs = g.locstring_value(data_or_off)
-            sub = "; ".join("lang%d=%r" % (lang, text[:MAX_STRING])
+            sub = "; ".join("lang%d=%s" % (lang, fmt_string(text))
                             for lang, text in subs)
             self.lines.append("%s%s [%s] strref=%d (%s)" % (indent, label, tname, strref, sub))
         elif ftype == 13:
@@ -300,7 +381,7 @@ class Dumper:
                                      "structs present"
                                      % (sub_idx, g.struct_count))
                 _, _, sub_count = g.structs[sub_idx]
-                sub_labels = [g.labels[g.fields[fi][1]]
+                sub_labels = [g.label_display[g.fields[fi][1]]
                               if g.fields[fi][1] < g.label_count
                               else "<label %d>" % g.fields[fi][1]
                               for fi in g.struct_field_indices(sub_idx)]
@@ -336,15 +417,18 @@ class Dumper:
                                  "past the %d labels present"
                                  % (fi, label_idx, g.label_count))
             label = g.labels[label_idx]
-            if label == "VarTable" and ftype == 15:
+            if label == "VarTable":
                 # Owner stamps ride item VarTable entries;
                 # count only, never names/values (DIFF-NOTES
-                # hygiene rule, #280).
-                parts.append("VarTable=<list count=%d>" % len(
-                    g.list_struct_indices(data_or_off)))
+                # hygiene rule, #280/#293).
+                if ftype == 15:
+                    parts.append("VarTable=<list count=%d>" % len(
+                        g.list_struct_indices(data_or_off)))
+                else:
+                    parts.append("VarTable=<suppressed>")
                 continue
             parts.append("%s=%s" % (
-                label,
+                g.label_display[label_idx],
                 self._inline_value(ftype, data_or_off, depth)))
         return " ".join(parts)
 
@@ -354,14 +438,14 @@ class Dumper:
             return fmt_scalar(g.scalar_value(ftype, data_or_off),
                               ftype)
         if ftype == 10:
-            return repr(g.string_value(data_or_off)[:MAX_STRING])
+            return fmt_string(g.string_value(data_or_off))
         if ftype == 11:
             return repr(g.resref_value(data_or_off))
         if ftype == 12:
             strref, subs = g.locstring_value(data_or_off)
             return "strref=%d(%s)" % (
                 strref, "; ".join(
-                    "lang%d=%r" % (lang, text[:MAX_STRING])
+                    "lang%d=%s" % (lang, fmt_string(text))
                     for lang, text in subs))
         if ftype == 13:
             return "<void len=%d>" % len(g.void_value(data_or_off))
@@ -385,10 +469,26 @@ class Dumper:
 
 
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) == 2 and argv[1] in ("-h", "--help"):
+        print("usage: gff_dump.py <file.bic> [outfile.txt]")
+        return 0
+    if len(argv) not in (2, 3):
         print("usage: gff_dump.py <file.bic> [outfile.txt]", file=sys.stderr)
         return 2
     path = argv[1]
+    if len(argv) == 3:
+        outfile = argv[2]
+        same = os.path.realpath(outfile) == os.path.realpath(path)
+        if not same and os.path.exists(outfile):
+            try:
+                same = os.path.samefile(outfile, path)
+            except OSError:
+                same = False
+        if same:
+            print("gff_dump: outfile %s is the input file; "
+                  "refusing to clobber it" % outfile,
+                  file=sys.stderr)
+            return 1
     try:
         with open(path, "rb") as fh:
             data = fh.read()
