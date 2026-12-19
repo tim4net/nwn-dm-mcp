@@ -67,6 +67,12 @@ from .protocol import (load_cdkey_token,
 from .session import DMSession, PlayerSession, SessionError
 
 PROTOCOL_VERSION = "2025-03-26"
+# Versions this server actually speaks (#351): an
+# unknown client version negotiates DOWN to ours
+# instead of being echoed back as if agreed.
+KNOWN_PROTOCOL_VERSIONS = frozenset({
+    "2024-11-05", "2025-03-26", "2025-06-18",
+})
 
 
 class ToolError(Exception):
@@ -244,8 +250,12 @@ def _text(s, is_error=False):
     # reader can decode. Sanitize at this choke point
     # (_safe_echo is defined with the envelope code
     # below; resolved at call time) (#107).
-    if isinstance(s, str):
-        s = _safe_echo(s)
+    if not isinstance(s, str):
+        # A non-str result passed through untouched and
+        # killed json.dumps in both transports AFTER the
+        # tool ran - lost reply, retry shape (#351).
+        s = str(s)
+    s = _safe_echo(s)
     return {"content": [{"type": "text", "text": s}],
             "isError": is_error}
 
@@ -6942,6 +6952,8 @@ _ARG_ALIASES = {"player_resolve_tag": {"target_tag"}}
 # request handling so concurrent HTTP requests cannot interleave
 # tool calls against them.
 _HANDLE_LOCK = threading.Lock()
+import contextlib as _contextlib
+_NULL_LOCK = _contextlib.nullcontext()
 
 # Cap on an HTTP request body, matching seat_feed's /call cap
 # (tools/seat_feed.py MAX_CALL_BODY_BYTES). A JSON-RPC request
@@ -6957,6 +6969,18 @@ MAX_HTTP_BODY_BYTES = 1024 * 1024
 # ingress the HTTP (#178), seat_feed (#177), and
 # dm_remote socket (#180) caps did not cover (#107).
 MAX_STDIO_LINE_BYTES = 1024 * 1024
+
+# Response bound mirroring the request caps (#351):
+# generous (perception dumps are the large replies)
+# but finite, so one result cannot stream unbounded.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+# Handler socket timeout + connection bound (#351):
+# the body cap bounds bytes, not time; a slow-drip
+# body parked a thread forever and threads piled
+# unbounded behind the one dispatch lock.
+HTTP_SOCKET_TIMEOUT = 30
+MAX_HTTP_CONNECTIONS = 32
 
 
 def _no_dup_object(pairs):
@@ -7179,6 +7203,14 @@ def _handle(msg):
                           "message must be an object"}}
     method = msg.get("method")
     msg_id = msg.get("id")
+    if "id" not in msg:
+        # Notification (presence-of-id is the test,
+        # #351): no id member means NO response ever
+        # and NO dispatch - a tools/call notification
+        # previously EXECUTED the verb and answered
+        # with id null, while explicit "id": null is
+        # a request and keeps normal replies below.
+        return None
     params = msg.get("params")
     if params is None:
         params = {}
@@ -7210,11 +7242,17 @@ def _handle(msg):
                              "must be an object")
     if method == "initialize":
         version = params.get("protocolVersion")
-        if not isinstance(version, str) or not version \
-                or _lone_surrogate(version):
-            # A surrogate-bearing version is not a
-            # version this server speaks; answer with
-            # our own instead of echoing the escape.
+        if not isinstance(version, str) or version not in KNOWN_PROTOCOL_VERSIONS:
+            # Negotiate, do not echo (#351): any string
+            # (unknown revision, control characters, a
+            # 1 MiB blob, a surrogate escape) was
+            # reflected as the agreed version. Unknown
+            # answers with our own, per MCP. Repeat
+            # initialize is idempotent and tools/call
+            # is not gated on it: both transports are
+            # shared/stateless across seats, so a
+            # per-connection handshake gate would be
+            # decorative in the other direction.
             version = PROTOCOL_VERSION
         return result({
             "protocolVersion": version,
@@ -7222,8 +7260,14 @@ def _handle(msg):
             "serverInfo": {"name": "nwn-dm-mcp",
                            "version": __version__},
         })
-    if method in ("notifications/initialized", "initialized"):
-        return None
+    if method in ("notifications/initialized", "initialized") \
+            or (isinstance(method, str)
+                and method.startswith("notifications/")):
+        # Reached only WITH an id (no-id returned
+        # above): a notification name stapled to a
+        # request id is not a request method (#351).
+        return error(-32601, "method not found: "
+                             f"{_safe_echo(method)}")
     if method == "ping":
         return result({})
     if method == "tools/list":
@@ -7276,8 +7320,6 @@ def _handle(msg):
         except Exception as e:  # never take the server down
             return result(_text(f"internal error: {type(e).__name__}"
                                 f": {e}", is_error=True))
-    if msg_id is None:
-        return None  # unknown notification: ignore
     if isinstance(method, str):
         return error(-32601, "method not found: "
                              f"{_safe_echo(method)}")
@@ -7303,7 +7345,9 @@ def run_http(bind: str, port: int) -> int:
         ThreadingHTTPServer
 
     token = os.environ.get("NWN_MCP_TOKEN") or ""
-    if not token:
+    if not token or not token.strip():
+        # Whitespace-only passed the empty check and
+        # minted a guessable bearer of spaces (#351).
         print("nwn-dm-mcp: NWN_MCP_TOKEN is not set; the HTTP "
               "transport requires a bearer token", file=sys.stderr)
         return 2
@@ -7311,6 +7355,7 @@ def run_http(bind: str, port: int) -> int:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = HTTP_SOCKET_TIMEOUT
 
         def log_message(self, fmt, *args):  # keep stderr clean
             print(f"nwn-dm-mcp http: {fmt % args}",
@@ -7331,14 +7376,39 @@ def run_http(bind: str, port: int) -> int:
             super().send_error(code, message, explain)
 
         def _authorized(self):
-            auth = self.headers.get("Authorization") or ""
-            if not auth.startswith("Bearer "):
+            values = self.headers.get_all(
+                "Authorization", [])
+            if len(values) != 1:
+                # Duplicate Authorization framed by
+                # first-only here while another reader
+                # could read the other (#351); refuse
+                # like duplicate Content-Length.
                 return False
-            return hmac.compare_digest(auth[7:].encode(),
-                                       token_bytes)
+            scheme, _, presented = values[0].partition(" ")
+            if scheme.lower() != "bearer" or not presented:
+                return False
+            return hmac.compare_digest(
+                presented.encode(), token_bytes)
 
         def _send_json(self, code, obj):
-            body = json.dumps(obj).encode()
+            try:
+                body = json.dumps(obj).encode()
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ValueError("response too large")
+            except (TypeError, ValueError, RecursionError):
+                # Serialization sat outside every guard
+                # (#351): a non-serializable/deep/huge
+                # result dropped the handler after the
+                # tool ran. Answer -32603 with the id.
+                body = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": obj.get("id")
+                    if isinstance(obj, dict) else None,
+                    "error": {"code": -32603,
+                              "message": "internal error: "
+                                         "unserializable "
+                                         "result"}}).encode()
+                code = 200 if code == 200 else code
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -7408,6 +7478,11 @@ def run_http(bind: str, port: int) -> int:
                               "message": "parse error"}})
                 return
             raw = self.rfile.read(length) if length > 0 else b""
+            if len(raw) < length:
+                # Short read at EOF: stream framing is
+                # unproven; close like every sibling
+                # refusal instead of keeping alive (#351).
+                self.close_connection = True
             try:
                 msg = json.loads(
                     raw.decode("utf-8"),
@@ -7421,13 +7496,25 @@ def run_http(bind: str, port: int) -> int:
                 # RecursionError from the C scanner, not
                 # ValueError: it escaped the parse-error
                 # shape and dropped the handler thread
-                # with no JSON answer.
+                # with no JSON answer. Close too: a peer
+                # that declared short and pipelined the
+                # remainder had it parsed as the next
+                # request on this connection (#351).
+                self.close_connection = True
                 self._send_json(400, {
                     "jsonrpc": "2.0", "id": None,
                     "error": {"code": -32700,
                               "message": "parse error"}})
                 return
-            with _HANDLE_LOCK:
+            # Cheap stateless methods skip the dispatch
+            # lock (#351): one 45-120 s tool wait
+            # head-of-line blocked even ping while
+            # /health stayed green.
+            cheap = isinstance(msg, dict) and msg.get(
+                "method") in ("ping", "initialize",
+                              "tools/list")
+            lock = _NULL_LOCK if cheap else _HANDLE_LOCK
+            with lock:
                 try:
                     resp = _handle(msg)
                 except Exception as e:  # last-resort guard
@@ -7446,14 +7533,51 @@ def run_http(bind: str, port: int) -> int:
                 return
             self._send_json(200, resp)
 
-    httpd = ThreadingHTTPServer((bind, port), Handler)
+    class BoundedHTTPServer(ThreadingHTTPServer):
+        daemon_threads = True
+        _slots = threading.BoundedSemaphore(
+            MAX_HTTP_CONNECTIONS)
+
+        def process_request(self, request, address):
+            if not self._slots.acquire(blocking=False):
+                request.close()
+                return
+            super().process_request(request, address)
+
+        def process_request_thread(self, request, address):
+            try:
+                super().process_request_thread(
+                    request, address)
+            finally:
+                self._slots.release()
+
+    try:
+        httpd = BoundedHTTPServer((bind, port), Handler)
+    except OSError as e:
+        print(f"nwn-dm-mcp: cannot bind {bind}:{port}: {e}",
+              file=sys.stderr)
+        return 2
+    if bind in ("0.0.0.0", "::", ""):
+        print("nwn-dm-mcp: WARNING binding all interfaces; "
+              "the bearer <redacted> is the only gate",
+              file=sys.stderr)
     print(f"nwn-dm-mcp server ready (http, {bind}:{port})",
           file=sys.stderr)
+    import signal as _signal
+
+    def _term(signum, frame):
+        raise KeyboardInterrupt
+
+    try:
+        _signal.signal(_signal.SIGTERM, _term)
+    except (ValueError, OSError):
+        pass
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        httpd.server_close()
         try:
             CTX.session.disconnect()
             CTX.player.disconnect()
@@ -7555,7 +7679,22 @@ def run_stdio() -> int:
                               "message": "internal error: "
                               f"{_safe_echo(str(e))}"}}
         if resp is not None:
-            out.write(json.dumps(resp) + "\n")
+            try:
+                line_out = json.dumps(resp)
+                if len(line_out) > MAX_RESPONSE_BYTES:
+                    raise ValueError("response too large")
+            except (TypeError, ValueError, RecursionError):
+                # Unguarded dumps killed the stdio loop
+                # after the tool ran (#351).
+                line_out = json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": resp.get("id")
+                    if isinstance(resp, dict) else None,
+                    "error": {"code": -32603,
+                              "message": "internal error: "
+                                         "unserializable "
+                                         "result"}})
+            out.write(line_out + "\n")
             out.flush()
     # stdin closed: drop the sessions cleanly
     try:
@@ -7591,16 +7730,21 @@ def main(argv=None):
     bind = args.bind
     if bind is None:
         bind = os.environ.get("NWN_MCP_BIND", "127.0.0.1")
-    if not bind:
-        ap.error("bind address must not be empty")
+    if not bind or not bind.strip() \
+            or bind != bind.strip():
+        ap.error("bind address must not be empty or "
+                 "whitespace-padded")
     port = args.http_port
     if port is None:
         raw_port = os.environ.get("NWN_MCP_PORT", "8765")
-        try:
-            port = int(raw_port)
-        except ValueError:
-            ap.error("NWN_MCP_PORT must be an integer, got %r"
-                     % raw_port)
+        if not raw_port.isascii() or not raw_port.isdigit() \
+                or len(raw_port) > 5:
+            # Bare int() accepted 8_765, +8765, padded
+            # and non-ASCII-digit spellings the wire
+            # validators refuse (#351).
+            ap.error("NWN_MCP_PORT must be plain ASCII "
+                     "digits, got %r" % raw_port)
+        port = int(raw_port)
     if not 1 <= port <= 65535:
         ap.error("HTTP port must be in 1..65535, got %d" % port)
     return run_http(bind, port)
