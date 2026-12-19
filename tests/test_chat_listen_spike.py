@@ -170,7 +170,7 @@ def test_parse_flood_frames():
 def test_chat_tail_lines_dedupe_gap_and_bad_seq():
     entries = [{"seq": 3, "text": "c"},
                {"seq": 2, "text": "b"},
-               {"seq": 2, "text": "b-dup"},
+               {"seq": 2, "text": "b"},
                {"seq": 1, "text": "old"}]
     lines, seen, missed = spike.chat_tail_lines(entries, 1)
     assert seen == 3 and missed == 0
@@ -316,6 +316,209 @@ def test_main_clean_errors_no_traceback():
     assert rc != 0
     assert "Traceback" not in err.getvalue()
     assert "not-printed" not in out.getvalue() + err.getvalue()
+
+
+def test_chat_tail_middle_gap_and_conflicting_duplicate():
+    # #317 class 1: gap in the middle of the tail counts.
+    lines, seen, missed = spike.chat_tail_lines(
+        [{"seq": 5, "text": "a"}, {"seq": 7, "text": "c"}], 4)
+    assert (seen, missed) == (7, 1), (seen, missed)
+    assert len(lines) == 2
+    # Gaps accumulate across several steps.
+    lines, seen, missed = spike.chat_tail_lines(
+        [{"seq": 2}, {"seq": 4}, {"seq": 8}], 1)
+    assert (seen, missed) == (8, 4), (seen, missed)
+    # Conflicting duplicate seq is refused, not deduped.
+    try:
+        spike.chat_tail_lines(
+            [{"seq": 2, "text": "b"},
+             {"seq": 2, "text": "b-dup"}], 1)
+    except ValueError as exc:
+        assert "duplicate" in str(exc), exc
+    else:
+        raise AssertionError("conflicting duplicate accepted")
+
+
+def test_chat_tail_recursive_lossless_rendering():
+    # #317 class 8: nested bytes render as hex, non-string
+    # keys are marked, no Python repr leaks into the line.
+    lines, seen, missed = spike.chat_tail_lines(
+        [{"seq": 1, "nested": {"raw": [b"\xde\xad"]},
+          7: "int-key"}], 0)
+    assert "dead" in lines[0], lines[0]
+    assert "\\\\xde" not in lines[0], lines[0]
+    assert "nonstring" in lines[0], lines[0]
+    assert '"7": "int-key"' not in lines[0], lines[0]
+
+
+def test_run_listen_rejects_bad_hold_without_connecting():
+    # #317 class 3.
+    for bad in (float("nan"), float("inf"), 0, -1, 3601,
+                True, "60", None):
+        sess = FakeSession()
+        dump = tmp_dump()
+        rc, out, err = run_fake(sess, hold=bad, dump=dump)
+        assert rc == 1, (bad, rc, out, err)
+        assert sess.connect_args is None, bad
+        assert sess.disconnects == 0, bad
+        assert not os.path.exists(dump), bad
+
+
+def test_wrong_character_or_status_state_fails():
+    # #317 class 2.
+    class WrongChar(FakeSession):
+        def connect(self, *a, **kw):
+            status = super().connect(*a, **kw)
+            status["selected_character"] = "someoneelse"
+            return status
+
+    class StateMismatch(FakeSession):
+        def connect(self, *a, **kw):
+            status = super().connect(*a, **kw)
+            status["state"] = "connected"
+            return status
+
+    for cls in (WrongChar, StateMismatch):
+        sess = cls(tails=[[{"seq": 1, "text": "hi"}]])
+        dump = tmp_dump()
+        rc, out, err = run_fake(sess, dump=dump)
+        assert rc == 1, (cls, rc, out, err)
+        assert sess.disconnects == 1
+        os.unlink(dump)
+
+
+def test_recording_hook_bad_payload_and_cap():
+    # #317 class 4: None/int payloads must not block the
+    # handler or fabricate zero bytes; the cap flips a flag.
+    handled = []
+
+    class Base:
+        def _handle_data_payload(self, payload):
+            handled.append(payload)
+
+    cls = spike.make_recording_player(Base, lambda p: [])
+    sess = cls()
+    sess._handle_data_payload(None)
+    sess._handle_data_payload(5)
+    assert handled == [None, 5]
+    assert sess.payloads == []
+    assert sess.recording_error
+
+    old = spike.MAX_PAYLOAD_COUNT
+    spike.MAX_PAYLOAD_COUNT = 2
+    try:
+        sess = cls()
+        for i in range(4):
+            sess._handle_data_payload(bytes([i]))
+    finally:
+        spike.MAX_PAYLOAD_COUNT = old
+    assert len(sess.payloads) == 2
+    assert sess.payload_overflow
+    assert handled[-4:] == [b"\x00", b"\x01", b"\x02", b"\x03"]
+
+
+def test_dump_atomic_and_refuses_input_paths():
+    # #317 class 5: a failed dump leaves the prior witness
+    # intact; --dump == flood path is refused in main.
+    dump = tmp_dump()
+    with open(dump, "w") as f:
+        f.write("prior-witness\n")
+
+    class BadPayload(FakeSession):
+        pass
+
+    sess = BadPayload(tails=[[], []])
+    sess.payloads = [object()]  # hex() fails mid-dump
+    rc, out, err = run_fake(sess, dump=dump)
+    assert rc == 1, (rc, out, err)
+    with open(dump) as f:
+        assert f.read() == "prior-witness\n"
+    os.unlink(dump)
+
+    with tempfile.TemporaryDirectory() as td:
+        flood = os.path.join(td, "flood.txt")
+        with open(flood, "w") as f:
+            f.write("aabb\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = spike.main(
+                ["--flood", flood, "--dump", flood],
+                session_factory=lambda: FakeSession(),
+                load_cdkey=lambda path: "not-printed",
+                hydrogen_load=lambda: None)
+        assert rc == 1, (rc, out.getvalue(), err.getvalue())
+        with open(flood) as f:
+            assert f.read() == "aabb\n"
+
+
+def test_flood_caps():
+    # #317 class 6, caps monkeypatched small.
+    saved = (spike.MAX_FLOOD_FRAMES,
+             spike.MAX_FLOOD_FRAME_BYTES,
+             spike.MAX_FLOOD_TOTAL_BYTES)
+    spike.MAX_FLOOD_FRAMES = 2
+    spike.MAX_FLOOD_FRAME_BYTES = 3
+    spike.MAX_FLOOD_TOTAL_BYTES = 5
+    try:
+        for lines, needle in (
+                (["aa", "bb", "cc"], "line 3"),
+                (["aabbccdd"], "line 1"),
+                (["aabbcc", "ddeeff"], "line 2")):
+            try:
+                spike.parse_flood_frames(lines)
+            except ValueError as exc:
+                assert needle in str(exc), (lines, exc)
+            else:
+                raise AssertionError(
+                    "oversized flood %r accepted" % (lines,))
+    finally:
+        (spike.MAX_FLOOD_FRAMES,
+         spike.MAX_FLOOD_FRAME_BYTES,
+         spike.MAX_FLOOD_TOTAL_BYTES) = saved
+
+
+def test_loader_selection_announced_and_hydrogen_refused():
+    # #317 class 7.
+    with tempfile.TemporaryDirectory() as td:
+        local = os.path.join(td, "local")
+        repo = os.path.join(td, "repo")
+        os.makedirs(os.path.join(repo, "nwn_dm_mcp"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            chosen, fallback = spike._select_src_tree(
+                local, repo)
+        assert chosen == os.path.abspath(repo)
+        assert fallback is True
+        assert "fallback" in (out.getvalue()
+                              + err.getvalue()).lower()
+        os.makedirs(os.path.join(local, "nwn_dm_mcp"))
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            chosen, fallback = spike._select_src_tree(
+                local, repo)
+        assert chosen == os.path.abspath(local)
+        assert fallback is False
+        assert local in out.getvalue() + err.getvalue()
+
+    # Injected hydrogen_load with real loading needed is
+    # refused loudly, not silently dropped. Flood file
+    # must exist so setup reaches the loader branch; the
+    # refusal must fire before any real import/connect.
+    with tempfile.TemporaryDirectory() as td:
+        flood = os.path.join(td, "flood.txt")
+        with open(flood, "w") as f:
+            f.write("aabb\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = spike.main(
+                ["--flood", flood],
+                hydrogen_load=lambda: None)
+        assert rc == 1, (rc, out.getvalue(), err.getvalue())
+        assert "hydrogen_load" in err.getvalue(), err.getvalue()
 
 
 if __name__ == "__main__":
