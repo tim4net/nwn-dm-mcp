@@ -4,7 +4,7 @@
 SLA pins:
   - the tool passes spell/caster_level/flags/target/
     position through to cast_spell_like_ability (wire
-    6/23), defaults caster_level/flags 0;
+    6/23), defaults caster_level 1 / flags 0;
   - HAS_TARGET without target, HAS_POSITION without
     position, and a non-integer spell_id refuse before
     the session is touched; a session refusal surfaces
@@ -113,7 +113,7 @@ def test_sla_tool():
         # defaults
         server.tool_player_cast_spell_like(
             {"spell_id": 43, "timeout": 0.1})
-        assert stub.sla_calls[-1] == (43, 0, 0, None, None)
+        assert stub.sla_calls[-1] == (43, 1, 0, None, None)
         # refusals before the session
         n = len(stub.sla_calls)
         expect_tool_error(server.tool_player_cast_spell_like,

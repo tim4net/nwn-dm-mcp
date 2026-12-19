@@ -5680,7 +5680,7 @@ class PlayerSession(DMSession):
         return waited, age
 
     def cast_spell_like_ability(self, spell_id: int,
-                                caster_level: int = 0,
+                                caster_level: int = 1,
                                 flags: int = 0,
                                 target: int = None,
                                 position: tuple = None) -> dict:

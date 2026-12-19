@@ -4439,6 +4439,73 @@ CAST_FLAG_HAS_TARGET = 0x01
 CAST_FLAG_HAS_POSITION = 0x02
 CAST_FLAG_SPONTANEOUS = 0x04
 
+# #334 named caps for the cast/memorize enum fields: a
+# creature carries at most 3 classes, spell/domain levels
+# run 0..9, metamagic is the 6-bit mask (empower/extend/
+# maximize/quicken/silent/still = 0x01..0x20), memorized
+# slots per level stay well under 64, and an SLA caster
+# level of 0 (or past any creature level) ships a talent
+# that cannot land. spell_target_type stays WORD-wide: it
+# is compared for equality against the spell's own uint16
+# (CNWSpell+0x50; proven value 43), so no small cap is
+# pinned builder-side.
+_CAST_MULTI_CLASS_MAX = 2
+_CAST_SPELL_LEVEL_MAX = 9
+_CAST_META_TYPE_MAX = 0x3F
+_CAST_SPELL_SLOT_MAX = 63
+_SLA_CASTER_LEVEL_MAX = 60
+
+
+def _cast_flags(flags, allowed, verb):
+    """Validate cast/SLA flags before any bit test (#334):
+    the without-flag guards used to bit-test the raw
+    argument, so flags="x" raised bare TypeError, True
+    passed as HAS_TARGET, and unknown bits shipped to a
+    handler that pins only the allowed set."""
+    flags = _byte_field("flags", flags)
+    if flags & ~allowed:
+        raise ValueError(
+            f"{verb} flags has unknown bits "
+            f"0x{flags & ~allowed:02x} (allowed "
+            f"0x{allowed:02x}), got {flags!r}")
+    return flags
+
+
+def _cast_target(verb, flags, target, position):
+    """Validate the flag-gated target/position pair (#334):
+    target through _oid_field (no masking past u32, bool
+    refused), position through _vec3_field (exactly three
+    finite floats), and HAS_TARGET with an OBJECT_INVALID
+    target but no position refused -- that shape fires at
+    the area origin (0, 0, 0) with nothing naming it.
+    Returns (oid_or_None, vec3_or_None) to pack."""
+    if target is not None and not flags & CAST_FLAG_HAS_TARGET:
+        raise ValueError(
+            f"{verb} target given without HAS_TARGET flag "
+            "(0x1) - it would be silently dropped")
+    if position is not None \
+            and not flags & CAST_FLAG_HAS_POSITION:
+        raise ValueError(
+            f"{verb} position given without HAS_POSITION "
+            "flag (0x2) - it would be silently dropped")
+    oid = vec = None
+    if flags & CAST_FLAG_HAS_TARGET:
+        if target is None:
+            raise ValueError(
+                f"{verb} flags HAS_TARGET needs target")
+        oid = _oid_field("target", target)
+    if flags & CAST_FLAG_HAS_POSITION:
+        if position is None:
+            raise ValueError(
+                f"{verb} flags HAS_POSITION needs position")
+        vec = _vec3_field("position", position)
+    if oid in (OBJECT_INVALID, 0xFFFFFFFF) and vec is None:
+        raise ValueError(
+            f"{verb} HAS_TARGET with OBJECT_INVALID target "
+            "and no HAS_POSITION would fire at the area "
+            "origin (0, 0, 0); name a position or a target")
+    return oid, vec
+
 
 def build_input_rest() -> bytes:
     """Rest (6, 0x0D): empty body - the handler case
@@ -4481,29 +4548,26 @@ def build_input_cast_spell(spell_id: int, multi_class: int,
     they would be silently dropped off the wire, the
     same silent-default family as the use_item origin
     Vector (2026-12-11 audit)."""
-    if target is not None and not flags & CAST_FLAG_HAS_TARGET:
-        raise ValueError(
-            "cast target given without HAS_TARGET flag "
-            "(0x1) - it would be silently dropped")
-    if position is not None \
-            and not flags & CAST_FLAG_HAS_POSITION:
-        raise ValueError(
-            "cast position given without HAS_POSITION "
-            "flag (0x2) - it would be silently dropped")
-    body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([_byte_field('multi_class', multi_class),
-                     _byte_field('domain_level', domain_level),
-                     _byte_field('meta_type', meta_type),
-                     _byte_field('flags', flags)]))
-    if flags & CAST_FLAG_HAS_TARGET:
-        if target is None:
-            raise ValueError("cast flags HAS_TARGET needs target")
-        body += struct.pack("<I", target & 0xFFFFFFFF)
-    if flags & CAST_FLAG_HAS_POSITION:
-        if position is None:
-            raise ValueError(
-                "cast flags HAS_POSITION needs position")
-        body += struct.pack("<fff", *position)
+    flags = _cast_flags(
+        flags,
+        CAST_FLAG_HAS_TARGET | CAST_FLAG_HAS_POSITION
+        | CAST_FLAG_SPONTANEOUS, "cast")
+    oid, vec = _cast_target("cast", flags, target, position)
+    body = (struct.pack("<I", _dword_field('spell_id', spell_id))
+            + bytes([_bounded_field(
+                         'multi_class', multi_class,
+                         0, _CAST_MULTI_CLASS_MAX),
+                     _bounded_field(
+                         'domain_level', domain_level,
+                         0, _CAST_SPELL_LEVEL_MAX),
+                     _bounded_field(
+                         'meta_type', meta_type,
+                         0, _CAST_META_TYPE_MAX),
+                     flags]))
+    if oid is not None:
+        body += struct.pack("<I", oid)
+    if vec is not None:
+        body += struct.pack("<fff", *vec)
     body += struct.pack("<H", _word_field('spell_target_type', spell_target_type))
     return build_message(0x06, 0x12, body + b"\x00")
 
@@ -4537,26 +4601,19 @@ def build_input_cast_spell_like_ability(
     (6, 0x09). Memorized spells ride (6, 0x12).
     target/position without their flag raise, as in
     build_input_cast_spell."""
-    if target is not None and not flags & CAST_FLAG_HAS_TARGET:
-        raise ValueError(
-            "SLA target given without HAS_TARGET flag "
-            "(0x1) - it would be silently dropped")
-    if position is not None \
-            and not flags & CAST_FLAG_HAS_POSITION:
-        raise ValueError(
-            "SLA position given without HAS_POSITION "
-            "flag (0x2) - it would be silently dropped")
-    body = (struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([_byte_field('caster_level', caster_level), _byte_field('flags', flags)]))
-    if flags & CAST_FLAG_HAS_TARGET:
-        if target is None:
-            raise ValueError("SLA flags HAS_TARGET needs target")
-        body += struct.pack("<I", target & 0xFFFFFFFF)
-    if flags & CAST_FLAG_HAS_POSITION:
-        if position is None:
-            raise ValueError(
-                "SLA flags HAS_POSITION needs position")
-        body += struct.pack("<fff", *position)
+    flags = _cast_flags(
+        flags,
+        CAST_FLAG_HAS_TARGET | CAST_FLAG_HAS_POSITION, "SLA")
+    oid, vec = _cast_target("SLA", flags, target, position)
+    body = (struct.pack("<I", _dword_field('spell_id', spell_id))
+            + bytes([_bounded_field(
+                         'caster_level', caster_level,
+                         1, _SLA_CASTER_LEVEL_MAX),
+                     flags]))
+    if oid is not None:
+        body += struct.pack("<I", oid)
+    if vec is not None:
+        body += struct.pack("<fff", *vec)
     return build_message(0x06, 0x23, body + b"\x00")
 
 
@@ -4570,11 +4627,19 @@ def build_input_memorize_spell(multi_class: int,
     CNWSCreatureStats::SetMemorizedSpellSlot. A GUI
     wizard edits the spellbook over the wire, so
     post-rest re-memorization rides this verb."""
-    body = (bytes([_byte_field('multi_class', multi_class)])
-            + struct.pack("<I", spell_id & 0xFFFFFFFF)
-            + bytes([_byte_field('spell_slot', spell_slot),
-                     _byte_field('domain_level', domain_level),
-                     _byte_field('meta_type', meta_type)]))
+    body = (bytes([_bounded_field(
+                        'multi_class', multi_class,
+                        0, _CAST_MULTI_CLASS_MAX)])
+            + struct.pack("<I", _dword_field('spell_id', spell_id))
+            + bytes([_bounded_field(
+                         'spell_slot', spell_slot,
+                         0, _CAST_SPELL_SLOT_MAX),
+                     _bounded_field(
+                         'domain_level', domain_level,
+                         0, _CAST_SPELL_LEVEL_MAX),
+                     _bounded_field(
+                         'meta_type', meta_type,
+                         0, _CAST_META_TYPE_MAX)]))
     return build_message(0x06, 0x10, body + b"\x00")
 
 
@@ -4584,9 +4649,15 @@ def build_input_unmemorize_spell(multi_class: int,
     """UnMemorizeSpell (6, 0x11): BYTE multi_class, BYTE
     spell_level, BYTE spell_slot. Calls
     CNWSCreatureStats::ClearMemorizedSpellSlot."""
-    body = bytes([_byte_field('multi_class', multi_class),
-                  _byte_field('spell_level', spell_level),
-                  _byte_field('spell_slot', spell_slot)])
+    body = bytes([_bounded_field(
+                      'multi_class', multi_class,
+                      0, _CAST_MULTI_CLASS_MAX),
+                  _bounded_field(
+                      'spell_level', spell_level,
+                      0, _CAST_SPELL_LEVEL_MAX),
+                  _bounded_field(
+                      'spell_slot', spell_slot,
+                      0, _CAST_SPELL_SLOT_MAX)])
     return build_message(0x06, 0x11, body + b"\x00")
 
 

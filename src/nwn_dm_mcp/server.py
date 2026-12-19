@@ -4215,8 +4215,8 @@ def tool_player_cast_spell_like(args):
         0, 0xFFFFFFFF)
     caster_level = _int_arg(
         args, "caster_level",
-        "player_cast_spell_like", default=0,
-        lo=0, hi=0xFF)
+        "player_cast_spell_like", default=1,
+        lo=1, hi=60)
     flags = _int_arg(args, "flags",
                      "player_cast_spell_like",
                      default=0, lo=0, hi=0xFF)
@@ -6611,7 +6611,7 @@ TOOLS = [
                        "in-world character (wire message "
                        "6/23, CastSpellLikeAbility). "
                        "'spell_id' is the spell's rules "
-                       "id; 'caster_level' defaults 0; "
+                       "id; 'caster_level' defaults 1 (1..60); "
                        "'flags' selects the target form "
                        "(0x1 = target object id in "
                        "'target' - a self-cast needs "
