@@ -50,6 +50,7 @@ roster and ghosts through the server's reap window -
 PLAYER.md, Perception), so the stream does not invent one.
 """
 import json
+import math
 import os
 import threading
 import time
@@ -73,6 +74,33 @@ DM_ALWAYS_CHANNELS = frozenset((
     "DM talk", "DM whisper", "DM silent shout",
 ))
 PLAYER_ALWAYS_CHANNELS = frozenset(("tell", "server tell"))
+
+# Every channel name the recorder can stamp on a chat entry
+# (protocol.CHAT_CHANNELS values plus the quickchat bark
+# channel session.py synthesizes). Env-configured
+# always_channels are validated against this set: a typo or
+# a capitalization that never equals the recorder channel
+# used to replace the default set silently and deafen the
+# seat to addressed tells (#296).
+KNOWN_CHANNELS = frozenset((
+    "talk", "shout", "whisper", "tell", "server tell",
+    "party", "silent shout", "DM talk", "DM whisper",
+    "DM silent shout", "quickchat",
+))
+_KNOWN_CHANNELS_FOLDED = {c.casefold(): c for c in KNOWN_CHANNELS}
+
+# Party bodies are hex-encoded into one event line; cap the
+# raw body so one record cannot write an unbounded line
+# (#296). Truncation is marked on the event, never silent.
+MAX_PARTY_BODY_BYTES = 4096
+
+# Startup seq recovery tail-reads at most this many bytes
+# backwards from EOF looking for the last stamped seq, in
+# bounded chunks - construction must not read a whole
+# long-lived (or corrupt newline-free) file into memory
+# (#296).
+_SEQ_SCAN_CAP_BYTES = 4 * 1024 * 1024
+_SEQ_SCAN_CHUNK_BYTES = 64 * 1024
 
 
 @dataclass
@@ -109,9 +137,43 @@ class SeatEventConfig:
     emit_party: bool = True
 
     def __post_init__(self):
-        self.own_names = tuple(self.own_names)
-        self.mention_names = tuple(self.mention_names)
+        # A bare string is a sequence of one-letter names:
+        # own_names="Hero" used to char-split silently, so
+        # mention matching fired on any chat containing one
+        # of those letters and always_channels="tell" became
+        # a frozenset of letters no channel ever equals
+        # (#296). Refuse loudly; config_from_env splits its
+        # comma lists before constructing.
+        if not isinstance(self.seat, str) or not self.seat:
+            raise ValueError(
+                f"seat must be a non-empty str, got "
+                f"{self.seat!r}")
+        for name in ("own_names", "mention_names",
+                     "always_channels"):
+            value = getattr(self, name)
+            if isinstance(value, (str, bytes)):
+                raise TypeError(
+                    f"{name} must be a sequence of names, not "
+                    f"a bare {type(value).__name__}: "
+                    f"{value!r}")
+            try:
+                items = tuple(value)
+            except TypeError:
+                raise TypeError(
+                    f"{name} must be a sequence of names, got "
+                    f"{value!r}") from None
+            for item in items:
+                if not isinstance(item, str):
+                    raise TypeError(
+                        f"{name} members must be str, got "
+                        f"{item!r}")
+            setattr(self, name, items)
         self.always_channels = frozenset(self.always_channels)
+        for name in ("mention", "emit_joins", "emit_party"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(
+                    f"{name} must be bool, got "
+                    f"{getattr(self, name)!r}")
         self._own_folded = frozenset(
             n.casefold() for n in self.own_names if n)
         self._mention_folded = tuple(
@@ -119,18 +181,21 @@ class SeatEventConfig:
 
     def is_self_name(self, first, last=None):
         """True when a (first, last) speaker/character name
-        pair names this seat."""
-        if not first:
+        pair names this seat. Non-str input is a no-match,
+        never a raise into the recorder (#296)."""
+        if not isinstance(first, str) or not first:
             return False
         cands = {first.casefold()}
-        if last:
+        if isinstance(last, str) and last:
             cands.add(f"{first} {last}".casefold())
         return bool(cands & self._own_folded)
 
     def mentions_seat(self, text):
         """True when the text names the seat (any configured
-        mention name as a case-insensitive substring)."""
-        if not text or not self._mention_folded:
+        mention name as a case-insensitive substring).
+        Non-str input is a no-match (#296)."""
+        if not isinstance(text, str) or not text \
+                or not self._mention_folded:
             return False
         folded = text.casefold()
         return any(n in folded for n in self._mention_folded)
@@ -139,13 +204,22 @@ class SeatEventConfig:
 class EventSink:
     """One seat's event stream: an append-only JSONL file.
 
-    seq continues from the file's current line count when the
-    sink opens, so a consumer's `since` stays meaningful
-    across server restarts (lines are never rewritten or
-    removed by the sink). emit() stamps seq + ts, writes one
-    line, flushes, and swallows every error - the hold loop
-    must never die because the events file did. With path
-    None the sink keeps events in memory only (tests).
+    seq continues from the last stamped seq found in the
+    file's tail when the sink opens (bounded tail scan,
+    #296 - not the physical line count, which blank,
+    garbage, separator, and partial lines inflated into
+    gaps), so a consumer's `since` stays meaningful across
+    server restarts (lines are never rewritten or removed
+    by the sink). One sink per path: two sinks pointed at
+    the same file each recover independently and can
+    interleave duplicate seqs, and an externally
+    truncated/rotated file can reuse seqs a consumer cursor
+    already passed - rotation is operator-side and must
+    move the consumer cursor with it. emit() stamps
+    seq + ts, writes one line, flushes and fsyncs, and
+    swallows every error - the hold loop must never die
+    because the events file did. With path None the sink
+    keeps events in memory only (tests).
     The in-memory mirror is bounded (MAX_MEMORY_EVENTS,
     recent tail); the file keeps the full stream. Mirror
     evictions are counted separately (`evicted` in stats):
@@ -181,17 +255,64 @@ class EventSink:
                 os.makedirs(os.path.dirname(self.path) or ".",
                             exist_ok=True)
                 if os.path.exists(self.path):
-                    with open(self.path, "rb") as f:
-                        last = b""
-                        for line in f:
-                            self._seq += 1
-                            last = line[-1:]
-                        self._needs_separator = bool(
-                            self._seq and last != b"\n")
+                    self._seq, self._needs_separator = \
+                        self._recover_seq()
             except OSError:
                 # Unwritable path: emit() will count drops;
                 # construction must not fail the session.
                 pass
+
+    def _recover_seq(self):
+        """(last stamped seq, tail unterminated?) from a
+        bounded backwards scan of the file tail (#296).
+        The last parseable line carrying an int seq stamp
+        wins; blank, garbage, separator, and partial lines
+        neither inflate nor reset the sequence. No stamp in
+        the scanned tail reads as seq 0."""
+        with open(self.path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            if size == 0:
+                return 0, False
+            f.seek(size - 1)
+            unterminated = f.read(1) != b"\n"
+            remaining = min(size, _SEQ_SCAN_CAP_BYTES)
+            buf = b""
+            while remaining > 0:
+                step = min(_SEQ_SCAN_CHUNK_BYTES, remaining)
+                remaining -= step
+                f.seek(size - (min(size, _SEQ_SCAN_CAP_BYTES)
+                               - remaining))
+                buf = f.read(step) + buf
+                lines = buf.split(b"\n")
+                # lines[0] may be a fragment of a line that
+                # starts before the scanned window; only
+                # trust it once the window reaches BOF.
+                complete = lines if remaining == 0 \
+                    and size <= _SEQ_SCAN_CAP_BYTES \
+                    else lines[1:]
+                for line in reversed(complete):
+                    seq = self._stamped_seq(line)
+                    if seq is not None:
+                        return seq, unterminated
+            return 0, unterminated
+
+    @staticmethod
+    def _stamped_seq(line):
+        line = line.strip()
+        if not line:
+            return None
+        try:
+            obj = json.loads(line)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(obj, dict):
+            return None
+        seq = obj.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) \
+                or seq < 0:
+            return None
+        return seq
 
     def emit(self, event, ts=None):
         """Append one event dict; returns the stamped event,
@@ -199,33 +320,64 @@ class EventSink:
         `ts` lets the caller stamp the frame-parse time
         instead of the emit time."""
         with self._lock:
-            stamped = dict(event)
-            stamped["seq"] = self._seq + 1
-            stamped["ts"] = round(ts if ts is not None
-                                  else time.time(), 3)
-            # Serialize (and UTF-8 encode, so lone surrogates
-            # fail here too) BEFORE consuming seq or touching
-            # the mirror: a non-serializable field raises
-            # TypeError, which must be counted as a drop, not
-            # escape emit() leaving a phantom mirror entry
-            # and a seq gap the file never saw (#260). This
-            # runs in memory-only mode too, so the mirror
-            # stays json.dumps()-able as documented.
+            # Every input is validated inside the guard: a
+            # non-dict event, a non-numeric / non-finite ts,
+            # a deeply nested event (RecursionError), and
+            # non-finite float fields (allow_nan=False -
+            # bare NaN/Infinity tokens are refused by strict
+            # JSON parsers) are all counted drops, never
+            # raises into the hold loop (#296).
             try:
-                payload = (json.dumps(stamped) + "\n").encode(
-                    "utf-8")
-            except (TypeError, ValueError):
+                if not isinstance(event, dict):
+                    raise TypeError("event is not a dict")
+                raw_ts = time.time() if ts is None else ts
+                if isinstance(raw_ts, bool) or not isinstance(
+                        raw_ts, (int, float)):
+                    raise TypeError("ts is not numeric")
+                stamp_ts = round(float(raw_ts), 3)
+                if not math.isfinite(stamp_ts):
+                    raise ValueError("ts is not finite")
+                stamped = dict(event)
+                stamped["seq"] = self._seq + 1
+                stamped["ts"] = stamp_ts
+                # Serialize (and UTF-8 encode, so lone
+                # surrogates fail here too) BEFORE consuming
+                # seq or touching the mirror: a
+                # non-serializable field must be counted as
+                # a drop, not escape emit() leaving a
+                # phantom mirror entry and a seq gap the
+                # file never saw (#260). This runs in
+                # memory-only mode too, so the mirror stays
+                # json.dumps()-able as documented.
+                payload = (json.dumps(stamped, allow_nan=False)
+                           + "\n").encode("utf-8")
+            except (TypeError, ValueError, OverflowError,
+                    RecursionError):
                 self.dropped += 1
                 return None
             if self.path:
+                wrote = False
                 try:
                     with open(self.path, "ab") as f:
                         if self._needs_separator:
                             f.write(b"\n")
                         f.write(payload)
                         f.flush()
+                        wrote = True
+                        # The stream is the durable record a
+                        # consumer cursor trusts across
+                        # restarts; flush alone loses the
+                        # tail (and reuses its seqs) on an
+                        # OS crash (#296).
+                        os.fsync(f.fileno())
                 except OSError:
                     self.dropped += 1
+                    if wrote:
+                        # Payload reached the file but
+                        # durability failed: consume the seq
+                        # so it is never reused in-process;
+                        # restart recovery reads the stamp.
+                        self._seq += 1
                     # A partial write may have left an
                     # unterminated tail; re-check so the next
                     # success isolates it instead of fusing.
@@ -239,9 +391,14 @@ class EventSink:
                 # entry; count it so the roll is observable
                 # instead of silent (#107).
                 self.evicted += 1
-            self._events.append(stamped)
+            # Mirror and caller each get their own (shallow)
+            # copy: mutating a returned or snapshot event
+            # must not rewrite the sink's history (#296).
+            # Nested values stay shared with the caller's
+            # original event.
+            self._events.append(dict(stamped))
             self.emitted += 1
-            return stamped
+            return dict(stamped)
 
     def _tail_unterminated(self):
         """True when the events file exists, is non-empty,
@@ -266,7 +423,7 @@ class EventSink:
         while the hold thread emits, and mutate their copy
         without touching the sink."""
         with self._lock:
-            return list(self._events)
+            return [dict(e) for e in self._events]
 
     def stats(self):
         with self._lock:
@@ -293,14 +450,23 @@ def qualify_chat(config, entry):
     - otherwise, with mention enabled, any channel whose
       text names the seat qualifies.
     """
-    if config is None:
+    if config is None or not isinstance(entry, dict):
         return None
+    # Malformed recorder fields are a no-match, never a
+    # raise into the recorder (#296). None speaker/text is
+    # legitimate (server tell, unparsed body); a present
+    # non-str value is not.
+    for key in ("speaker_name", "speaker_name2", "text"):
+        value = entry.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
     if config.is_self_name(entry.get("speaker_name"),
                            entry.get("speaker_name2")):
         return None
     channel = entry.get("channel")
     text = entry.get("text")
-    if channel in config.always_channels:
+    if isinstance(channel, str) \
+            and channel in config.always_channels:
         reason = "addressed"
     elif config.mention and config.mentions_seat(text):
         reason = "mention"
@@ -314,11 +480,21 @@ def qualify_chat(config, entry):
     if entry.get("unparsed"):
         ev["unparsed"] = True
     pos = entry.get("position")
-    if pos:
-        try:
-            ev["position"] = [round(float(v), 2) for v in pos]
-        except (TypeError, ValueError):
-            pass
+    if isinstance(pos, (tuple, list)) and pos:
+        # Capped to 3 finite numbers (#296): a dict used to
+        # iterate its keys, a long list wrote an unbounded
+        # line, and inf/nan coordinates passed rounding
+        # through into invalid JSONL.
+        coords = []
+        for v in pos[:3]:
+            if isinstance(v, bool) or not isinstance(
+                    v, (int, float)) \
+                    or not math.isfinite(float(v)):
+                coords = None
+                break
+            coords.append(round(float(v), 2))
+        if coords:
+            ev["position"] = coords
     return ev
 
 
@@ -326,14 +502,21 @@ def join_event(config, entry):
     """The event for one newly-seen roster entry (a PlayModule
     (31, 03) push for a character this seat had not recorded
     before), or None when joins are disabled for the seat."""
-    if config is None or not config.emit_joins:
+    if config is None or not config.emit_joins \
+            or not isinstance(entry, dict):
         return None
+    name = entry.get("name")
     return {"seat": config.seat, "kind": "join",
-            "character": entry.get("name"),
+            "character": name if isinstance(name, str) else None,
             "object_id": entry.get("object_id"),
             "class_id": entry.get("class_id"),
+            # Fall back to the joined name: an entry carrying
+            # only `name` used to report self=False for the
+            # seat's own join (#296).
             "self": config.is_self_name(
-                entry.get("first_name"), entry.get("last_name"))}
+                entry.get("first_name"),
+                entry.get("last_name"))
+            or config.is_self_name(name)}
 
 
 def party_event(config, major, minor, body):
@@ -341,11 +524,20 @@ def party_event(config, major, minor, body):
     None when party events are disabled for the seat."""
     if config is None or not config.emit_party:
         return None
-    return {"seat": config.seat, "kind": "party",
-            "major": major, "minor": minor,
-            "body": body.hex() if isinstance(body,
-                                             (bytes, bytearray))
-            else body}
+    if not isinstance(body, (bytes, bytearray, memoryview)):
+        # A non-bytes body used to pass through raw and die
+        # as a counted serialization drop at emit (the party
+        # event silently lost); refuse it here instead
+        # (#296). Bytes-like bodies coerce via bytes().
+        return None
+    raw = bytes(body)
+    ev = {"seat": config.seat, "kind": "party",
+          "major": major, "minor": minor,
+          "body": raw[:MAX_PARTY_BODY_BYTES].hex()}
+    if len(raw) > MAX_PARTY_BODY_BYTES:
+        ev["body_truncated"] = True
+        ev["body_len"] = len(raw)
+    return ev
 
 
 def _split_names(raw):
@@ -357,8 +549,36 @@ def _split_names(raw):
 def _split_channels(raw, default):
     if not raw:
         return frozenset(default)
-    return frozenset(c.strip() for c in raw.split(",")
-                     if c.strip())
+    channels = set()
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        canonical = _KNOWN_CHANNELS_FOLDED.get(name.casefold())
+        if canonical is None:
+            # Never silently replace the default set with a
+            # name that can never equal a recorder channel:
+            # the seat just goes deaf (#296). Capitalization
+            # normalizes; anything unknown refuses loudly.
+            raise ValueError(
+                f"unknown channel {name!r}; known channels: "
+                f"{sorted(KNOWN_CHANNELS)}")
+        channels.add(canonical)
+    return frozenset(channels)
+
+
+def _env_bool(prefix, suffix, default=True):
+    raw = os.environ.get(f"{prefix}_{suffix}")
+    if raw is None or not raw.strip():
+        return default
+    value = raw.strip().casefold()
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(
+        f"{prefix}_{suffix} must be a boolean "
+        f"(1/0/true/false/yes/no/on/off), got {raw!r}")
 
 
 def config_from_env(prefix, seat_default, dm):
@@ -371,8 +591,16 @@ def config_from_env(prefix, seat_default, dm):
         <prefix>_OWN_NAMES       comma list, the seat itself
         <prefix>_MENTION_NAMES   comma list, addressing names
         <prefix>_ALWAYS_CHANNELS comma list (default: the DM
-                                 or player set above)
-        <prefix>_MENTION         "0" disables mention matching
+                                 or player set above);
+                                 validated against the known
+                                 channel set, capitalization
+                                 normalized, unknown refused
+        <prefix>_MENTION         boolean; false disables
+                                 mention matching
+        <prefix>_EMIT_JOINS      boolean; false disables join
+                                 events
+        <prefix>_EMIT_PARTY      boolean; false disables party
+                                 events
 
     `dm` selects the default always-channel set: DM-class
     seats treat the DM channels as addressed; player seats
@@ -390,9 +618,10 @@ def config_from_env(prefix, seat_default, dm):
     always = _split_channels(
         os.environ.get(f"{prefix}_ALWAYS_CHANNELS"),
         DM_ALWAYS_CHANNELS if dm else PLAYER_ALWAYS_CHANNELS)
-    mention = (os.environ.get(f"{prefix}_MENTION") or "1") \
-        not in ("0", "false", "no")
     config = SeatEventConfig(
         seat=seat, own_names=own, mention_names=mentions,
-        always_channels=always, mention=mention)
+        always_channels=always,
+        mention=_env_bool(prefix, "MENTION"),
+        emit_joins=_env_bool(prefix, "EMIT_JOINS"),
+        emit_party=_env_bool(prefix, "EMIT_PARTY"))
     return config, EventSink(path)
