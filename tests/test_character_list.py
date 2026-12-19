@@ -43,14 +43,17 @@ def test_list_with_last_name():
         ("Eltharion Moonwatcher", "legalplayer2")]
 
 
-def test_garbage_returns_empty():
-    assert parse_character_list(b"") == []
-    assert parse_character_list(b"P\x11\x03") == []
-    assert parse_character_list(b"P\x11\x02\x01\x00") == []
+def test_garbage_returns_none():
+    # Malformed is None, distinct from a well-formed empty
+    # list [] (#319): a partial/garbage list must never
+    # select or fire the empty-list direct load.
+    assert parse_character_list(b"") is None
+    assert parse_character_list(b"P\x11\x03") is None
+    assert parse_character_list(b"P\x11\x02\x01\x00") is None
 
 
 if __name__ == "__main__":
     test_list_without_last_names()
     test_list_with_last_name()
-    test_garbage_returns_empty()
+    test_garbage_returns_none()
     print("test_character_list: PASS")

@@ -33,7 +33,9 @@ def char_list(entries):
         body += struct.pack("<I", len(name)) + name.encode()
         body += b"\x00" * 4
         body += resref.encode().ljust(16, b"\x00")[:16]
-        body += b"\x00" * 25  # per-entry tail
+        body += (b"\x11\xff\xff"
+                 + b"po_hu_m_01".ljust(16, b"\x00")
+                 + b"\x01\x03\x00\x00\x00\x01")  # real tail
     return server_msg(0x11, 0x02, body)
 
 

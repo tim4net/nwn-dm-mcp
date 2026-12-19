@@ -262,8 +262,8 @@ def main():
     sent = []
     s2._send_data = lambda ftype, payload: sent.append(payload)
     s2._want_upload = b"FAKEBIC" * 10
-    empty_list = s2c(0x11, 0x02,
-                     b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00")
+    # Well-formed empty list: u16 count 0 + fragment byte.
+    empty_list = s2c(0x11, 0x02, b"\x00\x00\x00")
     s2._handle_data_payload(empty_list)
     uploads = [p for p in sent if p[1:3] == b"\x02\x13"]
     assert len(uploads) == 1, [p.hex() for p in sent]

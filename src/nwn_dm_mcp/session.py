@@ -2033,8 +2033,16 @@ class DMSession:
         2026-12-15 baseline own=(unknown) oid=None)."""
         by_resref = {resref.lower(): i for i, (name, resref)
                      in enumerate(self.characters)}
+        batch_seen = set()
         for name, resref in chars:
             key = resref.lower()
+            if key in batch_seen:
+                # Duplicate resref inside one list (#319):
+                # first entry wins, never silent last-wins.
+                # The parser refuses such lists outright;
+                # this guards direct callers.
+                continue
+            batch_seen.add(key)
             if key in by_resref:
                 self.characters[by_resref[key]] = (name, resref)
             else:
@@ -3034,13 +3042,17 @@ class DMSession:
             if d != 0x50:
                 continue
             if (maj, mino) == (0x11, 0x02) and not self._ifo_sent:
-                self._list_received = True
                 chars = parse_character_list(
                     payload[off:off + total])
+                # None is a malformed list (#319), not the
+                # well-formed empty list: it must not merge,
+                # select, or fire the direct load below.
+                if chars is not None:
+                    self._list_received = True
                 if chars:
                     self._merge_characters(chars)
                     self._maybe_select()
-                if not self._ifo_sent \
+                if chars is not None and not self._ifo_sent \
                         and not self._direct_load_sent \
                         and self._want_character:
                     # The DM list is empty by construction on
@@ -6024,11 +6036,14 @@ class PlayerSession(DMSession):
                     payload[off:off + total])
                 if chars:
                     self._merge_characters(chars)
-                if self._want_upload is not None \
+                if chars is not None \
+                        and self._want_upload is not None \
                         and not self._upload_sent:
-                    # Creation: the list message (empty or
-                    # not) is the cue to upload the new
-                    # character's .bic instead of selecting.
+                    # Creation: a well-formed list message
+                    # (empty or not) is the cue to upload the
+                    # new character's .bic instead of
+                    # selecting; a malformed list (None,
+                    # #319) is not a cue.
                     self._send_upload()
                 elif chars:
                     self._maybe_select()
