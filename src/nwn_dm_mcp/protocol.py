@@ -579,6 +579,77 @@ def _oid_field(name, value) -> int:
     return value & 0xFFFFFFFF
 
 
+def _bounded_field(name, value, lo, hi) -> int:
+    """Validate an int wire field against its real bound
+    (e.g. the 3x10 barter grid), not just its BYTE width
+    (#328). Bool refused, no masking."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or not lo <= value <= hi:
+        raise ValueError(
+            f"{name} must be {lo}..{hi}, got {value!r}")
+    return value
+
+
+def _dword_field(name, value) -> int:
+    """DWORD twin of _byte_field (0..4294967295)."""
+    return _bounded_field(name, value, 0, 0xFFFFFFFF)
+
+
+def _float_field(name, value) -> float:
+    """Validate a FLOAT wire field: a finite real number,
+    no bool/str, packable as f32 (#328). NaN/inf used to
+    ship as drop/use positions (the origin-trap family)
+    and huge values raised bare OverflowError."""
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)):
+        raise ValueError(
+            f"{name} must be a finite number, got {value!r}")
+    value = float(value)
+    if not math.isfinite(value):
+        raise ValueError(
+            f"{name} must be a finite number, got {value!r}")
+    try:
+        struct.pack("<f", value)
+    except OverflowError:
+        raise ValueError(
+            f"{name} is outside FLOAT range, got {value!r}") \
+            from None
+    return value
+
+
+def _vec3_field(name, position) -> tuple:
+    """Validate an [x, y, z] position: exactly three
+    finite real numbers (#328). Numeric strings, bools,
+    NaN/inf and dict-key iteration used to coerce through
+    float() and ship."""
+    if isinstance(position, (str, bytes, bytearray, dict)):
+        raise ValueError(
+            f"{name} must be [x, y, z], got {position!r}")
+    try:
+        values = list(position)
+    except TypeError:
+        raise ValueError(
+            f"{name} must be [x, y, z], got {position!r}") \
+            from None
+    if len(values) != 3:
+        raise ValueError(
+            f"{name} must be [x, y, z], got {position!r}")
+    return tuple(_float_field(f"{name}[{i}]", v)
+                 for i, v in enumerate(values))
+
+
+def _fragment_bools(byte, count):
+    """Decode a fragment byte holding `count` BOOLs, or
+    None when the top-3 bitpos is not 3+count (#328): a
+    0x00/0xFF tail is not a fragment section at all and
+    must not mint a flag. Low padding bits are stale
+    fragment-buffer contents (dialog-entry shape) and
+    are ignored."""
+    if byte >> 5 != (3 + count) % 8:
+        return None
+    return [bool(byte & (0x10 >> i)) for i in range(count)]
+
+
 def build_dm_chat(text: str) -> bytes:
     """DM chat message (9, 14)
     (CNWCMessage::SendPlayerToServerChat_DungeonMaster), in the
@@ -2888,14 +2959,18 @@ def build_gui_container_open(object_id: int) -> bytes:
     A placeable/item oid opens its container GUI
     server-side; OBJECT_INVALID (or a non-container)
     closes it. Length-fielded, trailing zero byte."""
-    return build_message(0x19, 0x01,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + b"\x00")
+    return build_message(
+        0x19, 0x01,
+        struct.pack("<I", _oid_field("object_id", object_id))
+        + b"\x00")
 
 
 def build_gui_container_page(next_page: bool = True) -> bytes:
     """GuiContainer page turn (25, 2 next / 25, 3
     previous): empty body, trailing zero byte."""
+    if not isinstance(next_page, bool):
+        raise ValueError(
+            f"next_page must be a bool, got {next_page!r}")
     return build_message(0x19, 0x02 if next_page else 0x03,
                          b"\x00")
 
@@ -2914,10 +2989,13 @@ def build_inventory_pickup(item_id: int,
     container take is repository move (12, 9) with
     repository OBJECT_INVALID (see below). Length-
     fielded, trailing zero byte."""
+    # x/y are BYTEs on the wire with no builder-known
+    # inventory-grid bound; BYTE range is the contract
+    # here (unlike the pinned 3x10 barter grid, #328).
     return build_message(
         0x0C, 0x05,
-        struct.pack("<II", item_id & 0xFFFFFFFF,
-                    container_id & 0xFFFFFFFF)
+        struct.pack("<II", _oid_field('item_id', item_id),
+                    _oid_field('container_id', container_id))
         + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
@@ -2925,13 +3003,20 @@ def parse_oid_flag_reply(body: bytes):
     """Parse an OBJECTID + WriteBOOL reply body - the
     (25, 1) container-status and (12, 5) pickup forms.
     Returns {object_id, flag, fragment, raw} or None
-    when too short. flag is the fragment BOOL at mask
-    0x10; its meaning is unpinned (see section note)."""
-    if len(body) < 5:
+    when malformed. flag is the fragment BOOL at mask
+    0x10; its meaning is unpinned (see section note).
+    Exact length + fragment bitpos (#328): trailing
+    garbage or a non-fragment tail must not mint a
+    witness-shaped reply."""
+    if not isinstance(body, (bytes, bytearray)) \
+            or len(body) != 5:
+        return None
+    bools = _fragment_bools(body[4], 1)
+    if bools is None:
         return None
     return {"object_id": int.from_bytes(body[0:4], "little"),
-            "flag": bool(body[4] & 0x10),
-            "fragment": body[4], "raw": body.hex()}
+            "flag": bools[0],
+            "fragment": body[4], "raw": bytes(body).hex()}
 
 
 # ------------------------------------------------------------ store
@@ -2975,9 +3060,9 @@ def build_store_buy(item_id: int, x: int = 0, y: int = 0,
     Length-fielded, trailing zero byte."""
     return build_message(
         0x07, 0x01,
-        struct.pack("<I", item_id & 0xFFFFFFFF)
+        struct.pack("<I", _oid_field('item_id', item_id))
         + bytes([_byte_field('x', x), _byte_field('y', y)])
-        + struct.pack("<I", target_id & 0xFFFFFFFF)
+        + struct.pack("<I", _oid_field('target_id', target_id))
         + b"\x00")
 
 
@@ -2992,7 +3077,8 @@ def build_store_sell(item_id: int) -> bytes:
     failure - sell a type the store buys."""
     return build_message(
         0x07, 0x02,
-        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + b"\x00")
 
 
 def build_store_panel(minor: int, value: int) -> bytes:
@@ -3016,7 +3102,8 @@ def build_store_identify(item_id: int) -> bytes:
     Length-fielded, trailing zero byte."""
     return build_message(
         0x07, 0x07,
-        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + b"\x00")
 
 
 # ------------------------------------------------------------ barter / trade
@@ -3097,11 +3184,26 @@ def build_barter_start(recipient_id: int,
     """Barter start (35, 1): OBJECTID recipient (the
     trade partner; own oid draws an INVALIDTARGET
     reject), OBJECTID initiator (own oid in the GUI
-    client; unread server-side). Trailing zero byte."""
+    client; unread server-side - the OBJECT_INVALID
+    initiator default is deliberate for that reason,
+    #328). Trailing zero byte. The documented reject
+    shapes are refused here instead of drawing a
+    server INVALIDTARGET: recipient OBJECT_INVALID
+    (either spelling) or recipient == initiator."""
+    recipient = _oid_field('recipient_id', recipient_id)
+    initiator = _oid_field('initiator_id', initiator_id)
+    if recipient in (OBJECT_INVALID, 0xFFFFFFFF):
+        raise ValueError(
+            "recipient_id must be a trade partner, "
+            f"got {recipient_id!r}")
+    if initiator not in (OBJECT_INVALID, 0xFFFFFFFF) \
+            and recipient == initiator:
+        raise ValueError(
+            "recipient_id must differ from initiator_id "
+            "(self-trade draws INVALIDTARGET)")
     return build_message(
         BARTER_MAJOR, BARTER_MINOR_START,
-        struct.pack("<II", recipient_id & 0xFFFFFFFF,
-                    initiator_id & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<II", recipient, initiator) + b"\x00")
 
 
 def build_barter_close() -> bytes:
@@ -3114,10 +3216,15 @@ def build_barter_close() -> bytes:
 
 def _build_barter_item(minor: int, item_id: int,
                        x: int, y: int) -> bytes:
+    # Grid-bounded, not BYTE-bounded (#328): CNWSBarter
+    # MAX_WIDTH 3 / MAX_HEIGHT 10; add/remove/move have
+    # no reply, so an off-grid cell would present as a
+    # sent verb with no witness of the refusal.
     return build_message(
         BARTER_MAJOR, minor,
-        struct.pack("<I", item_id & 0xFFFFFFFF)
-        + bytes([_byte_field('x', x), _byte_field('y', y)])
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + bytes([_bounded_field('x', x, 0, 2),
+                 _bounded_field('y', y, 0, 9)])
         + b"\x00")
 
 
@@ -3178,33 +3285,45 @@ def parse_barter_reply(minor: int, body: bytes):
     an unpinned minor / short body. BOOLs ride the
     fragment byte: first BOOL at mask 0x10, second at
     0x08 (fragment_byte order)."""
+    # Exact length + fragment bitpos per kind (#328):
+    # trailing garbage / non-fragment tails return None
+    # instead of a witness-shaped dict.
+    if not isinstance(body, (bytes, bytearray)) \
+            or not isinstance(minor, int) \
+            or isinstance(minor, bool):
+        return None
     if minor == BARTER_REPLY_START:
-        if len(body) < 8:
+        if len(body) != 8:
             return None
         return {"kind": "start",
                 "object_id": int.from_bytes(
                     body[0:4], "little"),
                 "other_id": int.from_bytes(
                     body[4:8], "little"),
-                "raw": body.hex()}
+                "raw": bytes(body).hex()}
     if minor == BARTER_REPLY_CLOSE:
-        if len(body) < 1:
+        if len(body) != 1:
+            return None
+        bools = _fragment_bools(body[0], 1)
+        if bools is None:
             return None
         return {"kind": "close",
-                "flag": bool(body[0] & 0x10),
-                "fragment": body[0], "raw": body.hex()}
+                "flag": bools[0],
+                "fragment": body[0], "raw": bytes(body).hex()}
     if minor in (BARTER_REPLY_LOCK_LIST,
                  BARTER_REPLY_ACCEPT):
-        if len(body) < 1:
+        if len(body) != 1:
+            return None
+        bools = _fragment_bools(body[0], 2)
+        if bools is None:
             return None
         return {"kind": ("lock_list"
                          if minor == BARTER_REPLY_LOCK_LIST
                          else "accept"),
-                "flags": [bool(body[0] & 0x10),
-                          bool(body[0] & 0x08)],
-                "fragment": body[0], "raw": body.hex()}
+                "flags": bools,
+                "fragment": body[0], "raw": bytes(body).hex()}
     if minor == BARTER_REPLY_REJECT:
-        if len(body) < 6:
+        if len(body) != 6:
             return None
         return {"kind": "reject",
                 "reason": body[0],
@@ -3213,7 +3332,7 @@ def parse_barter_reply(minor: int, body: bytes):
                 "byte2": body[1],
                 "object_id": int.from_bytes(
                     body[2:6], "little"),
-                "raw": body.hex()}
+                "raw": bytes(body).hex()}
     return None
 
 
@@ -3221,13 +3340,18 @@ def parse_store_confirm(body: bytes):
     """Parse a (7, 3) ConfirmTransaction body:
     OBJECTID item + INT store gold (-1 unlimited).
     No success flag is written (see section note).
-    Returns {object_id, store_gold, raw} or None."""
-    if len(body) < 8:
+    Returns {object_id, store_gold, raw} or None.
+    Exact length, and gold below -1 (only -1 =
+    unlimited is documented) is malformed (#328)."""
+    if not isinstance(body, (bytes, bytearray)) \
+            or len(body) != 8:
+        return None
+    gold = int.from_bytes(body[4:8], "little", signed=True)
+    if gold < -1:
         return None
     return {"object_id": int.from_bytes(body[0:4], "little"),
-            "store_gold": int.from_bytes(
-                body[4:8], "little", signed=True),
-            "raw": body.hex()}
+            "store_gold": gold,
+            "raw": bytes(body).hex()}
 
 
 def parse_store_open(body: bytes):
@@ -3235,8 +3359,17 @@ def parse_store_open(body: bytes):
     page, SHORT sell rate, BYTE buy rate, BYTE
     field_374, INT field_388, INT field_38c, INT
     store gold, then BOOLs + conditional INT lists
-    kept raw in tail. Returns None when too short."""
-    if len(body) < 19:
+    kept raw in tail and marked tail_unparsed: its
+    conditional-list counts are not cross-checked
+    against its length (#328). The named header ends
+    at byte 17 and the two BOOLs ride at least one
+    fragment byte, so the true minimum is 18.
+    Returns None when too short or gold < -1."""
+    if not isinstance(body, (bytes, bytearray)) \
+            or len(body) < 18:
+        return None
+    gold = int.from_bytes(body[13:17], "little", signed=True)
+    if gold < -1:
         return None
     return {"page": body[0],
             "sell_rate": int.from_bytes(
@@ -3247,10 +3380,10 @@ def parse_store_open(body: bytes):
                 body[5:9], "little", signed=True),
             "field_38c": int.from_bytes(
                 body[9:13], "little", signed=True),
-            "store_gold": int.from_bytes(
-                body[13:17], "little", signed=True),
-            "tail": body[17:].hex(),
-            "raw": body.hex()}
+            "store_gold": gold,
+            "tail": bytes(body[17:]).hex(),
+            "tail_unparsed": True,
+            "raw": bytes(body).hex()}
 
 
 # ------------------------------------------------------------ inventory
@@ -3329,9 +3462,10 @@ def build_inventory_equip(item_id: int, slot: int,
     Length-fielded, trailing zero byte."""
     return build_message(
         0x0C, 0x01,
-        struct.pack("<II", item_id & 0xFFFFFFFF,
-                    creature_id & 0xFFFFFFFF)
-        + struct.pack("<I", slot & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<II", _oid_field('item_id', item_id),
+                    _oid_field('creature_id', creature_id))
+        + struct.pack("<I", _dword_field('slot', slot))
+        + b"\x00")
 
 
 def build_inventory_drop(item_id: int, x: float,
@@ -3345,8 +3479,10 @@ def build_inventory_drop(item_id: int, x: float,
     Length-fielded, trailing zero."""
     return build_message(
         0x0C, 0x03,
-        struct.pack("<I", item_id & 0xFFFFFFFF)
-        + struct.pack("<fff", x, y, z) + b"\x00")
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + struct.pack("<fff", _float_field('x', x),
+                      _float_field('y', y),
+                      _float_field('z', z)) + b"\x00")
 
 
 def build_inventory_unequip(item_id: int, x: int = 0,
@@ -3358,8 +3494,8 @@ def build_inventory_unequip(item_id: int, x: int = 0,
     BYTE y destination grid. Trailing zero byte."""
     return build_message(
         0x0C, 0x07,
-        struct.pack("<II", item_id & 0xFFFFFFFF,
-                    creature_id & 0xFFFFFFFF)
+        struct.pack("<II", _oid_field('item_id', item_id),
+                    _oid_field('creature_id', creature_id))
         + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
@@ -3379,8 +3515,8 @@ def build_inventory_repository_move(object_id: int,
     trailing zero byte."""
     return build_message(
         0x0C, 0x09,
-        struct.pack("<II", object_id & 0xFFFFFFFF,
-                    repository_id & 0xFFFFFFFF)
+        struct.pack("<II", _oid_field('object_id', object_id),
+                    _oid_field('repository_id', repository_id))
         + bytes([_byte_field('x', x), _byte_field('y', y)]) + b"\x00")
 
 
@@ -3390,9 +3526,12 @@ def build_inventory_toggle(item_id: int,
     BOOL has-swap (fragment byte, see fragment_byte),
     [OBJECTID swap item]. Server equips an inventory
     item or unequips a slotted one."""
-    body = struct.pack("<I", item_id & 0xFFFFFFFF)
+    body = struct.pack("<I", _oid_field('item_id', item_id))
     if swap_id is not None:
-        body += struct.pack("<I", swap_id & 0xFFFFFFFF)
+        # _oid_field refuses False: a bool sentinel must
+        # not pack swap oid 0 with has-swap true (#328).
+        body += struct.pack(
+            "<I", _oid_field('swap_id', swap_id))
     return build_message(
         0x0C, 0x0B,
         body + bytes([fragment_byte([swap_id is not None])]))
@@ -3403,7 +3542,8 @@ def build_inventory_itemuse(item_id: int) -> bytes:
     RunScript("itemuse", item). Trailing zero byte."""
     return build_message(
         0x0C, 0x0C,
-        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + b"\x00")
 
 
 def build_inventory_learn_scroll(item_id: int) -> bytes:
@@ -3411,7 +3551,8 @@ def build_inventory_learn_scroll(item_id: int) -> bytes:
     LearnScroll(item); reply (12, 14). Trailing zero."""
     return build_message(
         0x0C, 0x0D,
-        struct.pack("<I", item_id & 0xFFFFFFFF) + b"\x00")
+        struct.pack("<I", _oid_field('item_id', item_id))
+        + b"\x00")
 
 
 def build_gui_inventory_open(open_: bool = True,
@@ -3423,7 +3564,7 @@ def build_gui_inventory_open(open_: bool = True,
     why GRA/GCA never surfaced), OBJECTID owner."""
     return build_message(
         0x0D, 0x01,
-        struct.pack("<I", owner_id & 0xFFFFFFFF)
+        struct.pack("<I", _oid_field('owner_id', owner_id))
         + bytes([fragment_byte([open_])]))
 
 
@@ -3482,16 +3623,16 @@ def build_input_use_item(item_id: int, property_index: int = 0,
             "origin that never drains; pass target_id "
             "for the target-only form")
     if position is not None:
-        position = tuple(float(v) for v in position)
-        if len(position) != 3:
-            raise ValueError(
-                "use_item position must be [x, y, z]")
-    body = (struct.pack("<I", item_id & 0xFFFFFFFF)
+        position = _vec3_field('position', position)
+    body = (struct.pack("<I", _oid_field('item_id', item_id))
             + bytes([_byte_field('property_index', property_index)]))
     if subproperty is not None:
         body += bytes([_byte_field('subproperty', subproperty)])
     if target_id is not None:
-        body += struct.pack("<I", target_id & 0xFFFFFFFF)
+        # _oid_field refuses False: it must not satisfy
+        # the position-or-target gate as oid 0 (#328).
+        body += struct.pack(
+            "<I", _oid_field('target_id', target_id))
     if position is not None:
         body += struct.pack("<fff", *position)
     return build_message(
@@ -3508,14 +3649,19 @@ def parse_inventory_equip_reply(body: bytes):
     Main region first (oid + slot), fragment byte last
     (BOOL at mask 0x10, as parse_oid_flag_reply).
     Returns {object_id, flag, fragment, slot, raw}
-    or None when too short."""
-    if len(body) < 9:
+    or None when malformed (exact length + fragment
+    bitpos, #328)."""
+    if not isinstance(body, (bytes, bytearray)) \
+            or len(body) != 9:
+        return None
+    bools = _fragment_bools(body[8], 1)
+    if bools is None:
         return None
     return {"object_id": int.from_bytes(body[0:4], "little"),
-            "flag": bool(body[8] & 0x10),
+            "flag": bools[0],
             "fragment": body[8],
             "slot": int.from_bytes(body[4:8], "little"),
-            "raw": body.hex()}
+            "raw": bytes(body).hex()}
 
 
 # ---------------------------------------------------------------- dialog
