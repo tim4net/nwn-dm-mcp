@@ -16,6 +16,8 @@ BNXR layout (147 B for the reference server):
   then length-prefixed records: module name (tag 0x18), NWSync URL,
   content hash, version string.
 """
+import math
+import re
 import socket
 import struct
 import time
@@ -24,6 +26,69 @@ from .protocol import BUILD_GITHASH, BUILD_NUMBER, BUILD_POSTFIX, \
     BUILD_REVISION
 
 _CLIENT_TAG = b"\xca\xa0"  # per-client constant seen in BNES/BNXI/BNLM
+
+# BNXR fixed header bytes around the count byte at [10]. A reply
+# whose fixed bytes differ is not the documented BNXR layout, so
+# none of its fields (count included) are reported (#300).
+_BNXR_HEADER_MID = b"\x02\x14\xfd\x00\x01\x28"
+_BNXR_HEADER_TAIL = b"\x06\x00\x01\x01\x00\x01\x01\x00"
+
+# Per-phase cap on dropped datagrams (wrong source, wrong magic,
+# invalid BNER, non-timeout recv error). Without it a mismatched
+# flood spins the receive loop for the whole budget (#300).
+_MAX_DROPPED_PER_PHASE = 128
+
+# Version strings are their own length-prefixed record after the
+# module record. The shape is general (any build number, either
+# hex case) so a build bump does not silently turn every real
+# version into "no version"; component bounds keep a lying
+# record from presenting a giant digit/hex run as the version.
+_VERSION_RECORD = re.compile(
+    rb"\d{1,6}\.\d{1,6}\.\d{1,6}\.[0-9a-fA-F]{1,16}"
+    rb"\.S\.\d{1,6}\.\d{1,6}\.RX")
+
+
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or 0x7f <= ord(ch) < 0xa0
+               for ch in text)
+
+
+def _clean_wire_text(raw: bytes):
+    """Decode a peer-supplied name strictly, or refuse it.
+
+    Lossy replacement decoding let distinct invalid-UTF-8 names
+    collide as U+FFFD runs, and NUL/newline/ANSI-escape bytes
+    passed unsanitized into dm_who text output (log/terminal
+    injection from a spoofed-but-expected-source responder).
+    Returns None for invalid UTF-8 or control characters (#300).
+    """
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if _has_control(text):
+        return None
+    return text
+
+
+def _identity_field(value, label: str, *, allow_empty: bool) -> bytes:
+    if not isinstance(value, str):
+        raise ValueError(
+            f"poll {label} must be a string, got "
+            f"{type(value).__name__}")
+    if not value and not allow_empty:
+        raise ValueError(f"poll {label} must not be empty")
+    if _has_control(value):
+        # Length-prefix framing survives a NUL, but a server
+        # truncating at NUL would see a different identity than
+        # the caller sent.
+        raise ValueError(
+            f"poll {label} must not contain control characters")
+    try:
+        return value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError(
+            f"poll {label} is not encodable as UTF-8") from None
 
 
 def _lp(s: bytes) -> bytes:
@@ -41,8 +106,10 @@ def build_bnes() -> bytes:
 def build_bnxi(account: str, public_id: str) -> bytes:
     out = bytearray()
     out += b"BNXI" + _CLIENT_TAG + b"\x06"
-    out += _lp(account.encode())
-    out += _lp(public_id.encode())
+    out += _lp(_identity_field(account, "account",
+                               allow_empty=False))
+    out += _lp(_identity_field(public_id, "public_id",
+                               allow_empty=True))
     out += b"\x00\x00"          # conn-record tail
     out += b"\x20"              # connection byte (as BNCS[6])
     out += b"\x0b"              # platform id 11
@@ -70,56 +137,97 @@ def parse_bner(packet: bytes):
         # let a lying datagram present a ~64 KiB run as the
         # server name.
         return None
-    if 9 + n > len(packet):
-        # Declared name length overruns the datagram: refuse
-        # rather than present a truncated name as the server
-        # name.
+    if 9 + n != len(packet):
+        # Declared name length overruns the datagram, or
+        # trailing bytes follow the declared name: refuse
+        # rather than present a truncated or padded name as
+        # the server name (#300).
         return None
-    return packet[9:9 + n].decode("utf-8", "replace")
+    return _clean_wire_text(packet[9:9 + n])
 
 
 def parse_bnxi_reply(packet: bytes) -> dict:
-    """Parse a BNXR reply into its labelled fields."""
+    """Parse a BNXR reply into its labelled fields.
+
+    On any parse error the dict carries only raw_len and error:
+    count_byte in particular is omitted, so a caller cannot
+    present the count from a reply whose other fields were
+    refused (#300)."""
     info = {"raw_len": len(packet)}
     if len(packet) < 20 or packet[:4] != b"BNXR":
         info["error"] = "not a BNXR packet"
         return info
-    info["count_byte"] = packet[10]
+    if packet[4:10] != _BNXR_HEADER_MID \
+            or packet[11:19] != _BNXR_HEADER_TAIL:
+        info["error"] = "BNXR fixed header mismatch"
+        return info
     # First record after the 19-byte fixed header: module name.
     pos = 19
-    if pos < len(packet):
+    n = packet[pos]
+    if pos + 1 + n > len(packet):
+        # Declared module length overruns the datagram:
+        # refuse the field rather than present a truncated
+        # module name as fact.
+        info["error"] = "truncated BNXR module record"
+        return info
+    module = _clean_wire_text(packet[pos + 1:pos + 1 + n])
+    if not module:
+        # Empty, invalid-UTF-8, or control-bearing module name:
+        # not a module witness.
+        info["error"] = "invalid BNXR module record"
+        return info
+    info["count_byte"] = packet[10]
+    info["module"] = module
+    pos += 1 + n
+    # Remaining records (NWSync URL, content hash, version) are
+    # length-prefixed. The version is accepted only when a whole
+    # record payload is exactly the version string: scanning all
+    # post-module bytes let a version-shaped substring inside the
+    # URL pose as the server build (#300). A record whose length
+    # overruns the datagram ends the walk with no version.
+    while pos < len(packet):
         n = packet[pos]
         if pos + 1 + n > len(packet):
-            # Declared module length overruns the datagram:
-            # refuse the field rather than present a truncated
-            # module name as fact.
-            info["error"] = "truncated BNXR module record"
-        else:
-            info["module"] = packet[pos + 1:pos + 1 + n].decode(
-                "utf-8", "replace")
+            break
+        payload = packet[pos + 1:pos + 1 + n]
+        if _VERSION_RECORD.fullmatch(payload):
+            info["version"] = payload.decode("ascii")
+            break
         pos += 1 + n
-    # Remaining records are tag/length framed loosely; the version
-    # string is a printable run - extract it directly by pattern,
-    # but only from the records after the module record: searching
-    # the whole packet let a version-shaped run inside the module
-    # name (or inside a truncated module record, above) pose as
-    # the server build, ahead of the real version record. The
-    # component bounds keep a lying datagram from presenting a
-    # tens-of-kilobytes digit/hex run as the version; the real
-    # string is 8193.37.17.26c6e573.S.11.0.RX, so six digits and
-    # sixteen hex chars per component is generous headroom. The
-    # lookarounds refuse a match that is merely the tail/head of
-    # a longer alphanumeric run.
-    if "error" not in info:
-        import re as _re
-        m = _re.search(
-            rb"(?<![0-9A-Za-z.])8193\.\d{1,6}\.\d{1,6}"
-            rb"\.[0-9a-f]{1,16}\.S\.\d{1,6}\.\d{1,6}\.RX"
-            rb"(?![0-9A-Za-z])",
-            packet[pos:])
-        if m:
-            info["version"] = m.group(0).decode("ascii")
     return info
+
+
+def _validate_host_port(host, port) -> None:
+    if not isinstance(host, str) or not host \
+            or _has_control(host) \
+            or any(ch.isspace() for ch in host):
+        # host=None resolved to 127.0.0.1, silently aiming BNXI
+        # at localhost (#300).
+        raise ValueError(
+            f"poll host must be a non-empty hostname or IPv4 "
+            f"address, got {host!r}")
+    if ":" in host:
+        # The whole client is AF_INET; refuse an IPv6 literal
+        # cleanly instead of a raw gaierror (#300).
+        raise ValueError(
+            f"poll host {host!r} is an IPv6 literal; "
+            "cleartext polling is IPv4-only")
+    if isinstance(port, bool) or not isinstance(port, int) \
+            or not 1 <= port <= 65535:
+        raise ValueError(
+            f"poll port must be an integer in 1..65535, "
+            f"got {port!r}")
+
+
+def _validate_timeout(timeout) -> float:
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) \
+            or not 0 < timeout <= 3600:
+        raise ValueError(
+            f"poll timeout must be a finite number of seconds "
+            f"in (0, 3600], got {timeout!r}")
+    return float(timeout)
 
 
 def _resolve_addrs(host: str, port: int) -> list:
@@ -132,8 +240,14 @@ def _resolve_addrs(host: str, port: int) -> list:
     and fail closed on a genuine reply. A hostname may resolve to
     several addresses; any of them, on the polled port, counts as
     a reply source."""
-    infos = socket.getaddrinfo(host, port, socket.AF_INET,
-                               socket.SOCK_DGRAM)
+    _validate_host_port(host, port)
+    try:
+        infos = socket.getaddrinfo(host, port, socket.AF_INET,
+                                   socket.SOCK_DGRAM)
+    except OSError as exc:
+        raise OSError(
+            f"cannot resolve poll host {host!r} to an IPv4 "
+            f"address: {exc}") from exc
     addrs = []
     for info in infos:
         addr = (info[4][0], info[4][1])
@@ -145,33 +259,48 @@ def _resolve_addrs(host: str, port: int) -> list:
 
 
 def _recv_from_expected(sock, expected: set, timeout: float,
-                        magic: bytes):
+                        magic: bytes, validate=None):
     """Receive one datagram from an expected source address whose
-    payload carries this phase's magic (BNER, then BNXR).
+    payload carries this phase's magic (BNER, then BNXR) and, when
+    validate is given, passes it (a BNER must parse as a real name
+    record before it earns the BNXI identity packet, #300).
 
     Returns (data, addr) so the caller can aim the next phase at
     the address that actually answered. Datagrams from any other
-    sender, and datagrams from an expected sender carrying the
-    wrong magic, are ignored and the wait continues until the
-    timeout budget for this phase expires, so a stray or spoofed
-    reply cannot pose as the polled server and a duplicate BNER
-    (BNES goes to every resolved address, so a second address
-    may answer too, or the server may retransmit) cannot be
-    consumed as the BNXR reply and lose the module fields.
-    Raises socket.timeout if no matching reply arrives in time."""
+    sender, datagrams from an expected sender carrying the wrong
+    magic or failing validation, and non-timeout recv errors are
+    dropped and the wait continues until the timeout budget for
+    this phase expires or the per-phase drop cap is hit, so a
+    stray or spoofed reply cannot pose as the polled server, a
+    duplicate BNER cannot be consumed as the BNXR reply, a
+    mismatched flood cannot spin the loop for the whole budget,
+    and one ICMP-refused recv cannot kill a wait another resolved
+    address might still answer. Raises socket.timeout if no
+    matching reply arrives in time."""
     deadline = time.monotonic() + timeout
+    dropped = 0
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise socket.timeout(
                 "no reply from polled server within timeout")
         sock.settimeout(remaining)
-        data, addr = sock.recvfrom(65535)
-        if (addr[0], addr[1]) in expected \
-                and data[:4] == magic:
+        try:
+            data, addr = sock.recvfrom(65535)
+        except socket.timeout:
+            raise
+        except OSError:
+            data, addr = None, None
+        if data is not None \
+                and (addr[0], addr[1]) in expected \
+                and data[:4] == magic \
+                and (validate is None or validate(data)):
             return data, (addr[0], addr[1])
-        # Mismatched source or wrong-phase magic: drop it and
-        # keep waiting within the same budget.
+        dropped += 1
+        if dropped > _MAX_DROPPED_PER_PHASE:
+            raise socket.timeout(
+                "too many mismatched datagrams from polled "
+                "server within timeout")
 
 
 def poll_server(host: str, port: int, account: str = "dm",
@@ -180,10 +309,21 @@ def poll_server(host: str, port: int, account: str = "dm",
     answered: server_name (BNER), module / count_byte / version
     (BNXR). Only replies whose UDP source address matches the
     polled host and port are accepted; others are ignored.
-    Raises socket.timeout if nothing answers."""
-    # Build both packets before resolving or sending, so an
-    # oversize account/public_id fails cleanly up front instead
-    # of after the BNES datagram is already on the wire.
+
+    The timeout budget applies per phase (BNER wait, then BNXR
+    wait), so a poll can take up to twice the timeout in waits;
+    name resolution is blocking DNS outside that budget. Raises
+    socket.timeout only if nothing answers the BNER phase: once a
+    valid BNER has answered, a BNXI send failure or BNXR timeout
+    returns the partial result with an "error" key instead of
+    discarding the server name the caller already earned (#300).
+    Invalid host/port/account/public_id/timeout raise ValueError
+    before anything is resolved or sent."""
+    # Validate everything and build both packets before resolving
+    # or sending, so bad inputs fail cleanly up front instead of
+    # after the BNES datagram is already on the wire (#300).
+    _validate_host_port(host, port)
+    timeout = _validate_timeout(timeout)
     bnes = build_bnes()
     bnxi = build_bnxi(account, public_id)
     resolved = _resolve_addrs(host, port)
@@ -196,9 +336,10 @@ def poll_server(host: str, port: int, account: str = "dm",
         # only resolved[0] left no fallback when the first
         # address was dead but a later one was the live server,
         # even though replies from that later address were
-        # already accepted. The first expected reply wins, and
+        # already accepted. The first valid reply wins, and
         # BNXI - which carries the account and public_id - goes
-        # only to the address that answered. A send error on one
+        # only to the address that answered with a BNER that
+        # parses as a real name record. A send error on one
         # address (e.g. no route) must not kill the fallback to
         # the rest; only if every send fails does it raise.
         sent = 0
@@ -212,18 +353,25 @@ def poll_server(host: str, port: int, account: str = "dm",
         if not sent:
             raise last_error
         data, responder = _recv_from_expected(
-            sock, expected, timeout, b"BNER")
-        name = parse_bner(data)
-        if name is not None:
-            result["server_name"] = name
-        sock.sendto(bnxi, responder)
+            sock, expected, timeout, b"BNER",
+            validate=lambda pkt: parse_bner(pkt) is not None)
+        result["server_name"] = parse_bner(data)
+        try:
+            sock.sendto(bnxi, responder)
+        except OSError as exc:
+            result["error"] = f"bnxi send failed: {exc}"
+            return result
         # Pin the BNXR wait to the BNER responder: BNXI went only
         # there, so a BNXR from another resolved address (a second
-        # server behind the same hostname, or a spoof from that
+        # server behind the hostname, or a spoof from that
         # address) is not a reply to this poll and must not supply
         # the module fields.
-        data, _responder = _recv_from_expected(
-            sock, {responder}, timeout, b"BNXR")
+        try:
+            data, _responder = _recv_from_expected(
+                sock, {responder}, timeout, b"BNXR")
+        except socket.timeout:
+            result["error"] = "bnxr timeout"
+            return result
         result.update(parse_bnxi_reply(data))
         return result
     finally:

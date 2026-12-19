@@ -31,7 +31,7 @@ def bnxr(declared, raw, count=1):
 
 def test_real_version_after_module_ok():
     info = poll.parse_bnxi_reply(
-        bnxr(4, b"Mod1" + b"\x1e" + REAL))
+        bnxr(4, b"Mod1" + bytes([len(REAL)]) + REAL))
     assert info["module"] == "Mod1", info
     assert info["version"] == REAL.decode("ascii"), info
 
@@ -39,7 +39,7 @@ def test_real_version_after_module_ok():
 def test_version_inside_module_name_ignored():
     mod = b"Mod " + FAKE
     info = poll.parse_bnxi_reply(
-        bnxr(len(mod), mod + b"\x1e" + REAL))
+        bnxr(len(mod), mod + bytes([len(REAL)]) + REAL))
     assert info["version"] == REAL.decode("ascii"), info
 
 

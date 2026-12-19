@@ -355,15 +355,26 @@ def tool_who(args):
         except Exception:
             polled = None
     if polled:
-        lines.append(f"Server: {polled.get('server_name', '?')} "
+        # A BNER-only partial answer (BNXR phase failed) still
+        # proves the server answered: print what was earned and
+        # surface the poll error distinctly, never as the
+        # no-answer line, and only print a count byte the reply
+        # actually validated (#300).
+        lines.append(f"Server: {polled.get('server_name') or '?'} "
                      f"(module: {polled.get('module', '?')}, "
                      f"build: {polled.get('version', '?')})")
-        lines.append(
-            f"BNXR poll count byte: {polled.get('count_byte')} "
-            "(raw value from the extended poll reply; verified "
-            "against controlled joins: 1 on an idle server, 2 "
-            "with one session in-world - an approximate "
-            "connection count, not a roster)")
+        if polled.get("error"):
+            lines.append(
+                f"Cleartext poll incomplete: {polled['error']} "
+                "(the server answered the name probe; the "
+                "extended module/count reply did not validate)")
+        if "count_byte" in polled:
+            lines.append(
+                f"BNXR poll count byte: {polled['count_byte']} "
+                "(raw value from the extended poll reply; "
+                "verified against controlled joins: 1 on an "
+                "idle server, 2 with one session in-world - an "
+                "approximate connection count, not a roster)")
     elif host:
         lines.append(f"No cleartext poll answer from "
                      f"{host}:{port}.")
