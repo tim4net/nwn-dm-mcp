@@ -65,13 +65,44 @@ def community_name_response(in1: str, challenge: str) -> str:
     return md5hex(md5hex(in1) + challenge)
 
 
+def _check_challenges(challenges, want: int) -> list:
+    """BNCR challenges are exact 32-char lowercase hex; a
+    wrong count/shape here otherwise surfaces as a far-away
+    unpack error or a silently wrong hash (#304)."""
+    if not isinstance(challenges, (list, tuple)) \
+            or len(challenges) != want:
+        raise ValueError(
+            f"expected {want} BNCR challenges, got "
+            f"{len(challenges) if hasattr(challenges, '__len__') else type(challenges).__name__}")
+    for ch in challenges:
+        if not isinstance(ch, str) \
+                or not re.fullmatch(r"[0-9a-f]{32}", ch):
+            raise ValueError(
+                "BNCR challenge is not 32-char lowercase hex")
+    return list(challenges)
+
+
+def _check_bnvs_inputs(cdkey, public_id, password) -> None:
+    for name, val in (("cdkey", cdkey),
+                      ("public_id", public_id),
+                      ("password", password)):
+        if not isinstance(val, str) or not val:
+            raise ValueError(f"{name} must be a non-empty string")
+    # public_id rides verbatim at the head of s1 in the
+    # space-separated BNVS form; whitespace there shifts
+    # every following field (#304).
+    if any(c.isspace() or ord(c) < 0x20 for c in public_id):
+        raise ValueError("public_id must not contain whitespace")
+
+
 def bnvs_strings(cdkey: str, public_id: str, password: str,
                  challenges: list) -> tuple:
     """The three BNVS strings for a 'P' BNCR (see AUTH.md):
     s1 = public_id + md5hex(cdkey + ch2)
     s2 = GCNR("", ch3)
     s3 = md5hex(password + ch1)"""
-    ch1, ch2, ch3 = challenges
+    _check_bnvs_inputs(cdkey, public_id, password)
+    ch1, ch2, ch3 = _check_challenges(challenges, 3)
     s1 = public_id + md5hex(cdkey + ch2)
     s2 = community_name_response("", ch3)
     s3 = md5hex(password + ch1)
@@ -86,22 +117,49 @@ def bnvs_strings_player(cdkey: str, public_id: str, password: str,
     the same challenge roles as the DM's s1/s3 (key proof
     answers the second challenge, password the first); the
     community-name string is not part of a player login."""
-    ch1, ch2 = challenges
+    _check_bnvs_inputs(cdkey, public_id, password)
+    ch1, ch2 = _check_challenges(challenges, 2)
     s1 = public_id + md5hex(cdkey + ch2)
     s3 = md5hex(password + ch1)
     return s1, s3
 
 
 def load_cdkey_token(ini_path: str) -> str:
-    """Extract the CD key exactly as stored in cdkey.ini (the first
-    long alnum/dash token) - the form the client hashes with.
-    The value is never printed or logged."""
-    with open(ini_path) as f:
-        text = f.read()
-    m = re.search(r"[A-Za-z0-9][A-Za-z0-9\- ]{7,}", text)
-    if not m:
-        raise ValueError("no CD key token found in cdkey.ini")
-    return m.group(0).strip()
+    """Extract the CD key exactly as stored in cdkey.ini: the
+    Key1 value of the [CDKEY] section, the form the client
+    hashes with. Anchored to that entry (#304): the first
+    long token anywhere in the file (a comment, another
+    section) used to win and the login hashed the wrong
+    string, presenting as a bad-key rejection with no local
+    cause. The value is never printed or logged, including
+    in errors."""
+    with open(ini_path, "rb") as f:
+        raw = f.read(65536)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(
+            "cdkey.ini is not valid UTF-8 text") from None
+    section = None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in ";#":
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip().lower()
+            continue
+        if section == "cdkey" and "=" in line:
+            key, _, value = line.partition("=")
+            if key.strip().lower() == "key1":
+                token = value.strip()
+                if not re.fullmatch(
+                        r"[A-Za-z0-9][A-Za-z0-9\-]{7,}", token):
+                    raise ValueError(
+                        "cdkey.ini [CDKEY] Key1 is not a "
+                        "well-formed key token")
+                return token
+    raise ValueError(
+        "no [CDKEY] Key1 entry found in cdkey.ini")
 
 
 # ---------------------------------------------------------------- BN messages
@@ -113,6 +171,35 @@ def build_bncs(account: str, public_id: str, udp_port: int,
     """Assemble a fresh BNCS (layout per SendBNCSMessage). The
     connection-record byte at [6] selects the login class:
     0x20 DM (default), 0x10 player."""
+    if conn_byte not in (BNCS_CONN_BYTE,
+                         BNCS_CONN_BYTE_PLAYER) \
+            or isinstance(conn_byte, bool):
+        raise ValueError(
+            f"conn_byte must be a known login class "
+            f"(0x20 DM / 0x10 player), got {conn_byte!r}")
+    _word_field("udp_port", udp_port)
+    if not isinstance(client_random, int) \
+            or isinstance(client_random, bool) \
+            or not 0 <= client_random <= 0xFFFFFFFF:
+        raise ValueError(
+            f"client_random must be a u32, got "
+            f"{client_random!r}")
+    fields = []
+    for name, val in (("account", account),
+                      ("public_id", public_id)):
+        if not isinstance(val, str) or not val \
+                or any(ord(c) < 0x20 for c in val):
+            raise ValueError(
+                f"{name} must be a non-empty string without "
+                f"control characters")
+        # Length prefix counts ENCODED bytes, not characters:
+        # a non-ASCII value desynced every following field
+        # when the prefix counted characters (#304).
+        enc = val.encode()
+        if len(enc) > 255:
+            raise ValueError(
+                f"{name} exceeds the 255-byte BNCS field")
+        fields.append(enc)
     psi = platform_specific_identifier()
     out = bytearray()
     out += b"BNCS"
@@ -122,8 +209,8 @@ def build_bncs(account: str, public_id: str, udp_port: int,
     out += struct.pack("<H", 3)                 # [11:13]
     out += b"\x00"                              # [13]
     out += struct.pack("<I", client_random)     # [14:18]
-    out += bytes([len(account)]) + account.encode()
-    out += bytes([len(public_id)]) + public_id.encode()
+    out += bytes([len(fields[0])]) + fields[0]
+    out += bytes([len(fields[1])]) + fields[1]
     out += b"\x00"                              # DM string (empty)
     out += bytes([PLATFORM_ID])
     out += bytes([len(psi)]) + psi.encode()
@@ -134,11 +221,43 @@ def build_bncs(account: str, public_id: str, udp_port: int,
 
 
 def parse_bncr(packet: bytes) -> list:
-    """BNCR carries the server's challenges as 32-char hex strings."""
-    return [m.decode() for m in re.findall(rb"[0-9a-f]{32}", packet)]
+    """BNCR carries the server's challenges as 32-char hex
+    strings. Exact shapes only (#304): DM is 106 B
+    (BNCR + 02 14 'P ' + 3 space-separated challenges),
+    player 73 B (02 14 'V ' + 2). Regex-mining any hex run
+    anywhere let a false/truncated challenge pad the list
+    and hash the wrong string with no local cause."""
+    if not isinstance(packet, (bytes, bytearray)) \
+            or packet[:4] != b"BNCR" \
+            or packet[4:6] != b"\x02\x14" \
+            or packet[6:7] not in (b"P", b"V") \
+            or packet[7:8] != b" ":
+        raise ValueError("not a BNCR challenge packet")
+    want = 3 if packet[6:7] == b"P" else 2
+    parts = bytes(packet[8:]).split(b" ")
+    if len(parts) != want or any(
+            not re.fullmatch(rb"[0-9a-f]{32}", p)
+            for p in parts):
+        raise ValueError(
+            f"BNCR marker {chr(packet[6])} must carry "
+            f"{want} 32-char lowercase-hex challenges")
+    return [p.decode() for p in parts]
+
+
+def _check_bnvs_fields(fields) -> None:
+    # Space-separated wire form: whitespace/control inside a
+    # field shifts every following field (#304).
+    for i, s in enumerate(fields):
+        if not isinstance(s, str) or not s \
+                or any(c.isspace() or ord(c) < 0x20
+                       for c in s):
+            raise ValueError(
+                f"BNVS field {i + 1} must be a non-empty "
+                f"string without whitespace")
 
 
 def build_bnvs(s1: str, s2: str, s3: str) -> bytes:
+    _check_bnvs_fields((s1, s2, s3))
     return (b"BNVS" + b"\x50\x01\x28" + s1.encode() + b" "
             + s2.encode() + b" " + s3.encode())
 
@@ -147,18 +266,24 @@ def build_player_bnvs(s1: str, s3: str) -> bytes:
     """Player BNVS: the 'V' (0x56) prefix form matching the
     player BNCR marker, carrying the key proof and the password
     response (PLAYER.md)."""
+    _check_bnvs_fields((s1, s3))
     return (b"BNVS" + b"\x56\x01\x28" + s1.encode() + b" "
             + s3.encode())
 
 
 def parse_bnvr(packet: bytes):
     """BNVR success is a 21-byte packet (byte 4 == 0x41); rejection
-    is 'BNVR' + 'R' (0x52) + a code byte (see BNVR_CODES)."""
-    if len(packet) >= 6 and packet[4] == 0x52:
-        return ("rejected", packet[5])
-    if len(packet) == 21 and packet[4] == 0x41:
-        return ("success", None)
-    return ("unknown", packet.hex())
+    is exactly 'BNVR' + 'R' (0x52) + a code byte (see
+    BNVR_CODES). Anything else is unknown and reports only
+    its length, never the packet hex (#304)."""
+    if isinstance(packet, (bytes, bytearray)) \
+            and packet[:4] == b"BNVR":
+        if len(packet) == 6 and packet[4] == 0x52:
+            return ("rejected", packet[5])
+        if len(packet) == 21 and packet[4] == 0x41:
+            return ("success", None)
+    return ("unknown", len(packet)
+            if hasattr(packet, "__len__") else 0)
 
 
 # ---------------------------------------------------------------- frame layer
@@ -184,20 +309,54 @@ def frame_checksum(frame: bytes) -> int:
     return crc_block(frame[3:]) & 0xFFFF
 
 
+FRAME_PAYLOAD_CAP = 948  # 960-byte frame cap minus 12-byte header
+
+
+def _check_payload(payload) -> bytes:
+    if not isinstance(payload, (bytes, bytearray, memoryview)):
+        raise ValueError(
+            f"payload must be bytes, got "
+            f"{type(payload).__name__}")
+    return bytes(payload)
+
+
 def build_frame(frame_id: int, ack: int, ftype: int,
                 payload: bytes = b"") -> bytes:
     """Build one 0x4D frame. DATA frames (0x0A login phase, 0x4A
     in-world) carry [8:10]=00 01, [10]=0, [11]=first message
-    length; control frames (0x10) are 12 bytes, all-zero tail."""
+    length; control frames (0x10) are 12 bytes, all-zero tail.
+
+    [11] caps at 255 for payloads of 256..948 bytes: that is
+    the established single-frame form the session sends up to
+    its 948-byte FRAGMENT_CHUNK (pinned by
+    test_fragmentation + test_login_frame_304_residual), not
+    a length the receiver walks. Past the 948 cap this
+    refuses and names build_frame_multi instead of shipping
+    an oversize frame (#304); header fields validate rather
+    than mask, and a control frame refuses a payload instead
+    of silently dropping it."""
+    _word_field("frame_id", frame_id)
+    _word_field("ack", ack)
+    _byte_field("ftype", ftype)
+    payload = _check_payload(payload)
+    if ftype == 0x10 and payload:
+        raise ValueError(
+            "control frame (0x10) carries no payload; "
+            "refusing to drop it silently")
+    if len(payload) > FRAME_PAYLOAD_CAP:
+        raise ValueError(
+            f"payload {len(payload)} B exceeds the "
+            f"{FRAME_PAYLOAD_CAP}-byte frame cap; use "
+            f"build_frame_multi")
     out = bytearray(b"\x4d\x00\x00")
-    out += struct.pack(">H", frame_id & 0xFFFF)
-    out += struct.pack(">H", ack & 0xFFFF)
+    out += struct.pack(">H", frame_id)
+    out += struct.pack(">H", ack)
     out += bytes([ftype])
     if ftype == 0x10:
         out += b"\x00\x00\x00\x00"
     else:
         out += b"\x00\x01\x00"
-        out += bytes([len(payload) if len(payload) < 256 else 255])
+        out += bytes([min(len(payload), 255)])
         out += payload
     cks = frame_checksum(bytes(out))
     out[1] = (cks >> 8) & 0xFF
@@ -218,13 +377,29 @@ def build_frame_multi(frame_id: int, ack: int, ftype: int,
     total_frames == 1 case, which build_frame already
     emits in its own established form; this builder is
     for the fragmented sends build_frame cannot express
-    (it hardcodes [8:10] = 00 01 and caps [11] at 255)."""
+    (it hardcodes [8:10] = 00 01 and caps [11] at 255).
+    Header fields validate rather than mask (#304): a
+    total_frames of 0/65536 used to ship as 0, and the
+    948-byte chunk cap was stated but never enforced."""
+    _word_field("frame_id", frame_id)
+    _word_field("ack", ack)
+    _byte_field("ftype", ftype)
+    _word_field("total_frames", total_frames)
+    if total_frames < 1:
+        raise ValueError("total_frames must be at least 1")
+    chunk = _check_payload(chunk)
+    if not chunk:
+        raise ValueError("chunk must not be empty")
+    if len(chunk) > FRAME_PAYLOAD_CAP:
+        raise ValueError(
+            f"chunk {len(chunk)} B exceeds the "
+            f"{FRAME_PAYLOAD_CAP}-byte frame payload cap")
     out = bytearray(b"\x4d\x00\x00")
-    out += struct.pack(">H", frame_id & 0xFFFF)
-    out += struct.pack(">H", ack & 0xFFFF)
+    out += struct.pack(">H", frame_id)
+    out += struct.pack(">H", ack)
     out += bytes([ftype])
-    out += struct.pack(">H", total_frames & 0xFFFF)
-    out += struct.pack(">H", len(chunk) & 0xFFFF)
+    out += struct.pack(">H", total_frames)
+    out += struct.pack(">H", len(chunk))
     out += chunk
     cks = frame_checksum(bytes(out))
     out[1] = (cks >> 8) & 0xFF
@@ -243,19 +418,43 @@ def parse_frame(buf: bytes) -> dict:
     # A length that does not fit (fragment forms carry 0,
     # surprises happen) falls back to the rest of the
     # buffer, never worse than the old parse.
-    lenf = int.from_bytes(buf[10:12], "big") \
-        if len(buf) >= 12 else 0
+    if not isinstance(buf, (bytes, bytearray, memoryview)):
+        raise ValueError(
+            f"frame buffer must be bytes, got "
+            f"{type(buf).__name__}")
+    buf = bytes(buf)
+    if len(buf) < 12:
+        raise ValueError(
+            f"frame buffer too short: {len(buf)} B, "
+            f"header alone is 12")
+    if buf[0] != 0x4D:
+        raise ValueError(
+            f"frame magic must be 0x4D, got 0x{buf[0]:02x}")
+    lenf = int.from_bytes(buf[10:12], "big")
     if 0 < lenf <= len(buf) - 12:
         payload = buf[12:12 + lenf]
+        bounded = buf[:12 + lenf]
+        fallback = False
+    elif lenf == 0 and len(buf) == 12:
+        payload = b""
+        bounded = buf
+        fallback = False
     else:
         payload = buf[12:]
+        bounded = buf
+        fallback = True
     return {
-        "checksum_ok": len(buf) >= 3
-        and frame_checksum(buf) == int.from_bytes(buf[1:3], "big"),
+        # Checksum over the BOUNDED frame: over the whole
+        # buffer a correctly batched first frame reported
+        # False, the exact case the payload bound exists
+        # for (#304).
+        "checksum_ok": frame_checksum(bounded)
+        == int.from_bytes(buf[1:3], "big"),
         "frame_id": int.from_bytes(buf[3:5], "big"),
         "ack": int.from_bytes(buf[5:7], "big"),
         "type": buf[7],
         "payload": payload,
+        "length_fallback": fallback,
     }
 
 
@@ -264,6 +463,9 @@ def build_message(major: int, minor: int, body: bytes) -> bytes:
     [dir][major][minor][u32 LE length of everything after the dir
     byte] + body. The form the server actually accepts, including
     for chat (see build_party_chat / build_player_chat)."""
+    _byte_field("major", major)
+    _byte_field("minor", minor)
+    body = _check_payload(body)
     return (b"p" + bytes([major, minor])
             + struct.pack("<I", 2 + 4 + len(body)) + body)
 
@@ -278,10 +480,25 @@ def fragment_byte(bools) -> int:
     pre-fix builders put the first BOOL at mask 0x80,
     which the reader takes as bit-count header -- so a
     "true" 0x80 read back as BOOL false (gui_open
-    closed the GUI). At most 5 BOOLs fit one byte."""
-    bools = list(bools)
+    closed the GUI). At most 5 BOOLs fit one byte; at 5 the
+    count 3+5=8 wraps the 3-bit header to 0, the wire form
+    (pinned in test_login_frame_304_residual). Entries must
+    be actual bools: truthy ints/strings used to encode as
+    BOOLs silently (#304)."""
+    if isinstance(bools, (str, bytes, bytearray)):
+        raise ValueError(
+            "fragment_byte takes an iterable of bools")
+    try:
+        bools = list(bools)
+    except TypeError:
+        raise ValueError(
+            "fragment_byte takes an iterable of bools") \
+            from None
     if len(bools) > 5:
         raise ValueError("fragment_byte holds <= 5 BOOLs")
+    if any(not isinstance(b, bool) for b in bools):
+        raise ValueError(
+            "fragment_byte entries must be bools")
     byte = ((3 + len(bools)) % 8) << 5
     for i, b in enumerate(bools):
         if b:
