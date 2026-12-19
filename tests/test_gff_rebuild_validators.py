@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import gff_rebuild  # noqa: E402
 from gff_dump import GFF, HEADER  # noqa: E402
 from gff_rebuild import Rebuilder, main  # noqa: E402
 
@@ -195,6 +196,162 @@ def test_cli_happy_path():
         spells = [g.scalar_value(t, doo) for t, li, doo in g.fields
                   if g.labels[li] == "Spell"]
         assert spells == [480], spells
+
+
+def _lvl_feat_list_fi(rb):
+    root = rb.root_fields()
+    lvl = rb.lists[root["LvlStatList"]][0]
+    return root, [fi for fi in rb.structs[lvl][1]
+                  if rb.labels[rb.fields[fi][1]] == "FeatList"][0]
+
+
+def test_shared_featlist_field_refused():
+    rb = Rebuilder(DATA)
+    root, lvl_fi = _lvl_feat_list_fi(rb)
+    lvl = rb.lists[root["LvlStatList"]][0]
+    rb.structs[lvl][1] = [root["FeatList"] if fi == lvl_fi else fi
+                          for fi in rb.structs[lvl][1]]
+    before = len(rb.lists[root["FeatList"]])
+    expect_value_error(rb.add_feat, 441)
+    assert len(rb.lists[root["FeatList"]]) == before
+
+
+def test_set_shared_field_refused():
+    rb = Rebuilder(DATA)
+    fi = rb.root_fields()["GoodEvil"]
+    rb.structs[1][1].append(fi)  # non-root struct shares the field
+    expect_value_error(rb.set_scalar_root, "GoodEvil", 85)
+
+
+def test_add_feat_completes_half_added():
+    # Level-only: complete the root side, do not duplicate level.
+    rb = Rebuilder(DATA)
+    rb.add_feat(441)
+    root, lvl_fi = _lvl_feat_list_fi(rb)
+    rb.lists[root["FeatList"]].pop()
+    lvl_before = len(rb.lists[lvl_fi])
+    rb.add_feat(441)
+    assert rb._feat_ids(root["FeatList"]).count(441) == 1
+    assert len(rb.lists[lvl_fi]) == lvl_before
+    expect_value_error(rb.add_feat, 441)  # now in both: refuse
+    # Root-only: complete the level side, do not duplicate root.
+    rb = Rebuilder(DATA)
+    rb.add_feat(441)
+    root, lvl_fi = _lvl_feat_list_fi(rb)
+    rb.lists[lvl_fi].pop()
+    root_before = len(rb.lists[root["FeatList"]])
+    rb.add_feat(441)
+    assert rb._feat_ids(lvl_fi).count(441) == 1
+    assert len(rb.lists[root["FeatList"]]) == root_before
+    GFF(rb.build())
+
+
+def test_feat_ids_type_strict():
+    # List struct with no Feat field: silently skipped pre-fix.
+    rb = Rebuilder(DATA)
+    root = rb.root_fields()
+    rb.lists[root["FeatList"]].append(rb.add_struct(1, []))
+    expect_value_error(rb.add_feat, 441)
+    # Struct with two Feat fields.
+    rb = Rebuilder(DATA)
+    root = rb.root_fields()
+    f1 = rb.add_field(2, "Feat", 7)
+    f2 = rb.add_field(2, "Feat", 8)
+    rb.lists[root["FeatList"]].append(rb.add_struct(1, [f1, f2]))
+    expect_value_error(rb.add_feat, 441)
+    # DWORD Feat holding 0x10000+441: refuse as wrong type,
+    # never mask it down to a false duplicate of 441.
+    rb = Rebuilder(DATA)
+    root = rb.root_fields()
+    s = rb.lists[root["FeatList"]][0]
+    fi = rb.structs[s][1][0]
+    rb.fields[fi][0] = 4
+    rb.fields[fi][2] = 0x10000 + 441
+    try:
+        rb.add_feat(441)
+    except ValueError as exc:
+        assert "WORD" in str(exc), exc
+    else:
+        raise AssertionError("DWORD Feat field was accepted")
+
+
+def test_spec_ability_duplicate_refused():
+    rb = Rebuilder(DATA)
+    rb.add_spec_ability(480, 1, 1)
+    expect_value_error(rb.add_spec_ability, 480, 1, 1)
+    rb.add_spec_ability(480, 1, 2)  # different triple is fine
+    rb2 = Rebuilder(rb.build())  # duplicate already on disk
+    expect_value_error(rb2.add_spec_ability, 480, 1, 1)
+    expect_value_error(rb2.add_spec_ability, 480, 1, 2)
+
+
+def test_dangling_refs_refused_at_load():
+    g = GFF(DATA)
+    # Type-14 Struct field pointing past the struct table.
+    bad = bytearray(DATA)
+    struct.pack_into("<III", bad, g.field_off, 14, 0,
+                     g.struct_count + 50)
+    expect_value_error(Rebuilder, bytes(bad))
+    # Field-data offset past the block (CExoString, then DWORD64).
+    for ftype in (10, 6, 11, 12, 13):
+        bad = bytearray(DATA)
+        struct.pack_into("<III", bad, g.field_off, ftype, 0,
+                         g.field_data_count + 100)
+        expect_value_error(Rebuilder, bytes(bad))
+
+
+def test_root_fields_duplicate_refused():
+    rb = Rebuilder(DATA)
+    fi = rb.add_field(0, "GoodEvil", 7)
+    rb.structs[0][1].append(fi)
+    expect_value_error(rb.root_fields)
+
+
+def test_verify_output_semantic_compare():
+    rb = Rebuilder(DATA)
+    rb.add_feat(441)
+    out = rb.build()
+    rb.verify_output(out)
+    g = GFF(out)
+    bad = bytearray(out)
+    bad[g.label_off] ^= 0x01  # relabel a field
+    expect_value_error(rb.verify_output, bytes(bad))
+    bad = bytearray(out)
+    struct.pack_into("<I", bad, g.field_off + 8, 123456)
+    expect_value_error(rb.verify_output, bytes(bad))
+
+
+def test_cli_output_is_input_refused():
+    with tempfile.TemporaryDirectory() as td:
+        inp = os.path.join(td, "in.bic")
+        with open(inp, "wb") as fh:
+            fh.write(DATA)
+        for out in (inp, os.path.join(td, "link.bic")):
+            if out != inp:
+                os.symlink(inp, out)
+            rc, _o, err = run_cli(["x", inp, out, "--feat", "441"])
+            assert rc == 1, (out, rc, err)
+            assert open(inp, "rb").read() == DATA
+
+
+def test_cli_failed_write_leaves_prior_output():
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "out.bic")
+        with open(out, "wb") as fh:
+            fh.write(b"sentinel")
+        real_replace = os.replace
+
+        def boom(*_a, **_k):
+            raise OSError("simulated replace failure")
+        gff_rebuild.os.replace = boom
+        try:
+            rc, _o, err = run_cli(
+                ["x", FIXTURE, out, "--feat", "441"])
+        finally:
+            gff_rebuild.os.replace = real_replace
+        assert rc == 1, (rc, err)
+        assert open(out, "rb").read() == b"sentinel"
+        assert os.listdir(td) == ["out.bic"], os.listdir(td)
 
 
 if __name__ == "__main__":
