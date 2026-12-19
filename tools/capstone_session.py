@@ -143,6 +143,36 @@ _ENTER_RE = re.compile(r"session state: in-world\b")
 _DEATH_RE = re.compile(r"\b(?:dead|died)\b", re.I)
 
 
+def _oid_hex(oid):
+    return f"0x{oid:08x}"
+
+
+def bound_witness(text, oid, witness_re):
+    """True only when the reply names THIS oid (server
+    first lines carry target/item 0x%08x) AND carries the
+    anchored witness line for it. A bare witness phrase
+    from stale/unrelated traffic, or a witness for a
+    different oid, does not witness this leg (#290)."""
+    return (_oid_hex(oid) in (text or "").lower()
+            and witness_re.search(text or "") is not None)
+
+
+_ATTACK_WITNESS_RE = re.compile(
+    r"^Queue witness: .*naming the target", re.M)
+_LOOT_WITNESS_RE = re.compile(
+    r"^Reply \(12, 9\) naming the item", re.M)
+_STORE_WITNESS_RE = re.compile(
+    r"^Confirm reply \(7, 3\) naming the item", re.M)
+
+
+def _sleep_until(deadline, poll_interval):
+    """Sleep one poll interval, capped at the deadline so
+    a wait never overshoots by a full interval (#290)."""
+    remaining = deadline - time.time()
+    if remaining > 0:
+        time.sleep(min(poll_interval, remaining))
+
+
 def parse_perception(text):
     """Seat-visible staging facts from player_perception text.
 
@@ -183,6 +213,15 @@ def parse_perception(text):
             continue
         if line.startswith("Repository items ("):
             tag = None  # untagged fallback section: unusable
+            continue
+        # A later non-repository section (or a non-item
+        # list line) ends the repository section: item
+        # lines after it are not container/store/
+        # inventory items (#290).
+        if (line and not line.startswith("- item ")
+                and (line.endswith(":")
+                     or line.startswith("- "))):
+            tag = None
             continue
         im = _REPO_ITEM_RE.match(line)
         if im and tag:
@@ -302,7 +341,7 @@ def wait_own_surface(feed, stage_wait, poll_interval):
         snap = parse_perception(text)
         if own_surface_ready(snap) or time.time() >= deadline:
             return snap
-        time.sleep(poll_interval)
+        _sleep_until(deadline, poll_interval)
 
 
 # Feed reply cap: a /call reply is tool text, given the
@@ -571,8 +610,25 @@ def main():
                              STEPS[0][2]))
     else:
         text, err = feed.call("player_connect")
-        results.append(check("enter", not err,
-                             text.splitlines()[:1], STEPS[0][2]))
+        # Not-error is not in-world: a connect that leaves
+        # the seat in limbo / character-select must FAIL
+        # enter, not stage every later leg off it (#290).
+        entered = False
+        if not err:
+            deadline = time.time() + a.stage_wait
+            while True:
+                stext, serr = feed.call("player_status")
+                if not serr and _ENTER_RE.search(stext):
+                    entered = True
+                    break
+                if time.time() >= deadline:
+                    break
+                _sleep_until(deadline, a.poll_interval)
+        results.append(check(
+            "enter", entered,
+            text.splitlines()[:1] if entered else
+            "connect did not reach session state: in-world",
+            STEPS[0][2]))
     if not results[-1]:
         print("CAPSTONE FAIL at enter; no leg can stage.")
         return 1
@@ -649,21 +705,26 @@ def main():
 
     spawn = None
     if a.spawn_name:
+        # PASS only on a creature-label match: the name in
+        # chat / server text / an item name is not a
+        # streamed creature (#290). Do-while: a zero wait
+        # still reads perception once.
         seen, deadline = False, time.time() + a.spawn_wait
-        while time.time() < deadline:
+        while True:
             text, _ = feed.call("player_perception")
-            if a.spawn_name.lower() in text.lower():
-                seen = True
-                snap = parse_perception(text)
-                for c in snap["creatures"]:
-                    if c["label"] and (a.spawn_name.lower()
-                                       in c["label"].lower()):
-                        spawn = c
+            snap = parse_perception(text)
+            for c in snap["creatures"]:
+                if c["label"] and (a.spawn_name.lower()
+                                   in c["label"].lower()):
+                    spawn = c
+                    seen = True
+            if seen or time.time() >= deadline:
                 break
-            time.sleep(a.poll_interval)
+            _sleep_until(deadline, a.poll_interval)
         results.append(check(
             "perceive-spawn", seen,
-            f"{a.spawn_name!r} in perception" if seen else
+            f"creature {spawn['label']!r} oid "
+            f"{hex(spawn['oid'])} in perception" if seen else
             "spawn never streamed to seat (issue #39)",
             STEPS[2][2]))
         if not seen:
@@ -673,11 +734,12 @@ def main():
     elif a.auto_stage:
         base_oids = {c["oid"] for c in baseline["creatures"]}
         deadline = time.time() + a.spawn_wait
-        while time.time() < deadline and spawn is None:
+        while True:
             text, _ = feed.call("player_perception")
             spawn = discover_spawn(base_oids, parse_perception(text))
-            if spawn is None:
-                time.sleep(a.poll_interval)
+            if spawn is not None or time.time() >= deadline:
+                break
+            _sleep_until(deadline, a.poll_interval)
         if spawn is None:
             unstaged.append("perceive-spawn (no new creature "
                             "streamed within spawn-wait)")
@@ -710,7 +772,8 @@ def main():
                 {"object_id": attack_id, "timeout": 10.0})
             evidence = (text.splitlines()[-1:] if text
                         else "no reply")
-            if not err and "Queue witness" in text:
+            if not err and bound_witness(
+                    text, attack_id, _ATTACK_WITNESS_RE):
                 attacked = True
                 break
         results.append(check("attack", attacked, evidence,
@@ -733,7 +796,7 @@ def main():
     snap = None
     if a.auto_stage:
         deadline = time.time() + a.stage_wait
-        while time.time() < deadline:
+        while True:
             text, _ = feed.call("player_perception")
             snap = parse_perception(text)
             c_items = snap["repo"].get("C") or []
@@ -747,9 +810,9 @@ def main():
                         f"surfaced {len(c_items)} item(s)",
                         STEPS[4][2]))
                 break
-            if loot_candidates:
+            if loot_candidates or time.time() >= deadline:
                 break
-            time.sleep(a.poll_interval)
+            _sleep_until(deadline, a.poll_interval)
     if not loot_candidates:
         unstaged.append("loot")
     else:
@@ -760,12 +823,18 @@ def main():
             feed.call("player_inventory",
                       {"action": "gui_open"})
             deadline = time.time() + min(a.stage_wait, 10.0)
-            while time.time() < deadline:
+            while True:
                 text, _ = feed.call("player_perception")
                 snap = parse_perception(text)
-                if "R" in snap["repo"]:
+                if "R" in snap["repo"] or \
+                        time.time() >= deadline:
                     break
-                time.sleep(a.poll_interval)
+                _sleep_until(deadline, a.poll_interval)
+        # [R] baseline BEFORE the first take attempt: an
+        # item already held must not PASS loot-inventory
+        # on pre-existing state (#290).
+        r_baseline = set(
+            (snap or {}).get("repo", {}).get("R") or [])
         occupied = set(
             (snap or {}).get("repo_grids", {})
             .get("R", {}).values())
@@ -789,7 +858,8 @@ def main():
                      "repository_id": 0x7F000000,
                      "x": cell[0], "y": cell[1],
                      "timeout": 10.0})
-                if not err and "Reply (12, 9)" in text:
+                if not err and bound_witness(
+                        text, item, _LOOT_WITNESS_RE):
                     outcome = "reply-12-9"
                     taken = item
                 elif "cancel" in text.lower():
@@ -817,45 +887,79 @@ def main():
         feed.call("player_inventory", {"action": "gui_open"})
         deadline = time.time() + a.stage_wait
         in_inv = None
-        while time.time() < deadline and in_inv is None:
+        while True:
             text, _ = feed.call("player_perception")
             r_items = parse_perception(text)["repo"].get("R") or []
-            hit = attempted.intersection(r_items)
+            hit = attempted.intersection(r_items) - r_baseline
             if hit:
                 in_inv = sorted(hit)[0]
-            else:
-                time.sleep(a.poll_interval)
+            if in_inv is not None or time.time() >= deadline:
+                break
+            _sleep_until(deadline, a.poll_interval)
         results.append(check(
             "loot-inventory", in_inv is not None,
-            f"item {in_inv} in [R] inventory repository"
+            f"item {in_inv} gained in [R] inventory "
+            f"repository (baseline {sorted(r_baseline)})"
             if in_inv is not None else
-            f"no attempted item {sorted(attempted)} surfaced "
-            "in [R] inventory",
+            f"no attempted item {sorted(attempted)} gained "
+            f"in [R] inventory (baseline "
+            f"{sorted(r_baseline)})",
             STEPS[4][2]))
 
     # Inventory/store: [R] read + buy from [M] (auto) or explicit.
     store_item = a.store_item_id
     if not store_item and a.auto_stage:
         deadline = time.time() + a.stage_wait
-        while time.time() < deadline and not store_item:
+        while True:
             text, _ = feed.call("player_perception")
             m_items = parse_perception(text)["repo"].get("M") or []
             if m_items:
                 store_item = m_items[0]
+            if store_item or time.time() >= deadline:
                 break
-            time.sleep(a.poll_interval)
+            _sleep_until(deadline, a.poll_interval)
     if not store_item:
         unstaged.append(
             "inventory-store (no [M] store repository surfaced; "
             "store must be open server-side)" if a.auto_stage
             else "inventory-store")
     else:
+        # [R] baseline before the buy; the confirm reply
+        # carries no success flag (server.py says so), so
+        # PASS needs the bound confirm AND a gained [R]
+        # item (#290).
+        text, _ = feed.call("player_perception")
+        r_before = set(
+            parse_perception(text)["repo"].get("R") or [])
         text, err = feed.call("player_store",
                               {"action": "buy",
                                "item_id": store_item})
+        confirmed = not err and bound_witness(
+            text, store_item, _STORE_WITNESS_RE)
+        gained = None
+        if confirmed:
+            feed.call("player_inventory",
+                      {"action": "gui_close"})
+            feed.call("player_inventory",
+                      {"action": "gui_open"})
+            deadline = time.time() + a.stage_wait
+            while True:
+                ptext, _ = feed.call("player_perception")
+                r_items = parse_perception(
+                    ptext)["repo"].get("R") or []
+                new_items = set(r_items) - r_before
+                if new_items:
+                    gained = sorted(new_items)[0]
+                if gained is not None or \
+                        time.time() >= deadline:
+                    break
+                _sleep_until(deadline, a.poll_interval)
         results.append(check(
-            "store-buy", not err and "Confirm reply" in text,
-            text.splitlines()[-1:] if text else "no reply",
+            "store-buy", confirmed and gained is not None,
+            (text.splitlines()[-1:] if text else "no reply")
+            + [f"gained [R] item {gained} (baseline "
+               f"{sorted(r_before)})"] if confirmed else
+            (text.splitlines()[-1:] if text else "no reply"),
             STEPS[5][2]))
 
     if not a.allow_death:
@@ -866,23 +970,51 @@ def main():
         # other legs were unstaged: exit 2 here masked
         # real witness failures as mere incompleteness.
         return 1 if not all(results) else 2
+    # Baseline the chat surface BEFORE the wait: death
+    # text already in the ring (an earlier death, other
+    # speakers, ordinary speech) must not PASS die; only
+    # NEW death text counts (#290).
+    text, _ = feed.call("player_chat")
+    death_baseline = len(_DEATH_RE.findall(text))
     deadline = time.time() + (
         a.death_wait if a.death_wait is not None
         else a.spawn_wait)
     died = False
-    while time.time() < deadline:
+    while True:
         text, _ = feed.call("player_chat")
-        if _DEATH_RE.search(text):
+        if len(_DEATH_RE.findall(text)) > death_baseline:
             died = True
+        if died or time.time() >= deadline:
             break
-        time.sleep(a.poll_interval)
-    results.append(check("die", died, "death text in chat", STEPS[6][2]))
+        _sleep_until(deadline, a.poll_interval)
+    results.append(check(
+        "die", died,
+        f"new death text in chat (baseline "
+        f"{death_baseline})" if died else
+        f"no new death text in chat (baseline "
+        f"{death_baseline})", STEPS[6][2]))
     if died:
         text, err = feed.call("player_respawn")
         time.sleep(min(10.0, a.poll_interval * 2))
         text2, err2 = feed.call("player_connect")
-        results.append(check("respawn", not err and not err2,
-                             text2.splitlines()[:1], STEPS[6][2]))
+        # Not-error respawn/connect is not alive re-entry:
+        # verify session state in-world (#290).
+        back = False
+        if not err and not err2:
+            deadline = time.time() + a.stage_wait
+            while True:
+                stext, serr = feed.call("player_status")
+                if not serr and _ENTER_RE.search(stext):
+                    back = True
+                    break
+                if time.time() >= deadline:
+                    break
+                _sleep_until(deadline, a.poll_interval)
+        results.append(check(
+            "respawn", back,
+            text2.splitlines()[:1] if back else
+            "respawn/connect did not reach session "
+            "state: in-world", STEPS[6][2]))
 
     if unstaged:
         print("INCOMPLETE: unstaged legs: "
