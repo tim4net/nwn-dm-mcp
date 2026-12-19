@@ -186,7 +186,12 @@ def test_sink():
             f.write(b'{"seq": 2, "kind": "cha')
         sink = EventSink(path)
         ev = sink.emit({"seat": "s", "kind": "join"})
-        assert ev["seq"] == 3, ev
+        # Seq recovers from the last stamped line (#296),
+        # not the physical line count: the partial line was
+        # never a complete event a consumer could see, so
+        # the next seq is 2 - no gap, no reuse of a seen
+        # cursor.
+        assert ev["seq"] == 2, ev
         with open(path, "rb") as f:
             raw_lines = f.read().split(b"\n")
         parsed = []
@@ -195,7 +200,7 @@ def test_sink():
                 parsed.append(json.loads(ln))
             except ValueError:
                 pass
-        assert [e["seq"] for e in parsed] == [1, 3], parsed
+        assert [e["seq"] for e in parsed] == [1, 2], parsed
         # Complete-but-unterminated tail is preserved too.
         path2 = os.path.join(d, "events2.jsonl")
         with open(path2, "wb") as f:
