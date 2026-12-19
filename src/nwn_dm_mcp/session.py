@@ -15,6 +15,7 @@ flow (prototype/dm_client.py run_gate):
 The client connects to whatever host and port the operator
 configures; there is no port-based refusal.
 """
+import copy
 import os
 import queue
 import socket
@@ -249,6 +250,27 @@ def _fallback_kinds(payload: bytes, start: int):
                     break
             pos = payload.find(sig, pos + 1)
     return found
+
+
+def _validate_snapshot_args(limit, since_seq,
+                            allow_none_limit=False):
+    """Named refusal for snapshot limit/since_seq (#347):
+    bool/float/str/zero/negative values used to alias or
+    fail unnamed at the session boundary."""
+    if limit is None:
+        if not allow_none_limit:
+            raise ValueError("limit must be a positive int, "
+                             "got None")
+    elif isinstance(limit, bool) or not isinstance(limit, int) \
+            or limit < 1:
+        raise ValueError(
+            f"limit must be a positive int, got {limit!r}")
+    if since_seq is not None and (
+            isinstance(since_seq, bool)
+            or not isinstance(since_seq, int) or since_seq < 0):
+        raise ValueError(
+            f"since_seq must be a non-negative int or None, "
+            f"got {since_seq!r}")
 
 
 def _iter_buffer_frames(buf: bytes):
@@ -1307,7 +1329,11 @@ class DMSession:
         # Incoming party traffic (major 14 messages and party
         # chat (9, 6)), recorded as (major, minor, body) by
         # _record_party: the witness that grouping happened.
-        self.party_messages = []
+        self.party_messages = deque(maxlen=200)
+        self.party_messages_total = 0
+        self._area_generation = 0
+        self.recorder_errors = {}
+        self.repository_conflicts = 0
         # Incoming chat (major 9), parsed by _record_chat into
         # a bounded ring, newest last: what this session has
         # heard. This is the receiving half of chat - the
@@ -1502,7 +1528,11 @@ class DMSession:
         self._want_character = character
         self.characters = []
         self.roster = {}
-        self.party_messages = []
+        self.party_messages = deque(maxlen=200)
+        self.party_messages_total = 0
+        self._area_generation = 0
+        self.recorder_errors = {}
+        self.repository_conflicts = 0
         self.chat_log = deque(maxlen=200)
         self.bark_log = deque(maxlen=200)
         self._chat_seq = 0
@@ -2316,7 +2346,30 @@ class DMSession:
         the EventSink that streams it (events.py). Called by
         the server layer at connect time from configuration;
         rigs may call it directly. Emission happens in the
-        recorders, on the hold thread, at frame-parse time."""
+        recorders, on the hold thread, at frame-parse time.
+        Both None detaches; a half-None, swapped, or non-sink
+        pair is refused at attach (#347) instead of surfacing
+        later as silently lost wake events."""
+        if config is None and sink is None:
+            self.event_config = None
+            self.event_sink = None
+            return
+        if config is None or sink is None:
+            raise ValueError(
+                "configure_events needs both config and sink, "
+                "or both None to detach")
+        if not isinstance(getattr(config, "seat", None), str) \
+                or not hasattr(config, "emit_joins") \
+                or not hasattr(config, "emit_party") \
+                or callable(getattr(config, "emit", None)):
+            raise ValueError(
+                "configure_events config must be a "
+                "SeatEventConfig, got "
+                f"{type(config).__name__}")
+        if not callable(getattr(sink, "emit", None)):
+            raise ValueError(
+                "configure_events sink must provide emit(), "
+                f"got {type(sink).__name__}")
         self.event_config = config
         self.event_sink = sink
 
@@ -2330,6 +2383,34 @@ class DMSession:
             self.event_sink.emit(event, ts=ts)
         except Exception:
             pass
+
+    def _emit_qualified(self, qualify, ts=None):
+        """Qualify AND emit inside the never-raises guard
+        (#347): qualification used to run as an argument
+        before _emit was entered, so a qualification bug
+        raised exactly where the guard promises it must
+        not. qualify is a zero-arg callable building the
+        event (or None)."""
+        if self.event_sink is None:
+            return
+        try:
+            event = qualify()
+        except Exception:
+            return
+        self._emit(event, ts=ts)
+
+    def _run_recorders(self, names, payload):
+        """Run recorders with per-recorder containment and a
+        named census (#347): one recorder raising mid-payload
+        must not skip every later recorder, and the loss must
+        be countable on the perception surface."""
+        for name in names:
+            try:
+                getattr(self, "_record_" + name)(payload)
+            except Exception:
+                with self._state_lock:
+                    self.recorder_errors[name] = \
+                        self.recorder_errors.get(name, 0) + 1
 
     # ------------------------------------------------------------ roster
 
@@ -2347,7 +2428,6 @@ class DMSession:
         character lingers in the server's list through its
         reap window (~75-95 s), and roster_snapshot ages say
         how fresh each entry is."""
-        known = set(self.roster)
         fresh = []
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50 or (maj, mino) != (0x31, 0x03):
@@ -2357,11 +2437,16 @@ class DMSession:
             if entry is None:
                 continue
             entry = dict(entry)
-            if entry["object_id"] not in known:
-                fresh.append(entry)
             entry["seen_at"] = time.time()
+            # Check-and-insert atomically (#347): the same
+            # new oid twice in one bundle used to be fresh
+            # twice (two join events), and the emitted entry
+            # aliased the stored dict.
             with self._state_lock:
+                is_new = entry["object_id"] not in self.roster
                 self.roster[entry["object_id"]] = entry
+            if is_new:
+                fresh.append(copy.deepcopy(entry))
         # A push for a character this seat had not recorded
         # is a join, emitted at frame time (events.py). The
         # join-time full set therefore reports everyone who
@@ -2369,8 +2454,9 @@ class DMSession:
         # (tagged "self"); a refresh of a known entry is not
         # news. There is no leave event - the wire has none.
         for entry in fresh:
-            self._emit(join_event(self.event_config, entry),
-                       ts=entry["seen_at"])
+            self._emit_qualified(
+                lambda e=entry: join_event(self.event_config, e),
+                ts=entry["seen_at"])
 
     def request_roster(self):
         """Ask the server for the PlayModule character list
@@ -2404,17 +2490,33 @@ class DMSession:
                                              (0x12, 0x06)):
                 body = payload[off + 7:off + total]
                 with self._state_lock:
-                    self.party_messages.append((maj, mino, body))
-                self._emit(party_event(self.event_config,
-                                       maj, mino, body))
+                    self.party_messages_total += 1
+                    self.party_messages.append(
+                        (self.party_messages_total,
+                         maj, mino, body))
+                self._emit_qualified(
+                    lambda: party_event(self.event_config,
+                                        maj, mino, body))
 
-    def party_snapshot(self) -> list:
+    def party_snapshot(self, limit=None, since_seq=None) -> list:
         """The recorded incoming party traffic: one dict per
-        message with major, minor and the body as hex."""
+        message with seq, major, minor and the body as hex.
+        Bounded ring (200) with a monotonic seq and
+        party_messages_total (#347), so eviction is
+        gap-detectable; limit/since_seq are the polling form
+        (a length-slice of the snapshot is not, once the
+        ring rolls)."""
+        _validate_snapshot_args(limit, since_seq,
+                                allow_none_limit=True)
         with self._state_lock:
             msgs = list(self.party_messages)
-        return [{"major": maj, "minor": mino, "body": body.hex()}
-                for maj, mino, body in msgs]
+        if since_seq is not None:
+            msgs = [m for m in msgs if m[0] > since_seq]
+        if limit is not None and len(msgs) > limit:
+            msgs = msgs[-limit:]
+        return [{"seq": seq, "major": maj, "minor": mino,
+                 "body": body.hex()}
+                for seq, maj, mino, body in msgs]
 
     def _record_chat(self, payload: bytes):
         """Record every incoming chat message (major 9) in a
@@ -2480,8 +2582,9 @@ class DMSession:
                     self._chat_seq += 1
                     entry["seq"] = self._chat_seq
                     self.bark_log.append(entry)
-                self._emit(qualify_chat(
-                    self.event_config, entry),
+                self._emit_qualified(
+                    lambda e=dict(entry): qualify_chat(
+                        self.event_config, e),
                     ts=entry["received_at"])
                 continue
             if maj != 0x09 or mino not in CHAT_CHANNELS:
@@ -2504,8 +2607,10 @@ class DMSession:
             # (events.py): qualifying chat - addressed to
             # the seat, or naming it - leaves the session
             # the moment it is parsed, not on a later poll.
-            self._emit(qualify_chat(self.event_config, entry),
-                       ts=entry["received_at"])
+            self._emit_qualified(
+                lambda e=dict(entry): qualify_chat(
+                    self.event_config, e),
+                ts=entry["received_at"])
 
     def chat_snapshot(self, limit: int = 20,
                       since_seq: int = None) -> list:
@@ -2520,15 +2625,16 @@ class DMSession:
         messages are gone, not archived. Works in any
         session state: what was heard stays readable
         after a disconnect."""
+        _validate_snapshot_args(limit, since_seq)
         now = time.time()
         with self._state_lock:
-            entries = [dict(e) for e in self.chat_log]
-            entries += [dict(e) for e in self.bark_log]
+            entries = [copy.deepcopy(e) for e in self.chat_log]
+            entries += [copy.deepcopy(e) for e in self.bark_log]
         entries.sort(key=lambda e: e.get("seq", 0))
         if since_seq is not None:
             entries = [e for e in entries
                        if e.get("seq", 0) > since_seq]
-        if limit and len(entries) > limit:
+        if len(entries) > limit:
             entries = entries[-limit:]
         for e in entries:
             e["age_s"] = round(now - e.pop("received_at"), 1)
@@ -2564,8 +2670,10 @@ class DMSession:
                         "received_at": time.time()})
             if (maj, mino) == (0x12, 0x0B):
                 raw = payload[off:off + total]
+                text, truncated = _printable_text_info(raw[7:])
                 entry = {"received_at": time.time(),
-                         "text": _printable_text(raw[7:]),
+                         "text": text,
+                         "text_truncated": truncated,
                          "raw": raw.hex()}
                 with self._state_lock:
                     self.server_messages_total += 1
@@ -2582,9 +2690,13 @@ class DMSession:
             # loop applies to (31, 03)/(01, 03) kinds
             # (2026-12-12 limbo pin). Walked bytes are
             # excluded, so a counted echo never double-counts.
-            for _ in range(payload.count(b"P\x36\x02",
-                                         walked_end)):
-                self._note_stream_tick()
+            # Framing-anchored recovery only (#347): raw
+            # signature bytes inside chat text or a name in
+            # the tail must not mint ticks / stamp the
+            # entry-timeline witness.
+            for kind in _fallback_kinds(payload, walked_end):
+                if kind == (0x36, 0x02):
+                    self._note_stream_tick()
 
     def _note_stream_tick(self):
         """Count one (54, 2) EchoRequest tick, stamping the
@@ -2599,6 +2711,18 @@ class DMSession:
                     "answers": self.area_loaded_answers,
                     "client_area_messages":
                         self.client_area_messages})
+
+    def _note_area_transition(self, parsed):
+        """Bump the area generation when the announced area
+        actually changes (#347): object-stream and
+        repository entries carry the generation they were
+        recorded in, so prior-area state is marked
+        stale_area instead of posing as current perception.
+        Caller holds _state_lock (or is single-threaded)."""
+        cur = self.current_area
+        if cur is None or cur.get("resref") != parsed.get("resref") \
+                or cur.get("area_oid") != parsed.get("area_oid"):
+            self._area_generation += 1
 
     def _record_client_area(self, payload: bytes):
         """Record (4, 1) ClientArea announces into
@@ -2630,6 +2754,7 @@ class DMSession:
                     "ticks": self.stream_ticks})
                 if parsed is not None:
                     parsed["received_at"] = now
+                    self._note_area_transition(parsed)
                     self.current_area = parsed
 
     def _record_object_stream(self, payload: bytes):
@@ -2657,28 +2782,50 @@ class DMSession:
                 if not records:
                     continue
                 for rec in records:
+                    if not isinstance(rec, dict) \
+                            or not rec.get("kind"):
+                        self.recorder_errors[
+                            "object_stream_record"] = \
+                            self.recorder_errors.get(
+                                "object_stream_record", 0) + 1
+                        continue
                     if rec["kind"] == "repository_items":
+                        items = copy.deepcopy(
+                            rec.get("items") or [])
                         self.repository_items = {
                             "received_at": now,
-                            "items": rec["items"]}
-                        for it in rec["items"]:
+                            "area_generation":
+                                self._area_generation,
+                            "items": items}
+                        for it in items:
                             slot = self.\
                                 repository_items_by_tag\
                                 .setdefault(
-                                    it["tag"],
+                                    it.get("tag"),
                                     {"received_at": now,
                                      "items": {}})
                             slot["received_at"] = now
-                            oid = it["object_id"]
-                            if it["op"] == "A" and oid:
-                                slot["items"][oid] = it
-                            elif it["op"] == "D" and oid:
+                            slot["area_generation"] = \
+                                self._area_generation
+                            oid = it.get("object_id")
+                            # Unknown-oid / oid-0 ops are
+                            # counted, not silently dropped
+                            # (#347): latest and by-tag views
+                            # diverging must be censused.
+                            if it.get("op") == "A" and oid:
+                                slot["items"][oid] = \
+                                    copy.deepcopy(it)
+                            elif it.get("op") == "D" and oid \
+                                    and oid in slot["items"]:
                                 slot["items"].pop(oid, None)
-                            elif it["op"] == "M" and oid \
+                            elif it.get("op") == "M" and oid \
                                     and oid in slot["items"]:
                                 slot["items"][oid] = {
                                     **slot["items"][oid],
-                                    "grid": it["grid"]}
+                                    "grid": copy.deepcopy(
+                                        it.get("grid"))}
+                            else:
+                                self.repository_conflicts += 1
                         continue
                     if rec["kind"] == "unparsed_tail":
                         rt = rec["record_type"]
@@ -2731,8 +2878,20 @@ class DMSession:
                                     raw[:7].hex(),
                                 "raw_hex": raw.hex()})
                         self.object_stream_player_update_samples_total += 1
+                        # Never mint a creature entry for the
+                        # own oid (#347); refresh an existing
+                        # entry stamp only.
+                        existing = self.object_stream.get(
+                            rec.get("object_id"))
+                        if existing is not None:
+                            existing["seen_at"] = now
+                            existing["updates"] = \
+                                existing.get("updates", 0) + 1
+                            existing["area_generation"] = \
+                                self._area_generation
+                        continue
                     if rec["kind"] == "area_object":
-                        oid = rec["object_id"]
+                        oid = rec.get("object_id")
                         entry = self.object_stream.get(oid)
                         if entry is None:
                             entry = {"object_id": oid,
@@ -2742,19 +2901,31 @@ class DMSession:
                                      "target": None,
                                      "updates": 0}
                             self.object_stream[oid] = entry
+                        # Last record wins (#347): an
+                        # area_object for a creature-created
+                        # oid relabels it.
+                        entry["kind"] = "area"
+                        entry["wire_oid"] = oid
+                        if rec.get("position"):
+                            entry["position"] = list(
+                                rec["position"])
                     else:
-                        oid = rec["object_id"]
+                        oid = rec.get("object_id")
                         entry = self.object_stream.get(oid)
                         if entry is None:
                             entry = {"object_id": oid,
-                                     "wire_oid": rec["wire_oid"],
+                                     "wire_oid": rec.get("wire_oid"),
                                      "kind": "creature",
                                      "position": None,
                                      "target": None,
                                      "updates": 0}
                             self.object_stream[oid] = entry
+                        if rec.get("wire_oid") is not None:
+                            entry["wire_oid"] = rec["wire_oid"]
+                        if rec["kind"] == "update_object":
+                            entry["kind"] = "creature"
                         if rec["kind"] == "update_object" \
-                                and rec["position"] is not None:
+                                and rec.get("position") is not None:
                             entry["position"] = \
                                 list(rec["position"])
                             entry["target"] = (
@@ -2788,15 +2959,20 @@ class DMSession:
                             # entry is a creature only
                             # for subtype 5; position
                             # and name ride the Add.
-                            if rec.get("subtype") != 5:
-                                entry["kind"] = "area"
+                            entry["kind"] = (
+                                "creature"
+                                if rec.get("subtype") == 5
+                                else "area")
                             if rec.get("position"):
                                 entry["position"] = list(
                                     rec["position"])
                             if rec.get("name"):
                                 entry["name"] = rec["name"]
                     entry["seen_at"] = now
-                    entry["updates"] += 1
+                    entry["area_generation"] = \
+                        self._area_generation
+                    entry["updates"] = \
+                        entry.get("updates", 0) + 1
                 # Witness events for the interaction verbs:
                 # an UpdateObject record with a mask-0x40
                 # group (the use action-state record is the
@@ -2811,9 +2987,10 @@ class DMSession:
                 # only movement (0x07) stays out, so the
                 # deque is not flooded by plain walks.
                 for rec in records:
-                    if rec["kind"] == "update_object" \
-                            and (rec["mask"] & 0x40
-                                 or rec["mask"] & ~0x47):
+                    if rec.get("kind") == "update_object" \
+                            and ((rec.get("mask") or 0) & 0x40
+                                 or (rec.get("mask") or 0)
+                                 & ~0x47):
                         oids = set()
                         for i in range(7, len(raw) - 3):
                             (v,) = struct.unpack_from(
@@ -2883,10 +3060,14 @@ class DMSession:
         Sorted by object id descending, like the roster."""
         now = time.time()
         with self._state_lock:
-            entries = [dict(e)
+            entries = [copy.deepcopy(e)
                        for e in self.object_stream.values()]
+            generation = self._area_generation
         for e in entries:
-            e["age_s"] = round(now - e.pop("seen_at"), 1)
+            seen = e.pop("seen_at", now)
+            e["age_s"] = round(now - seen, 1)
+            e["stale_area"] = \
+                e.get("area_generation", generation) != generation
         entries.sort(key=lambda e: -e["object_id"])
         return entries
 
@@ -2898,10 +3079,6 @@ class DMSession:
         the pin may move DOWN for 60 s after entry (our own
         roster entry arriving late), then locks so a later
         same-named joiner cannot steal it."""
-        pinned = getattr(self, "_pinned_own_oid", None)
-        if pinned is not None and self.in_world_at \
-                and time.time() - self.in_world_at > 60:
-            return
         own_name = self._own_name()
         if not own_name:
             return
@@ -2909,9 +3086,19 @@ class DMSession:
             matches = [e["object_id"]
                        for e in self.roster.values()
                        if e.get("name") == own_name]
-        if matches and (pinned is None
-                        or min(matches) < pinned):
-            self._pinned_own_oid = min(matches)
+            pinned = getattr(self, "_pinned_own_oid", None)
+            # Revalidate (#347): a pin stuck to a departed
+            # same-name oid must not outlive its roster
+            # entry, even past the 60 s move-down window.
+            if pinned is not None and pinned not in matches:
+                self._pinned_own_oid = None
+                pinned = None
+            if pinned is not None and self.in_world_at \
+                    and time.time() - self.in_world_at > 60:
+                return
+            if matches and (pinned is None
+                            or min(matches) < pinned):
+                self._pinned_own_oid = min(matches)
 
     def _same_name_object_ids(self):
         """Every roster oid carrying our character name,
@@ -3010,55 +3197,37 @@ class DMSession:
         own_oid = self._own_object_id()
         same_name_ids = self._same_name_object_ids()
         heard = []
+        # Single lock, deep copies (#347): one returned dict
+        # must be one moment, and mutating it must not reach
+        # live seat state.
         with self._state_lock:
-            chat_entries = [dict(e) for e in self.chat_log]
-            server_texts = [dict(e) for e in self.server_messages]
+            chat_entries = [copy.deepcopy(e)
+                            for e in self.chat_log]
+            server_texts = [copy.deepcopy(e)
+                            for e in self.server_messages]
             server_texts_total = self.server_messages_total
             ticks = self.stream_ticks
             area_loaded = self._area_loaded_sent
-            area = (dict(self.current_area)
+            area = (copy.deepcopy(self.current_area)
                     if self.current_area else None)
             area_messages = self.client_area_messages
-        for e in chat_entries:
-            if e.get("position"):
-                heard.append({
-                    "speaker_name": e.get("speaker_name"),
-                    "speaker_id": e.get("speaker_id"),
-                    "position": [round(v, 2)
-                                 for v in e["position"]],
-                    "text": e.get("text"),
-                    "channel": e.get("channel"),
-                    "age_s": round(now - e["received_at"], 1),
-                })
-        texts = []
-        for e in server_texts:
-            entry = {"text": e["text"],
-                     "age_s": round(now - e["received_at"], 1)}
-            if e.get("seq") is not None:
-                entry["seq"] = e["seq"]
-            # The (18, 0x0B) body starts after the 7-byte
-            # frame header; its first WORD is the feedback
-            # id. Casts #1-7 were judged on printable text
-            # alone, so a bare feedback id (no string) was
-            # invisible to the probes - the (6, 0x12)
-            # refusal path sends feedback 22 with no text,
-            # and only the id distinguishes it from a
-            # silent early death. Keep the raw parse
-            # defensive: entries without a raw frame (older
-            # captures) simply carry no id.
-            raw = e.get("raw")
-            if raw:
-                try:
-                    fb = parse_feedback_message(
-                        bytes.fromhex(raw)[7:])
-                except Exception:
-                    fb = None
-                if fb is not None:
-                    entry["feedback_id"] = fb["id"]
-                    if fb.get("name"):
-                        entry["feedback_name"] = fb["name"]
-            texts.append(entry)
-        with self._state_lock:
+            state = self.state
+            server_name = self.server_name
+            module = self.module
+            selected_character = self.selected_character
+            module_loaded_sent = self._module_loaded_sent
+            generation = self._area_generation
+            recorder_errors = dict(self.recorder_errors)
+            repository_conflicts = self.repository_conflicts
+            party_total = self.party_messages_total
+            roster_raw = [copy.deepcopy(e)
+                          for e in self.roster.values()]
+            objects_raw = [copy.deepcopy(e)
+                           for e in self.object_stream.values()]
+            repository_items = copy.deepcopy(
+                self.repository_items)
+            repository_by_tag = copy.deepcopy(
+                self.repository_items_by_tag)
             stream_messages = self.object_stream_messages
             unparsed = {
                 (f"0x{rt:02x}" if rt is not None else "none"): n
@@ -3068,7 +3237,7 @@ class DMSession:
                 "record_type": e["record_type"],
                 "tail_len": e["tail_len"],
                 "tail_hex": e["tail_hex"],
-                "strings": e.get("strings", []),
+                "strings": copy.deepcopy(e.get("strings", [])),
                 "header_hex": e.get("header_hex"),
                 "raw_hex": e.get("raw_hex"),
                 "age_s": round(now - e["received_at"], 1)}
@@ -3085,14 +3254,6 @@ class DMSession:
                 "age_s": round(now - e["received_at"], 1)}
                 for e in
                 self.object_stream_player_update_samples]
-            # Action-state witness events (#279): the
-            # mask-0x40 / unknown-mask records were
-            # retained but never exposed, so break-combat
-            # (no new actor action event naming the
-            # attacker during/after a flee drive) and
-            # re-engage (one appears) were unreadable
-            # from the tool surface. Last 20 plus the
-            # connection total for eviction detection.
             action_events = [
                 self._action_event_summary(e, now)
                 for e in list(self.object_update_events)[-20:]]
@@ -3118,12 +3279,68 @@ class DMSession:
                 self.object_stream_deletes_total
             player_update_total = \
                 self.object_stream_player_update_samples_total
+        characters = []
+        for e in roster_raw:
+            seen = e.pop("seen_at", now)
+            e["age_s"] = round(now - seen, 1)
+            e["stale"] = (now - seen) > 120
+            characters.append(e)
+        characters.sort(key=lambda e: -e["object_id"])
+        objects = []
+        for e in objects_raw:
+            seen = e.pop("seen_at", now)
+            e["age_s"] = round(now - seen, 1)
+            e["stale_area"] = \
+                e.get("area_generation", generation) != generation
+            objects.append(e)
+        objects.sort(key=lambda e: -e["object_id"])
+        for e in chat_entries:
+            if e.get("position"):
+                heard.append({
+                    "speaker_name": e.get("speaker_name"),
+                    "speaker_id": e.get("speaker_id"),
+                    "position": [round(v, 2)
+                                 for v in e["position"]],
+                    "text": e.get("text"),
+                    "channel": e.get("channel"),
+                    "age_s": round(now - e["received_at"], 1),
+                })
+        texts = []
+        for e in server_texts:
+            entry = {"text": e["text"],
+                     "text_truncated":
+                         bool(e.get("text_truncated")),
+                     "age_s": round(now - e["received_at"], 1)}
+            if e.get("seq") is not None:
+                entry["seq"] = e["seq"]
+            # The (18, 0x0B) body starts after the 7-byte
+            # frame header; its first WORD is the feedback
+            # id. Casts #1-7 were judged on printable text
+            # alone, so a bare feedback id (no string) was
+            # invisible to the probes - the (6, 0x12)
+            # refusal path sends feedback 22 with no text,
+            # and only the id distinguishes it from a
+            # silent early death. Keep the raw parse
+            # defensive: entries without a raw frame (older
+            # captures) simply carry no id.
+            raw = e.get("raw")
+            if raw:
+                try:
+                    fb = parse_feedback_message(
+                        bytes.fromhex(raw)[7:])
+                except Exception:
+                    fb = None
+                if fb is not None:
+                    entry["feedback_id"] = fb["id"]
+                    if fb.get("name"):
+                        entry["feedback_name"] = fb["name"]
+            texts.append(entry)
         return {
-            "state": self.state,
-            "server_name": self.server_name,
-            "module": self.module,
+            "state": state,
+            "server_name": server_name,
+            "module": module,
             "own": {"name": own_name,
-                    "resref": self.selected_character,
+                    "resref": selected_character,
                     "object_id": own_oid,
                     "object_id_ambiguous":
                         len(same_name_ids) > 1,
@@ -3137,8 +3354,8 @@ class DMSession:
                  "area_oid": area["area_oid"],
                  "age_s": round(now - area["received_at"], 1)}
                 if area else None),
-            "characters": self.roster_snapshot(),
-            "objects": self.object_stream_snapshot(),
+            "characters": characters,
+            "objects": objects,
             "heard_positions": heard,
             "server_texts": texts,
             # Ring-eviction witness (#259): total received
@@ -3156,7 +3373,11 @@ class DMSession:
                        "client_area_messages_4_1":
                            area_messages,
                        "module_loaded_sent":
-                           self._module_loaded_sent,
+                           module_loaded_sent,
+                       "recorder_errors": recorder_errors,
+                       "repository_conflicts":
+                           repository_conflicts,
+                       "party_messages_total": party_total,
                        "unparsed_tails_5_1": unparsed,
                        "unparsed_tail_samples":
                            unparsed_samples,
@@ -3179,20 +3400,28 @@ class DMSession:
                            major18_samples,
                        "repository_items": (
                            {"age_s": round(
-                               now - self.repository_items[
+                               now - repository_items[
                                    "received_at"], 1),
-                            "items": self.repository_items[
-                                "items"]}
-                           if self.repository_items
+                            "stale_area":
+                                repository_items.get(
+                                    "area_generation",
+                                    generation) != generation,
+                            "items": repository_items["items"]}
+                           if repository_items
                            else None),
                        "repository_items_by_tag": {
                            tag: {"age_s": round(
                                      now - slot[
                                          "received_at"], 1),
+                                 "stale_area":
+                                     slot.get(
+                                         "area_generation",
+                                         generation)
+                                     != generation,
                                  "items": list(
                                      slot["items"].values())}
-                           for tag, slot in self.
-                           repository_items_by_tag.items()}},
+                           for tag, slot in
+                           repository_by_tag.items()}},
         }
 
     def roster_snapshot(self) -> list:
@@ -3204,9 +3433,15 @@ class DMSession:
         0x7fffffff, so this is roughly join order."""
         now = time.time()
         with self._state_lock:
-            entries = [dict(e) for e in self.roster.values()]
+            entries = [copy.deepcopy(e)
+                       for e in self.roster.values()]
         for e in entries:
-            e["age_s"] = round(now - e.pop("seen_at"), 1)
+            seen = e.pop("seen_at", now)
+            e["age_s"] = round(now - seen, 1)
+            # Past the server reap window (~75-95 s) a
+            # lingering entry is explicitly stale (#347),
+            # not current fact distinguished only by age.
+            e["stale"] = (now - seen) > 120
         entries.sort(key=lambda e: -e["object_id"])
         return entries
 
@@ -3217,12 +3452,9 @@ class DMSession:
         answers it with the select + entry request
         (_maybe_select), and records the server's entry
         confirmation (P 02 10) when it arrives (INWORLD.md)."""
-        self._record_roster(payload)
-        self._record_party(payload)
-        self._record_chat(payload)
-        self._record_server_messages(payload)
-        self._record_client_area(payload)
-        self._record_object_stream(payload)
+        self._run_recorders(
+            ("roster", "party", "chat", "server_messages",
+             "client_area", "object_stream"), payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
         # frame; match its signature only at a message
@@ -3547,23 +3779,39 @@ def _dist2d(a, b) -> float:
     return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
 
 
-def _printable_text(body: bytes) -> str:
-    """Best-effort text of a server text message body: the
-    longest run of printable ASCII (the wire form carries a
-    small binary header - strref and friends - ahead of the
-    text, which may itself carry <c...> colour tags)."""
-    best = ""
+def _printable_text_info(body: bytes):
+    """(text, truncated): longest printable-ASCII run, and
+    whether other substantial printable runs were dropped
+    (#347 - a newline / non-ASCII / colour break used to
+    reduce the recorded text to its longest fragment with
+    no marker, so feedback judged on it could miss the
+    operative half). Runs of 1-2 chars are header/trailing
+    bit-region noise, not dropped text."""
+    runs = []
     run = []
     for b in body:
         if 0x20 <= b < 0x7F:
             run.append(chr(b))
         else:
-            if len(run) > len(best):
-                best = "".join(run)
+            if run:
+                runs.append("".join(run))
             run = []
-    if len(run) > len(best):
-        best = "".join(run)
-    return best.strip()
+    if run:
+        runs.append("".join(run))
+    if not runs:
+        return "", False
+    best = max(runs, key=len)
+    truncated = any(r is not best and len(r.strip()) >= 3
+                    for r in runs)
+    return best.strip(), truncated
+
+
+def _printable_text(body: bytes) -> str:
+    """Best-effort text of a server text message body: the
+    longest run of printable ASCII (the wire form carries a
+    small binary header - strref and friends - ahead of the
+    text, which may itself carry <c...> colour tags)."""
+    return _printable_text_info(body)[0]
 
 
 def _walk_messages(payload: bytes):
@@ -6233,18 +6481,11 @@ class PlayerSession(DMSession):
                      time.time()))
 
     def _handle_data_payload(self, payload: bytes):
-        self._record_roster(payload)
-        self._record_party(payload)
-        self._record_chat(payload)
-        self._record_server_messages(payload)
-        self._record_client_area(payload)
-        self._record_object_stream(payload)
-        self._record_levelup(payload)
-        self._record_examine_replies(payload)
-        self._record_loot(payload)
-        self._record_barter(payload)
-        self._record_message_census(payload)
-        self._record_login_replies(payload)
+        self._run_recorders(
+            ("roster", "party", "chat", "server_messages",
+             "client_area", "object_stream", "levelup",
+             "examine_replies", "loot", "barter",
+             "message_census", "login_replies"), payload)
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
