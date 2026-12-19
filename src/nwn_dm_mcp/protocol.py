@@ -3012,12 +3012,20 @@ def build_input_walk_to(area_oid: int, x: float, y: float,
     default, as before. `bool_bits` is the bit-region
     byte verbatim (first BOOL at mask 0x80, second 0x40,
     per the ReadBOOL cursor model)."""
-    body = (struct.pack("<I", area_oid & 0xFFFFFFFF)
-            + struct.pack("<fff", x, y, z)
+    # #324: oids/floats validate, bool_bits is only the
+    # two BOOL bits (0x80/0x40) -- low-bit garbage refused.
+    if bool_bits not in (0, 0x40, 0x80, 0xC0):
+        raise ValueError(
+            f"bool_bits must be the two BOOL bits "
+            f"(0/0x40/0x80/0xC0), got {bool_bits!r}")
+    body = (struct.pack("<I", _oid_field('area_oid', area_oid))
+            + struct.pack("<fff", _float_field('x', x),
+                          _float_field('y', y),
+                          _float_field('z', z))
             + bytes([_byte_field('flag_byte1', flag_byte1), _byte_field('flag_byte2', flag_byte2)])
-            + struct.pack("<I", target_oid & 0xFFFFFFFF))
+            + struct.pack("<I", _oid_field('target_oid', target_oid)))
     return build_message(0x06, 0x01,
-                         body + bytes([_byte_field('bool_bits', bool_bits)]))
+                         body + bytes([bool_bits]))
 
 
 def build_input_follow(object_id: int) -> bytes:
@@ -3026,7 +3034,7 @@ def build_input_follow(object_id: int) -> bytes:
     parameter). Length-fielded with the trailing zero
     byte, like the other input builders. Not yet
     live-verified (see the family note above)."""
-    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
+    body = (struct.pack("<I", _oid_field('object_id', object_id))
             + struct.pack("<i", -5))
     return build_message(0x06, 0x1B, body + b"\x00")
 
@@ -3036,7 +3044,9 @@ def build_input_turn_on_spot(x: float, y: float) -> bytes:
     without moving. Length-fielded with the trailing zero
     byte. Not yet live-verified."""
     return build_message(0x06, 0x1C,
-                         struct.pack("<ff", x, y) + b"\x00")
+                         struct.pack("<ff", _float_field('x', x),
+                                     _float_field('y', y))
+                         + b"\x00")
 
 
 def build_input_drive_control(x: float, y: float,
@@ -3070,11 +3080,15 @@ def build_input_drive_control(x: float, y: float,
     ClearAllActions on pass is the flee break-combat
     leg (#279: no distinct flee verb exists; the
     composition is this drive-away)."""
-    word &= 0xFFF
-    body = (struct.pack("<ff", x, y)
-            + struct.pack("<I", area_oid & 0xFFFFFFFF)
-            + bytes([word >> 4, byte1 & 0xFF,
-                     byte2 & 0xFF]))
+    # #324: validate instead of masking (heading 4096
+    # used to wrap to due-north, byte2 257 to locomotion).
+    word = _bounded_field('word', word, 0, 0xFFF)
+    body = (struct.pack("<ff", _float_field('x', x),
+                        _float_field('y', y))
+            + struct.pack("<I", _oid_field('area_oid', area_oid))
+            + bytes([word >> 4,
+                     _byte_field('byte1', byte1),
+                     _byte_field('byte2', byte2)]))
     bit_byte = (word & 0xF) << 4
     return build_message(0x06, 0x1D, body + bytes([bit_byte]))
 
@@ -3117,6 +3131,9 @@ def build_input_abort_drive_control() -> bytes:
 USE_FORM_RADIAL = fragment_byte([False, False])        # 0xA0
 USE_FORM_LEFT_CLICK = fragment_byte([False, True])     # 0xA8
 USE_FORM_CLOSE_INVENTORY = fragment_byte([True, False])  # 0xB0
+USE_FORM_BOTH = fragment_byte([True, True])            # 0xB8
+USE_FORMS = (USE_FORM_RADIAL, USE_FORM_LEFT_CLICK,
+             USE_FORM_CLOSE_INVENTORY, USE_FORM_BOTH)
 
 
 def build_input_attack(object_id: int) -> bytes:
@@ -3132,7 +3149,7 @@ def build_input_attack(object_id: int) -> bytes:
     (18, x) traffic) is the live check owed at a free
     seat, INTERACT.md pass 28."""
     return build_message(0x06, 0x02,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         struct.pack("<I", _oid_field('object_id', object_id))
                          + b"\x00")
 
 
@@ -3146,7 +3163,7 @@ def build_input_examine(object_id: int) -> bytes:
     Length-fielded with the trailing zero byte; the byte
     is structural (examine reads no bits from it)."""
     return build_message(0x06, 0x05,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         struct.pack("<I", _oid_field('object_id', object_id))
                          + b"\x00")
 
 
@@ -3166,7 +3183,7 @@ def build_input_dialog(object_id: int) -> bytes:
     Celie re-probe opened the conversation 0.06 s after
     the send ((20,1) entry + (20,2) replies)."""
     return build_message(0x06, 0x08,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         struct.pack("<I", _oid_field('object_id', object_id))
                          + b"\x00")
 
 
@@ -3197,13 +3214,12 @@ def build_dialog_reply(object_id: int, reply_index: int,
     entry_index is the entry the reply belongs to;
     flag 0 is the normal reply (the handler checks the
     entry)."""
-    if reply_index < 0 or entry_index < 0:
-        raise ValueError(
-            "dialog reply/entry indices must be >= 0")
-    body = (struct.pack("<I", object_id & 0xFFFFFFFF)
-            + struct.pack("<I", reply_index & 0xFFFFFFFF)
-            + bytes([flag & 0xFF])
-            + struct.pack("<I", entry_index & 0xFFFFFFFF)
+    # #324: indices bound to DWORD (2**32 used to alias
+    # slot 0), flag is a byte, bools refused.
+    body = (struct.pack("<I", _oid_field('object_id', object_id))
+            + struct.pack("<I", _dword_field('reply_index', reply_index))
+            + bytes([_byte_field('flag', flag)])
+            + struct.pack("<I", _dword_field('entry_index', entry_index))
             + b"\x00")
     return build_message(0x14, 0x03, body)
 
@@ -3227,9 +3243,15 @@ def build_input_use_object(object_id: int,
     validation (the WalkTo blocker does not apply here).
     Desk-pinned (#11): the 0x2a signal from the 0xA8 form
     still wants its live witness on a scripted target."""
+    # #324: only the four fragment forms ship; the
+    # known-broken 0x00/0x40/0x80/0xC0 refuse by name.
+    if bit_byte not in USE_FORMS:
+        raise ValueError(
+            f"bit_byte must be a use fragment form "
+            f"(0xA0/0xA8/0xB0/0xB8), got {bit_byte!r}")
     return build_message(0x06, 0x0B,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + bytes([_byte_field('bit_byte', bit_byte)]))
+                         struct.pack("<I", _oid_field('object_id', object_id))
+                         + bytes([bit_byte]))
 
 
 def build_input_change_door_state(object_id: int,
@@ -3242,9 +3264,18 @@ def build_input_change_door_state(object_id: int,
     open:0 -> open:1; 0/1/2/3/204/205/206 close-or-nothing,
     Use neither opens nor closes). Length-fielded with the
     trailing zero byte."""
+    # #324: only pinned selectors ship (21 open;
+    # 0/1/2/3/204/205/206 close-or-nothing, live-probed);
+    # a typo like 210 used to silently close.
+    if isinstance(animation, bool) or animation not in \
+            (0, 1, 2, 3, 21, 204, 205, 206):
+        raise ValueError(
+            f"animation must be a pinned door selector "
+            f"(21 open; 0/1/2/3/204/205/206 close), "
+            f"got {animation!r}")
     return build_message(0x06, 0x03,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + struct.pack("<H", _word_field('animation', animation))
+                         struct.pack("<I", _oid_field('object_id', object_id))
+                         + struct.pack("<H", animation)
                          + b"\x00")
 
 
@@ -3342,7 +3373,7 @@ def build_input_unlock_object(object_id: int) -> bytes:
     Open Lock skill, per the object lock settings).
     Length-fielded with the trailing zero byte."""
     return build_message(0x06, 0x0C,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         struct.pack("<I", _oid_field('object_id', object_id))
                          + b"\x00")
 
 
@@ -3352,7 +3383,7 @@ def build_input_lock_object(object_id: int) -> bytes:
     lockable and currently unlocked. Length-fielded with
     the trailing zero byte."""
     return build_message(0x06, 0x0E,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
+                         struct.pack("<I", _oid_field('object_id', object_id))
                          + b"\x00")
 
 
@@ -3365,7 +3396,7 @@ def build_input_toggle_mode(mode: int,
     trips the exact-consumption gate and drops whole.
     Refused here instead of sent wrong. Trailing zero
     byte as family shape."""
-    _byte_field('mode', mode)
+    _bounded_field('mode', mode, 0, 12)  # #324 enum bound
     if mode == MODE_COUNTERSPELL:
         if object_id is None:
             raise ValueError(
@@ -3373,7 +3404,7 @@ def build_input_toggle_mode(mode: int,
                 "object_id - the handler reads an OBJECTID "
                 "on that branch only")
         body = (bytes([mode])
-                + struct.pack("<I", object_id & 0xFFFFFFFF))
+                + struct.pack("<I", _oid_field('object_id', object_id)))
     else:
         if object_id is not None:
             raise ValueError(
@@ -3395,12 +3426,20 @@ def build_input_use_feat(feat_id: int, object_id: int,
     message at the underflow gate. Knockdown/disarm are
     feat 23/9 (improved 17/16) on a creature target,
     subfeat 0. Trailing zero byte."""
+    oid = _oid_field('object_id', object_id)
+    # #324: -1 canonicalises to OBJECT_INVALID; a ground
+    # feat requires an explicit position (no origin trap).
+    invalid = oid in (OBJECT_INVALID, 0xFFFFFFFF)
     body = (struct.pack("<H", _word_field('feat_id', feat_id))
             + struct.pack("<H", _word_field('subfeat', subfeat))
-            + struct.pack("<I", object_id & 0xFFFFFFFF))
-    if (object_id & 0xFFFFFFFF) == OBJECT_INVALID:
-        x, y, z = position if position is not None else (0.0, 0.0, 0.0)
-        body += struct.pack("<fff", x, y, z)
+            + struct.pack("<I", OBJECT_INVALID if invalid else oid))
+    if invalid:
+        if position is None:
+            raise ValueError(
+                "ground-targeted UseFeat (OBJECT_INVALID "
+                "target) needs an explicit position; "
+                "refusing the origin default")
+        body += struct.pack("<fff", *_vec3_field('position', position))
     elif position is not None:
         raise ValueError(
             "position rides only with an OBJECT_INVALID "
@@ -3419,11 +3458,11 @@ def build_input_use_skill(skill_id: int, object_id: int,
     for the plain forms. Position is the ground point
     for area skills (search/set trap) and ignored-but-
     required for targeted ones. Trailing zero byte."""
-    x, y, z = position
     body = (bytes([_byte_field('skill_id', skill_id),
                    _byte_field('subskill', subskill)])
-            + struct.pack("<I", object_id & 0xFFFFFFFF)
-            + struct.pack("<fff", x, y, z))
+            + struct.pack("<I", _oid_field('object_id', object_id))
+            + struct.pack("<fff",
+                          *_vec3_field('position', position)))
     return build_message(0x06, 0x07, body + b"\x00")
 
 
