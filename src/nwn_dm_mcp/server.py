@@ -4404,17 +4404,20 @@ def tool_player_party_list(args):
     timeout = _tail_timeout(args,
                             "player_party_list",
                             default=4.0)
-    before = len(CTX.player.party_snapshot())
+    # Seq cursor, not a length slice (#347): the party ring
+    # is bounded, so once it rolls a length comparison can
+    # never grow and the reply witness would read empty.
+    before = CTX.player.party_messages_total
     try:
         CTX.player.party_list()
     except SessionError as e:
         raise ToolError(str(e))
     t0 = time.time()
     while time.time() - t0 < timeout:
-        if len(CTX.player.party_snapshot()) > before:
+        if CTX.player.party_messages_total > before:
             break
         time.sleep(0.25)
-    new = CTX.player.party_snapshot()[before:]
+    new = CTX.player.party_snapshot(since_seq=before)
     lines = ["Party-list request queued (wire message "
              "14/2, sent on the next hold-loop tick)."]
     if new:

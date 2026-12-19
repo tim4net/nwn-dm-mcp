@@ -29,6 +29,7 @@ INF = float("inf")
 class Stub:
     def __init__(self):
         self.calls = []
+        self.party_messages_total = 0
 
     def _rec(self, name, *a, **kw):
         self.calls.append((name, a, kw))
@@ -58,7 +59,7 @@ class Stub:
         return {"server_texts": [],
                 "stream": {"ticks_54_2": 1}}
 
-    def party_snapshot(self):
+    def party_snapshot(self, **kw):
         return []
 
     def status(self):
