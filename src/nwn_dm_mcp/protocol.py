@@ -1818,33 +1818,83 @@ def parse_chat_message(payload: bytes):
     return entry
 
 
+_RESREF_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyz"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+def _build_resref_field(name, resref) -> bytes:
+    """Validate a CResRef and return its fixed 16-byte field
+    (#319). Both character-entry builders share this: a
+    resref longer than 16 chars used to truncate silently in
+    build_login_load_character (selecting a different
+    character than the session recorded), and empty, space,
+    control or non-ASCII resrefs shipped verbatim. A resref
+    is 1..16 chars of [A-Za-z0-9_]; anything else refuses
+    before any send."""
+    if not isinstance(resref, str) \
+            or not 1 <= len(resref) <= 16 \
+            or any(c not in _RESREF_CHARS for c in resref):
+        raise ValueError(
+            f"{name} must be a resref of 1..16 chars "
+            f"[A-Za-z0-9_], got {resref!r}")
+    return resref.encode().ljust(16, b"\x00")
+
+
+def _parse_entry_resref(field):
+    """Decode a fixed 16-byte CResRef field strictly (#319):
+    a non-empty [A-Za-z0-9_] resref, then all-NUL padding.
+    Junk after the first NUL used to be ignored, collapsing
+    distinct wire fields to one resref, and a space-only
+    field passed. Returns the resref or None."""
+    if len(field) != 16:
+        return None
+    raw, sep, pad = field.partition(b"\x00")
+    if sep and any(pad):
+        return None
+    if not raw or any(chr(c) not in _RESREF_CHARS for c in raw):
+        return None
+    return raw.decode("ascii")
+
+
+def _entry_name(raw):
+    """Decode a character-entry name strictly (#319): UTF-8
+    (the roster parser already decoded UTF-8 while the
+    vault-list parser screened ASCII-only, so one accented
+    name vanished with every entry after it), no NUL/control
+    or format characters, no replacement-char collapse.
+    Returns the name or None."""
+    try:
+        name = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+           or c in _CHAT_FORMAT_CHARS for c in name):
+        return None
+    return name
+
+
+def _declared_length_ok(payload) -> bool:
+    """The u32 at bytes 3..6 declares everything after the
+    direction byte, so a well-formed message is exactly
+    declared + 1 bytes (#319). The session walker bounds
+    slices today; the parsers check it themselves so direct
+    callers cannot feed a mis-framed payload."""
+    return len(payload) >= 7 and \
+        int.from_bytes(payload[3:7], "little") == len(payload) - 1
+
+
 def build_character_select(flag: int, resref: str) -> bytes:
     """Character select / list-update message (11, 3), the
     product of CNWCMessage::
     SendPlayerToServer_RequestCharacterListUpdate: a WriteBYTE
     flag taken from the selected list entry, then the
-    character's CResRef written as a fixed 16-byte field
-    (PLAYER.md). A resref whose encoded form exceeds 16
-    bytes is refused, never truncated (#315): truncation
-    silently selects a different character entry, and a
-    multibyte character could split at the cut. Empty and
-    NUL/control resrefs refuse likewise."""
-    _byte_field("flag", flag)
-    if not isinstance(resref, str) or not resref:
-        raise ValueError(
-            f"resref must be a non-empty string, got {resref!r}")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in resref):
-        raise ValueError(
-            "resref must not contain NUL/control characters")
-    try:
-        encoded = resref.encode()
-    except UnicodeEncodeError:
-        raise ValueError(
-            "resref is not encodable as UTF-8") from None
-    if len(encoded) > 16:
-        raise ValueError(
-            f"resref exceeds the 16-byte field: {resref!r}")
-    body = bytes([flag]) + encoded.ljust(16, b"\x00")
+    character resref as a fixed 16-byte field (PLAYER.md).
+    Flag and resref validate through _byte_field /
+    _resref_field (#315, #319): no silent truncation, no
+    bool flag, no empty/control/non-ASCII resref."""
+    body = bytes([_byte_field("flag", flag)]) + \
+        _build_resref_field("resref", resref)
     return build_message(0x11, 0x03, body)
 
 
@@ -1852,7 +1902,10 @@ def build_login_ifo() -> bytes:
     """Enter-world request (2, 15) with an empty body:
     CNWCMessage::SendPlayerToServerLogin_LoginIFOCharacter -
     log in with the character the server has staged (the IFO)
-    for this session (PLAYER.md)."""
+    for this session (PLAYER.md). This is the length-fielded
+    form the player session sends; the DM session sends the
+    bare 3-byte DM_LOGIN_IFO instead (session.py note, #319
+    minor: the two forms are pinned distinct in tests)."""
     return build_message(0x02, 0x0F, b"")
 
 
@@ -1864,34 +1917,50 @@ def build_login_load_character(resref: str) -> bytes:
     this message stream the value precedes its type tag: the
     body is the fixed 16-byte resref field followed by the
     0x0d tag byte. Tag-first arrives with the tag baked into
-    the resref's first byte, and the load fails inside the
-    server's resource manager."""
-    body = resref.encode().ljust(16, b"\x00")[:16] + b"\x0d"
+    the resref first byte, and the load fails inside the
+    server resource manager. The resref validates through
+    _build_resref_field (#319): overlong resrefs refuse instead of
+    truncating to a different character."""
+    body = _build_resref_field("resref", resref) + b"\x0d"
     return build_message(0x02, 0x11, body)
 
 
-def parse_character_list(payload: bytes) -> list:
+def parse_character_list(payload: bytes):
     """Parse a server character-list message (P 11 02) into
-    (name, resref) pairs. Entry layout (ground-truthed against
+    (name, resref) pairs, or None when the message is
+    malformed (#319). Entry layout (ground-truthed against
     live captures, 2026-12-02): u16 count, then per entry a
     CExoString FIRST name, a CExoString LAST name, the 16-byte
     CResRef field, and a 25-byte tail (portrait marker
-    0x11 0xff 0xff, the 16-byte portrait resref, and trailing
-    fields). The returned name is "First Last" joined.
+    0x11 0xff 0xff, the 16-byte portrait resref, and 6
+    trailing bytes), then the one fragment byte both live
+    captures carry.
+
+    Malformed returns None, never a partial list: the old
+    parser broke out of the loop on a bad entry and returned
+    the survivors as if complete, so select ran on a
+    silently shortened vault list, and malformed was
+    indistinguishable from a well-formed empty list ([])
+    that the DM path treats as empty-by-construction. The
+    tail (presence, marker, portrait resref) validates
+    before the entry is appended, names decode strict
+    UTF-8, resref fields screen strictly, duplicate resrefs
+    refuse, and direction byte, declared length and
+    trailing bytes past the fragment byte all check.
 
     The previous layout note claimed "name, four zero bytes,
-    resref" - the four zero bytes were the EMPTY last name's
+    resref" - the four zero bytes were the EMPTY last name
     length field, so the parse silently returned [] for any
     character with a last name, which stalled player entry
     (no list entry -> no select -> no load) for exactly the
     characters that have one. Regression captures for both
     shapes live in tests/test_character_list.py."""
-    out = []
-    if len(payload) < 9 or payload[1] != 0x11 or payload[2] != 0x02:
-        return out
-    body = payload[7:]
-    if len(body) < 2:
-        return out
+    if not isinstance(payload, (bytes, bytearray)) \
+            or len(payload) < 9 or payload[0] != 0x50 \
+            or payload[1] != 0x11 or payload[2] != 0x02 \
+            or not _declared_length_ok(payload):
+        return None
+    body = bytes(payload[7:])
     count = int.from_bytes(body[0:2], "little")
     pos = 2  # u16 count
 
@@ -1901,30 +1970,35 @@ def parse_character_list(payload: bytes) -> list:
         nlen = int.from_bytes(body[pos:pos + 4], "little")
         if nlen > 64 or pos + 4 + nlen > len(body):
             return None, pos
-        raw = body[pos + 4:pos + 4 + nlen]
-        if not all(32 <= c < 127 for c in raw):
+        name = _entry_name(body[pos + 4:pos + 4 + nlen])
+        if name is None:
             return None, pos
-        return raw.decode(), pos + 4 + nlen
+        return name, pos + 4 + nlen
 
+    out = []
+    seen = set()
     for _ in range(count):
         first, pos = exo(pos)
-        if first is None:
-            break
+        if not first or not first.strip():
+            return None
         last, pos = exo(pos)
         if last is None:
-            break
-        if pos + 16 > len(body):
-            break
-        resref = body[pos:pos + 16].split(b"\x00")[0]
-        if not resref or not all(32 <= c < 127 for c in resref):
-            break
-        pos += 16
-        name = (first + " " + last).strip()
-        out.append((name, resref.decode()))
-        # Skip the per-entry tail (portrait marker + 16-byte
-        # portrait field + trailing fields, 25 bytes in the
-        # observed layout) to land on the next entry.
-        pos += 25
+            return None
+        if pos + 16 + 25 > len(body):
+            return None
+        resref = _parse_entry_resref(body[pos:pos + 16])
+        tail = body[pos + 16:pos + 16 + 25]
+        if resref is None or tail[:3] != b"\x11\xff\xff" \
+                or _parse_entry_resref(tail[3:19]) is None:
+            return None
+        if resref.lower() in seen:
+            return None
+        seen.add(resref.lower())
+        pos += 16 + 25
+        out.append(((first + " " + last).strip(), resref))
+    # At most the one fragment byte may trail the entries.
+    if len(body) - pos > 1:
+        return None
     return out
 
 
@@ -1961,16 +2035,28 @@ def parse_play_module_character(payload: bytes):
         CResRef     portrait, fixed 16-byte field
         4-byte tail 01 <class id> 01 d1 in every sample; the
                     second byte matches the first class in the
-                    character's .bic (ground-truthed against
+                    character .bic (ground-truthed against
                     the repo fixtures), the rest is opaque.
 
     There is no area or position field - this message cannot
     witness where a character is, only that it is in-world.
-    Returns a dict, or None when the message does not parse."""
-    if len(payload) < 7 or payload[0] != 0x50 \
-            or payload[1] != 0x31 or payload[2] != 0x03:
+    Returns a dict, or None when the message does not parse.
+
+    Every documented constant validates (#319): the opaque
+    u16, the three fixed tail bytes, a PC-range object id
+    (1..0x7fffffff, never 0 or the high-bit creature form),
+    a non-empty strict-UTF-8 name (no replacement-char
+    collapse of distinct wire names), a strict portrait
+    resref field, the direction byte, the declared length,
+    and no trailing bytes. The roster keys joins by object
+    id, so identity-shaped garbage must not mint a phantom
+    in-world character in the witness surface."""
+    if not isinstance(payload, (bytes, bytearray)) \
+            or len(payload) < 7 or payload[0] != 0x50 \
+            or payload[1] != 0x31 or payload[2] != 0x03 \
+            or not _declared_length_ok(payload):
         return None
-    body = payload[7:]
+    body = bytes(payload[7:])
     pos = 0
 
     def take(n):
@@ -1985,17 +2071,27 @@ def parse_play_module_character(payload: bytes):
         (n,) = struct.unpack("<I", take(4))
         if n > 256:
             raise ValueError("string too long")
-        return take(n).decode("utf-8", errors="replace")
+        name = _entry_name(take(n))
+        if name is None:
+            raise ValueError("bad name")
+        return name
 
     try:
         (object_id,) = struct.unpack("<I", take(4))
         first = exo_string()
         last = exo_string()
-        take(2)  # opaque u16, 0xffff in every sample
-        portrait = take(16).split(b"\x00")[0].decode(
-            "ascii", errors="replace")
+        opaque = take(2)
+        portrait = _parse_entry_resref(take(16))
         tail = take(4)
     except (ValueError, struct.error):
+        return None
+    if not 1 <= object_id <= 0x7FFFFFFF \
+            or not first.strip() \
+            or opaque != b"\xff\xff" \
+            or portrait is None \
+            or tail[0] != 0x01 or tail[2] != 0x01 \
+            or tail[3] != 0xD1 \
+            or pos != len(body):
         return None
     name = (first + " " + last).strip()
     return {
