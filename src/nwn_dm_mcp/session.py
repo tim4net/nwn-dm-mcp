@@ -4342,103 +4342,331 @@ class PlayerSession(DMSession):
     DIALOG_BASELINE_KINDS = frozenset({(5, 1), (54, 2), (22, 0)})
 
     @staticmethod
+    def _validate_dialog_timeout(timeout) -> float:
+        """Finite, non-negative, capped dialog-watch
+        timeout (#349): NaN/inf parked the watch
+        forever, a string raised after the verb had
+        already queued, and a negative timeout still
+        fired the verb. Validated before any send."""
+        if isinstance(timeout, bool) \
+                or not isinstance(timeout, (int, float)):
+            raise ValueError(
+                "timeout must be a finite number of "
+                "seconds >= 0 and <= 60")
+        timeout = float(timeout)
+        if timeout < 0 or timeout > 60 \
+                or timeout != timeout \
+                or timeout == float("inf"):
+            raise ValueError(
+                "timeout must be a finite number of "
+                "seconds >= 0 and <= 60")
+        return timeout
 
+    @staticmethod
+    def _dialog_oid_mask(oid):
+        """Canonical oid for dialog identity binding:
+        the wire forms carry the high bit (target
+        0x80004dd3, player 0xfffffff5) while callers
+        and the roster carry the masked form."""
+        if isinstance(oid, bool) \
+                or not isinstance(oid, int):
+            return None
+        return oid & 0x7FFFFFFF
+
+    @staticmethod
     def _parse_dialog_frame(major: int, minor: int,
                             body: bytes):
         """Parsed view of a dialog-family frame body via
         Saskia's canonical parsers (passes 19-23, pulled
-        2026-12-08): (20,1) entry text, (20,2) reply
-        list with full-RepliesList slot indices, (9,12)
-        reply-accepted echo. None for other kinds;
-        ValueError propagates for malformed bodies."""
+        2026-12-08): (20,1) entry text plus its header
+        target/player oids, (20,2) reply list with
+        full-RepliesList slot indices plus the header
+        player oid, (9,12) reply-accepted echo. None
+        for other kinds; malformed bodies raise, and
+        the watch records them as parse_error (#349)."""
+        if (major, minor) not in ((20, 1), (20, 2),
+                                  (9, 12)):
+            return None
+        if not isinstance(body, (bytes, bytearray,
+                                 memoryview)):
+            raise TypeError(
+                "dialog frame body is not bytes: "
+                f"{type(body).__name__}")
+        body = bytes(body)
         if (major, minor) == (20, 1):
+            if len(body) < 17:
+                raise ValueError(
+                    "dialog entry frame too short: "
+                    f"{len(body)} bytes")
+            target, target2, player = \
+                struct.unpack_from("<III", body, 0)
+            if target != target2:
+                raise ValueError(
+                    "dialog entry header target oids "
+                    "differ")
+            (ln,) = struct.unpack_from("<I", body, 12)
+            if 16 + ln + 1 > len(body):
+                raise ValueError(
+                    "dialog entry text truncated: len "
+                    f"field {ln}, body {len(body)}")
             return {"entry_text":
-                    parse_dialog_entry_frame(body)}
+                    parse_dialog_entry_frame(body),
+                    "target_oid": target,
+                    "player_oid": player}
         if (major, minor) == (20, 2):
             entry_index, replies, gated, tail = \
                 parse_dialog_replies_frame(body)
+            (player,) = struct.unpack_from(
+                "<I", body, 4)
             return {"entry_index": entry_index,
+                    "player_oid": player,
                     "replies": [
                         {"slot_index": idx, "text": txt}
                         for idx, txt in replies],
                     "gated": gated, "tail_byte": tail}
-        if (major, minor) == (9, 12):
-            speaker, text, resref, target, tail = \
-                parse_dialog_reply_echo_frame(body)
-            return {"speaker_oid": speaker, "text": text,
-                    "resref_hex": resref.hex(),
-                    "target_oid": target,
-                    "tail_byte": tail}
-        return None
+        speaker, text, resref, target, tail = \
+            parse_dialog_reply_echo_frame(body)
+        return {"speaker_oid": speaker, "text": text,
+                "resref_hex": resref.hex(),
+                "target_oid": target,
+                "tail_byte": tail}
 
     def _dialog_watch(self, t0: float, timeout: float,
-                      accept_reply_echo: bool = False) -> dict:
-        """Watch the census from t0 for dialog-family
-        traffic: major 20 ((20,1) entry, (20,2) replies;
-        pinned live 2026-12-08, passes 16-18). With
-        accept_reply_echo, a (9,12) frame also counts:
-        it is the PC's chosen reply spoken as chat, sent
-        after every accepted reply and never after the
-        open (Saskia, 2026-12-08 05:05/05:35 CT, passes
-        20-21), so it witnesses acceptance even when an
-        exit reply closes the conversation and no
-        (20,x) pair follows. Returns {"seen",
-        "dialog_seen", "echo_seen", "frames", "kinds",
-        "elapsed_s"} - frames are every non-baseline
-        message with raw body_hex, plus "parsed" (the
-        canonical parse, passes 19-23) for (20,1),
-        (20,2) and (9,12) bodies, or "parse_error" when
-        a body does not parse - a malformed body never
-        breaks the witness. After the first witness
-        frame, a short grace window collects paired
-        traffic before returning."""
-        deadline = t0 + max(0.0, timeout)
-        grace_until = None
+                      accept_reply_echo: bool = False,
+                      baseline_events=(),
+                      target_oid=None,
+                      own_oid=None) -> dict:
+        """Watch the census from the send mark for a
+        bound, parsed dialog witness (#349).
+
+        Only a successfully parsed (20,1)+(20,2) pair
+        counts as opened/advanced: unknown minors and
+        parse_error frames are reported, never counted,
+        and a lone entry or replies frame is partial,
+        not complete. Identity is bound where the wire
+        carries it: the entry header target must match
+        target_oid, the replies header player must
+        match the entry player, and the (9,12) echo
+        target must match target_oid with its speaker
+        matching own_oid when that is known; unbound
+        frames are named (bound=False) and never count.
+        Events already in the census at the send mark
+        (baseline_events) or stamped before t0 never
+        count. With accept_reply_echo, a bound parsed
+        (9,12) echo alone also counts (an exit reply
+        can close the conversation with no pair after
+        it). The scan is incremental: each event is
+        processed once, stored frames are capped with
+        an explicit truncated count, and kinds /
+        frame_kinds / baseline_kinds describe the same
+        window at three labelled scopes. After the
+        completing witness frame, a short grace window
+        from that frame timestamp collects paired
+        traffic before returning; a partial witness
+        waits the full timeout for its pair. Summary
+        entry_text/replies come from one matched pair,
+        never independent last-wins scans."""
+        timeout = self._validate_dialog_timeout(timeout)
+        deadline = t0 + timeout
+        want_target = self._dialog_oid_mask(target_oid)
+        want_own = self._dialog_oid_mask(own_oid)
+        # Hold references so a recycled id() from an
+        # evicted census event cannot alias a fresh one.
+        processed = {id(e): e for e in baseline_events}
+        frames = []
+        kinds = {}
+        frame_kinds = {}
+        baseline_kinds = {}
+        truncated_frames = 0
+        unbound_count = 0
+        pending_entry = None
+        pending_replies = None
+        complete_pair = None
+        bound_echo = None
+        witness_at = None
+        max_frames = 128
+        max_body = 4096
         while True:
-            fresh = [e for e in self.message_events
-                     if e["at"] >= t0]
-            kinds = {}
-            for e in fresh:
-                k = f"{e['major']},{e['minor']}"
-                kinds[k] = kinds.get(k, 0) + 1
-            frames = []
-            for e in fresh:
-                if (e["major"], e["minor"]) \
-                        in self.DIALOG_BASELINE_KINDS:
+            for e in list(self.message_events):
+                if id(e) in processed:
                     continue
-                frame = {
-                    "major": e["major"],
-                    "minor": e["minor"],
-                    "body_hex": e["body"].hex(),
-                    "at_s": round(e["at"] - t0, 2)}
+                processed[id(e)] = e
+                if not isinstance(e, dict):
+                    continue
+                major = e.get("major")
+                minor = e.get("minor")
+                at = e.get("at")
+                if isinstance(at, bool) \
+                        or not isinstance(at, (int, float)) \
+                        or at != at:
+                    at = time.time()
+                if at < t0:
+                    continue
+                key = f"{major},{minor}"
+                kinds[key] = kinds.get(key, 0) + 1
+                if (major, minor) \
+                        in self.DIALOG_BASELINE_KINDS:
+                    baseline_kinds[key] = \
+                        baseline_kinds.get(key, 0) + 1
+                    continue
+                frame_kinds[key] = \
+                    frame_kinds.get(key, 0) + 1
+                body = e.get("body")
+                frame = {"major": major, "minor": minor,
+                         "at_s": round(at - t0, 2)}
+                if isinstance(body, (bytes, bytearray,
+                                     memoryview)):
+                    raw = bytes(body)
+                    frame["body_hex"] = \
+                        raw[:max_body].hex()
+                    frame["body_bytes"] = len(raw)
+                    if len(raw) > max_body:
+                        frame["body_truncated"] = True
+                else:
+                    frame["body_hex"] = ""
+                    frame["body_bytes"] = None
+                parsed = None
                 try:
                     parsed = self._parse_dialog_frame(
-                        e["major"], e["minor"], e["body"])
-                except ValueError as exc:
-                    frame["parse_error"] = str(exc)
+                        major, minor, body)
+                except (ValueError, struct.error,
+                        TypeError, AttributeError,
+                        IndexError, OverflowError) as exc:
+                    frame["parse_error"] = (
+                        f"{type(exc).__name__}: {exc}")
+                if parsed is not None:
+                    frame["parsed"] = parsed
+                # Identity binding (#349).
+                if parsed is not None \
+                        and (major, minor) == (20, 1):
+                    bound = (
+                        want_target is not None
+                        and self._dialog_oid_mask(
+                            parsed.get("target_oid"))
+                        == want_target
+                        and (want_own is None
+                             or self._dialog_oid_mask(
+                                 parsed.get("player_oid"))
+                             == want_own))
+                    frame["bound"] = bound
+                    if bound:
+                        if pending_replies is not None \
+                                and self._dialog_oid_mask(
+                                    pending_replies[1].get(
+                                        "player_oid")) \
+                                == self._dialog_oid_mask(
+                                    parsed.get("player_oid")):
+                            complete_pair = (
+                                parsed, pending_replies[1])
+                            pending_replies = None
+                            if witness_at is None:
+                                witness_at = at
+                        else:
+                            pending_entry = (at, parsed)
+                    else:
+                        unbound_count += 1
+                elif parsed is not None \
+                        and (major, minor) == (20, 2):
+                    player = self._dialog_oid_mask(
+                        parsed.get("player_oid"))
+                    bound = (
+                        pending_entry is not None
+                        and player == self._dialog_oid_mask(
+                            pending_entry[1].get(
+                                "player_oid"))) or (
+                        pending_entry is None
+                        and want_own is not None
+                        and player == want_own)
+                    frame["bound"] = bound
+                    if bound and pending_entry is not None:
+                        complete_pair = (
+                            pending_entry[1], parsed)
+                        pending_entry = None
+                        if witness_at is None:
+                            witness_at = at
+                    elif bound:
+                        pending_replies = (at, parsed)
+                    else:
+                        # A replies frame carries no target
+                        # oid; without a bound entry (or a
+                        # known own oid) it cannot bind
+                        # yet, but it may pair with a
+                        # bound entry arriving next.
+                        if want_own is None \
+                                and pending_entry is None:
+                            pending_replies = (at, parsed)
+                            frame["bound"] = None
+                        else:
+                            unbound_count += 1
+                elif parsed is not None \
+                        and (major, minor) == (9, 12):
+                    bound = (
+                        want_target is not None
+                        and self._dialog_oid_mask(
+                            parsed.get("target_oid"))
+                        == want_target
+                        and (want_own is None
+                             or self._dialog_oid_mask(
+                                 parsed.get("speaker_oid"))
+                             == want_own))
+                    frame["bound"] = bound
+                    if bound:
+                        if bound_echo is None:
+                            bound_echo = parsed
+                        if accept_reply_echo \
+                                and witness_at is None:
+                            witness_at = at
+                    else:
+                        unbound_count += 1
+                if len(frames) < max_frames:
+                    frames.append(frame)
                 else:
-                    if parsed is not None:
-                        frame["parsed"] = parsed
-                frames.append(frame)
-            dialog_seen = any(f["major"] == 20
-                              for f in frames)
-            echo_seen = any(
-                (f["major"], f["minor"]) == (9, 12)
-                for f in frames)
+                    truncated_frames += 1
+            dialog_seen = complete_pair is not None
+            echo_seen = bound_echo is not None
             seen = dialog_seen or (
                 accept_reply_echo and echo_seen)
+            partial = pending_entry is not None \
+                or pending_replies is not None
             now = time.time()
-            if seen and grace_until is None:
-                grace_until = min(deadline, now + 0.75)
+            grace_until = None
+            if seen and witness_at is not None:
+                grace_until = min(
+                    deadline, witness_at + 0.75)
             if (grace_until is not None
                     and now >= grace_until) \
                     or now >= deadline:
+                if complete_pair is not None:
+                    entry_text = \
+                        complete_pair[0].get("entry_text")
+                    replies = \
+                        complete_pair[1].get("replies")
+                elif pending_entry is not None:
+                    entry_text = \
+                        pending_entry[1].get("entry_text")
+                    replies = None
+                elif pending_replies is not None:
+                    entry_text = None
+                    replies = \
+                        pending_replies[1].get("replies")
+                else:
+                    entry_text = None
+                    replies = None
                 return {"seen": seen,
                         "dialog_seen": dialog_seen,
                         "echo_seen": echo_seen,
+                        "partial": partial,
+                        "entry_text": entry_text,
+                        "replies": replies,
+                        "echo": bound_echo,
+                        "unbound_count": unbound_count,
                         "frames": frames,
+                        "truncated_frames":
+                            truncated_frames,
                         "kinds": kinds,
-                        "elapsed_s": round(now - t0, 1)}
+                        "frame_kinds": frame_kinds,
+                        "baseline_kinds": baseline_kinds,
+                        "elapsed_s": round(now - t0, 2)}
             time.sleep(0.05)
 
     def dialog(self, object_id: int):
@@ -4455,29 +4683,35 @@ class PlayerSession(DMSession):
     def dialog_witnessed(self, object_id: int,
                          timeout: float = 6.0) -> dict:
         """Send Dialog and watch for the conversation to
-        open: a (20,x) frame ((20,1) entry + (20,2)
-        replies, pinned live 2026-12-08). Returns
-        {"opened": bool, "frames": [{major, minor,
-        body_hex, at_s}], "kinds": {"maj,min": count},
-        "elapsed_s"}. opened=False is an honest no-open
-        in the window, not proof the send failed."""
-        self._check_in_world("start a dialog")
+        open: a bound, parsed (20,1) entry + (20,2)
+        replies pair (pinned live 2026-12-08; witness
+        hardening #349). Returns {"opened", "partial",
+        "entry_text", "replies", "frames", "kinds",
+        "frame_kinds", "baseline_kinds",
+        "unbound_count", "truncated_frames",
+        "elapsed_s"}. opened=False is an honest
+        no-open in the window, not proof the send
+        failed; partial=True names a lone bound entry
+        or replies frame that never paired."""
+        timeout = self._validate_dialog_timeout(timeout)
+        baseline_events = tuple(self.message_events)
+        own_oid = self._own_object_id()
         t0 = time.time()
         self.dialog(object_id)
-        res = self._dialog_watch(t0, timeout)
-        entry_text = None
-        replies = None
-        for f in res["frames"]:
-            parsed = f.get("parsed") or {}
-            if "entry_text" in parsed:
-                entry_text = parsed["entry_text"]
-            if "replies" in parsed:
-                replies = parsed["replies"]
+        res = self._dialog_watch(
+            t0, timeout, baseline_events=baseline_events,
+            target_oid=object_id, own_oid=own_oid)
         return {"opened": res["seen"],
-                "entry_text": entry_text,
-                "replies": replies,
+                "partial": res["partial"],
+                "entry_text": res["entry_text"],
+                "replies": res["replies"],
                 "frames": res["frames"],
                 "kinds": res["kinds"],
+                "frame_kinds": res["frame_kinds"],
+                "baseline_kinds": res["baseline_kinds"],
+                "unbound_count": res["unbound_count"],
+                "truncated_frames":
+                    res["truncated_frames"],
                 "elapsed_s": res["elapsed_s"]}
 
     def dialog_reply(self, object_id: int,
@@ -4502,41 +4736,43 @@ class PlayerSession(DMSession):
                                entry_index: int,
                                timeout: float = 6.0) -> dict:
         """Send a reply selection and watch for the
-        conversation to advance: a new (20,1) + (20,2)
-        pair, or the (9,12) reply-accepted echo alone
-        (an exit reply can close the conversation with
-        no (20,x) pair after it). Returns {"advanced":
-        bool, "echo_witnessed": bool, "frames": [...],
-        "kinds": {...}, "elapsed_s"}. advanced=False is
-        an honest no-advance in the window - check the
+        conversation to advance: a bound, parsed
+        (20,1) + (20,2) pair, or a bound parsed (9,12)
+        reply-accepted echo alone (an exit reply can
+        close the conversation with no pair after it;
+        witness hardening #349). Returns {"advanced",
+        "echo_witnessed", "partial", "echo",
+        "entry_text", "replies", "frames", "kinds",
+        "frame_kinds", "baseline_kinds",
+        "unbound_count", "truncated_frames",
+        "elapsed_s"}. advanced=False is an honest
+        no-advance in the window - check the
         full-RepliesList index and entry first; a wrong
         visible-position index advances to the WRONG
         entry rather than failing, so read the frames."""
-        self._check_in_world("select a dialog reply")
+        timeout = self._validate_dialog_timeout(timeout)
+        baseline_events = tuple(self.message_events)
+        own_oid = self._own_object_id()
         t0 = time.time()
         self.dialog_reply(object_id, reply_index,
                           entry_index)
         res = self._dialog_watch(
-            t0, timeout, accept_reply_echo=True)
-        echo = None
-        entry_text = None
-        replies = None
-        for f in res["frames"]:
-            parsed = f.get("parsed") or {}
-            if (f["major"], f["minor"]) == (9, 12) \
-                    and parsed:
-                echo = parsed
-            if "entry_text" in parsed:
-                entry_text = parsed["entry_text"]
-            if "replies" in parsed:
-                replies = parsed["replies"]
+            t0, timeout, accept_reply_echo=True,
+            baseline_events=baseline_events,
+            target_oid=object_id, own_oid=own_oid)
         return {"advanced": res["seen"],
                 "echo_witnessed": res["echo_seen"],
-                "echo": echo,
-                "entry_text": entry_text,
-                "replies": replies,
+                "partial": res["partial"],
+                "echo": res["echo"],
+                "entry_text": res["entry_text"],
+                "replies": res["replies"],
                 "frames": res["frames"],
                 "kinds": res["kinds"],
+                "frame_kinds": res["frame_kinds"],
+                "baseline_kinds": res["baseline_kinds"],
+                "unbound_count": res["unbound_count"],
+                "truncated_frames":
+                    res["truncated_frames"],
                 "elapsed_s": res["elapsed_s"]}
 
     def use_object(self, object_id: int,

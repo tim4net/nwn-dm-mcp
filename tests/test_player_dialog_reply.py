@@ -37,6 +37,54 @@ from nwn_dm_mcp.session import (  # noqa: E402
     PlayerSession, SessionError)
 
 TARGET = 0x4DD3  # Celie's oid in the 2026-12-08 probes
+OWN_WIRE = 0xFFFFFFF5
+
+
+def entry_body(text="Next.", target=TARGET,
+               speaker=OWN_WIRE):
+    raw = text.encode()
+    return (struct.pack("<III", target | 0x80000000,
+                        target | 0x80000000, speaker)
+            + struct.pack("<I", len(raw)) + raw + b"\x80")
+
+
+def replies_body(entry=1, player=OWN_WIRE,
+                 replies=((0, "More."),)):
+    out = struct.pack("<IIII", entry, player,
+                      len(replies), 0)
+    for slot, text in replies:
+        raw = text.encode()
+        out += (struct.pack("<I", len(raw)) + raw
+                + struct.pack("<I", slot))
+    return out + b"\x40"
+
+
+def echo_body(text="Chosen.", speaker=OWN_WIRE,
+              target=TARGET):
+    raw = text.encode()
+    return (struct.pack("<II", speaker, speaker)
+            + struct.pack("<I", len(raw)) + raw
+            + b"\x00" * 16
+            + struct.pack("<I", target | 0x80000000)
+            + b"\xa4")
+
+
+def deliver_later(s, events, delay=0.05):
+    def run():
+        time.sleep(delay)
+        for major, minor, body in events:
+            s.message_events.append({
+                "major": major, "minor": minor,
+                "body": body, "at": time.time()})
+    timer = threading.Thread(target=run)
+    timer.start()
+    return timer
+
+
+def fresh_session():
+    s = PlayerSession()
+    s.state = "in-world"
+    return s
 
 
 class StubPlayer:
@@ -45,6 +93,9 @@ class StubPlayer:
         self.error = None
         self.result = {
             "advanced": True, "echo_witnessed": True,
+            "entry_text": "Next.",
+            "replies": [{"slot_index": 0,
+                         "text": "More."}],
             "frames": [
                 {"major": 20, "minor": 1,
                  "body_hex": "deadbeef", "at_s": 0.2},
@@ -177,11 +228,11 @@ def main():
         time.sleep(0.1)
         s.message_events.append({
             "major": 20, "minor": 1,
-            "body": b"\xde\xad\xbe\xef", "at": time.time()})
+            "body": entry_body(), "at": time.time()})
         time.sleep(0.1)
         s.message_events.append({
             "major": 20, "minor": 2,
-            "body": b"\xca\xfe", "at": time.time()})
+            "body": replies_body(), "at": time.time()})
 
     timer = threading.Thread(target=deliver)
     timer.start()
@@ -234,7 +285,7 @@ def main():
         time.sleep(0.05)
         s.message_events.append({
             "major": 9, "minor": 12,
-            "body": b"\x00" * 9, "at": time.time()})
+            "body": echo_body(), "at": time.time()})
 
     timer = threading.Thread(target=deliver_echo)
     timer.start()
@@ -334,9 +385,8 @@ def main():
     assert res["echo"]["target_oid"] == 0x80004DD3, \
         res["echo"]
 
-    # A malformed echo body still witnesses acceptance;
-    # the parse failure rides the frame, never breaks
-    # the watch, and echo stays None.
+    # #349: a malformed echo body is reported as a
+    # parse_error, never counted as acceptance.
     s = PlayerSession()
     s.state = "in-world"
     timer = threading.Thread(target=lambda: (
@@ -346,11 +396,63 @@ def main():
             "body": b"\x00" * 9, "at": time.time()})))
     timer.start()
     res = s.dialog_reply_witnessed(TARGET, 0, 0,
-                                   timeout=3.0)
+                                   timeout=0.3)
     timer.join()
-    assert res["advanced"] and res["echo_witnessed"], res
+    assert res["advanced"] is False, res
+    assert res["echo_witnessed"] is False, res
     assert res["echo"] is None, res
     assert res["frames"][0].get("parse_error"), res
+
+    # #349: echo identity is bound - wrong target, and
+    # wrong speaker when own oid is known, do not
+    # witness; the bound echo does.
+    for body in (echo_body(target=0x1234),
+                 echo_body(speaker=0xFFFFFFF0)):
+        s = fresh_session()
+        s._pinned_own_oid = OWN_WIRE & 0x7FFFFFFF
+        timer = deliver_later(s, [(9, 12, body)])
+        res = s.dialog_reply_witnessed(
+            TARGET, 0, 0, timeout=0.3)
+        timer.join()
+        assert res["advanced"] is False, res
+        assert res["unbound_count"] >= 1, res
+    s = fresh_session()
+    s._pinned_own_oid = OWN_WIRE & 0x7FFFFFFF
+    timer = deliver_later(s, [(9, 12, echo_body())])
+    res = s.dialog_reply_witnessed(
+        TARGET, 0, 0, timeout=3.0)
+    timer.join()
+    assert res["advanced"] and res["echo_witnessed"], res
+
+    # #349: parse_error (20,2) and unknown (20,9) do
+    # not advance.
+    s = fresh_session()
+    timer = deliver_later(s, [
+        (20, 9, b"\x00" * 8), (20, 2, b"\xca\xfe")])
+    res = s.dialog_reply_witnessed(
+        TARGET, 0, 0, timeout=0.3)
+    timer.join()
+    assert res["advanced"] is False, res
+
+    # #349: timeout validated before anything queues.
+    for bad in (float("nan"), float("inf"), -1, "3",
+                True, 61):
+        s = fresh_session()
+        try:
+            s.dialog_reply_witnessed(
+                TARGET, 0, 0, timeout=bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(
+                f"timeout {bad!r} accepted")
+        try:
+            s._raw_queue.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            raise AssertionError(
+                f"timeout {bad!r} queued a send")
 
     # Tool level: parsed entry/replies/echo surface in
     # the output text alongside the raw hex witness.

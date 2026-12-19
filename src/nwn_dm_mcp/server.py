@@ -3868,36 +3868,111 @@ def tool_player_examine(args):
     return _text("\n".join(lines))
 
 
+def _dialog_escape_text(value):
+    """Dialog text as one tool-output line (#349):
+    embedded newlines are escaped so entry/reply/echo
+    text cannot forge frame or parse_error lines."""
+    if value is None:
+        return "<missing>"
+    text = str(value)
+    return (text.replace("\\", "\\\\")
+            .replace("\r", "\\r")
+            .replace("\n", "\\n")
+            .replace("\t", "\\t"))
+
+
 def _dialog_frame_lines(f):
     """One dialog-watch frame as tool output lines: the
     raw body (always - it is the witness) plus the
     canonical parse when the session attached one
     (passes 19-23): entry text, replies with their
     full-RepliesList slot indices, or the (9,12)
-    reply-accepted echo text."""
+    reply-accepted echo text. Defensive (#349): a
+    shape drift names the missing field instead of
+    KeyErroring the whole tool reply after a
+    successful verb, rendered text is newline-escaped,
+    and odd-length/non-hex body_hex is named invalid
+    instead of silently flooring the byte count."""
+    if not isinstance(f, dict):
+        return [f"  <malformed frame record: {f!r}>"]
+    body_hex = f.get("body_hex")
+    if isinstance(body_hex, str) and body_hex \
+            and len(body_hex) % 2 == 0:
+        try:
+            byte_count = len(bytes.fromhex(body_hex))
+        except ValueError:
+            byte_count = None
+    elif body_hex == "":
+        byte_count = f.get("body_bytes")
+    else:
+        byte_count = None
+    if byte_count is None:
+        size = "invalid body_hex"
+    else:
+        size = f"{byte_count} bytes"
+        if f.get("body_truncated"):
+            size += (f" shown of "
+                     f"{f.get('body_bytes')} total, "
+                     "truncated")
     lines = [
-        f"  ({f['major']}, {f['minor']}) at "
-        f"+{f['at_s']} s, {len(f['body_hex']) // 2} "
-        f"bytes: {f['body_hex']}"]
-    parsed = f.get("parsed") or {}
+        f"  ({f.get('major')}, {f.get('minor')}) at "
+        f"+{f.get('at_s')} s, {size}: "
+        f"{body_hex if isinstance(body_hex, str) else '<missing>'}"]
+    if f.get("bound") is False:
+        lines.append(
+            "    unbound: identity does not match this "
+            "dialog target/seat; not counted")
+    parsed = f.get("parsed")
+    if parsed is not None and not isinstance(parsed, dict):
+        lines.append(
+            "    parsed: <malformed parsed record>")
+        parsed = {}
+    parsed = parsed or {}
     if "entry_text" in parsed:
-        lines.append(f"    entry: {parsed['entry_text']}")
+        lines.append(
+            "    entry: "
+            + _dialog_escape_text(parsed.get("entry_text")))
     if "replies" in parsed:
+        entry_index = parsed.get("entry_index")
         lines.append(
-            f"    replies for entry "
-            f"{parsed['entry_index']} "
-            f"(slot_index = full-RepliesList index):")
-        for r in parsed["replies"]:
-            lines.append(
-                f"      [{r['slot_index']}] {r['text']}")
-    if (f["major"], f["minor"]) == (9, 12) and parsed:
+            "    replies for entry "
+            + ("<missing>" if entry_index is None
+               else str(entry_index))
+            + " (slot_index = full-RepliesList index):")
+        replies = parsed.get("replies")
+        if not isinstance(replies, list):
+            lines.append("      <missing replies list>")
+        else:
+            for r in replies:
+                if not isinstance(r, dict):
+                    lines.append(
+                        "      <malformed reply record>")
+                    continue
+                slot = r.get("slot_index")
+                lines.append(
+                    "      ["
+                    + ("<missing>" if slot is None
+                       else str(slot))
+                    + "] "
+                    + _dialog_escape_text(r.get("text")))
+    if (f.get("major"), f.get("minor")) == (9, 12) \
+            and parsed:
+        speaker = parsed.get("speaker_oid")
+        target = parsed.get("target_oid")
         lines.append(
-            f"    echo: {parsed['text']} "
-            f"(speaker 0x{parsed['speaker_oid']:08x}, "
-            f"target 0x{parsed['target_oid']:08x})")
+            "    echo: "
+            + _dialog_escape_text(parsed.get("text"))
+            + " (speaker "
+            + ("<missing>" if not isinstance(speaker, int)
+               else f"0x{speaker:08x}")
+            + ", target "
+            + ("<missing>" if not isinstance(target, int)
+               else f"0x{target:08x}")
+            + ")")
     if f.get("parse_error"):
         lines.append(
-            f"    parse_error: {f['parse_error']}")
+            "    parse_error: "
+            + _dialog_escape_text(f.get("parse_error")))
     return lines
 
 
@@ -3907,7 +3982,7 @@ def tool_player_dialog(args):
     try:
         res = CTX.player.dialog_witnessed(
             oid, timeout=timeout)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     lines = [
         f"Dialog sent on the player session (wire "
@@ -3926,6 +4001,17 @@ def tool_player_dialog(args):
             "retry. (The verb itself is live-proven: "
             "Celie opened 0.06 s after the send, "
             "2026-12-08.)")
+        if res.get("partial"):
+            lines.append(
+                "Partial witness: a bound entry or "
+                "replies frame arrived without its "
+                "pair; that is not a complete open.")
+        for f in res.get("frames") or []:
+            lines.extend(_dialog_frame_lines(f))
+        if res.get("truncated_frames"):
+            lines.append(
+                f"{res['truncated_frames']} further "
+                "frame(s) truncated from this result.")
         return _text("\n".join(lines))
     lines.append(
         f"Conversation traffic arrived within "
@@ -3961,7 +4047,7 @@ def tool_player_dialog_reply(args):
         res = CTX.player.dialog_reply_witnessed(
             oid, reply_index, entry_index,
             timeout=timeout)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     lines = [
         f"Dialog reply sent on the player session "
@@ -3977,9 +4063,27 @@ def tool_player_dialog_reply(args):
             "is open with this target and that the "
             "indices are the full-RepliesList index and "
             "current entry, then retry.")
+        if res.get("partial"):
+            lines.append(
+                "Partial witness: a bound entry or "
+                "replies frame arrived without its "
+                "pair; that is not a complete advance.")
+        for f in res.get("frames") or []:
+            lines.extend(_dialog_frame_lines(f))
+        if res.get("truncated_frames"):
+            lines.append(
+                f"{res['truncated_frames']} further "
+                "frame(s) truncated from this result.")
         return _text("\n".join(lines))
-    has_dialog = any(f["major"] == 20
-                     for f in res["frames"])
+    has_dialog = bool(
+        res.get("entry_text") is not None
+        and res.get("replies") is not None) or any(
+            isinstance(f, dict)
+            and (f.get("major"), f.get("minor"))
+            in ((20, 1), (20, 2))
+            and f.get("bound") is True
+            and f.get("parsed")
+            for f in res.get("frames") or [])
     if res.get("echo_witnessed") and not has_dialog:
         lines.append(
             f"Reply accepted within "
