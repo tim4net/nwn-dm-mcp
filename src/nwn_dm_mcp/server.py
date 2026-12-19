@@ -2580,12 +2580,49 @@ def _tail_report(label, wire, oid, res, timeout, note):
         for t in res.get("server_texts_new") or []:
             fb = t.get("feedback_id")
             name = t.get("feedback_name")
+            cls = t.get("feedback_class")
+            pred = t.get("predicted_name")
             lines.append(
                 "Server text in window: "
                 + (f"[feedback {fb}"
-                   f"{' ' + name if name else ''}] "
+                   f"{' ' + name if name else ''}"
+                   + (f" ({cls}"
+                      f"{': ' + pred if pred else ''})"
+                      if cls else "")
+                   + "] "
                    if fb is not None else "")
                 + f"{t.get('text') or ''}".strip())
+        # Pick-pocket transfer bracket (#105): only the
+        # skill-13 wrapper carries these keys.
+        if "inventory_gained" in res:
+            def _items_s(items):
+                if items is None:
+                    return "unknown (repository unseen)"
+                if not items:
+                    return "none"
+                return ", ".join(
+                    f"0x{it['object_id']:08x} "
+                    f"{it.get('name') or '(unnamed)'} "
+                    f"[{it.get('tag_before') or '-'} -> "
+                    f"{it.get('tag_after') or '-'}]"
+                    for it in items)
+            lines.append(
+                "Own-inventory bracket (R/I union by "
+                "oid): gained "
+                + _items_s(res.get("inventory_gained"))
+                + "; lost "
+                + _items_s(res.get("inventory_lost"))
+                + ".")
+            lines.append(
+                "Transfer bar: queue witness + feedback "
+                "prove send/attempt only, not a transfer; "
+                "a repository gain in the window is the "
+                "in-session hint and success stays "
+                "unclaimed -- hard-confirm item + gold "
+                "in the saved .bic after logout (no "
+                "surface reads own gold), and pin any "
+                "predicted feedback id only once "
+                "observed live.")
         if res.get("major18_after") != res.get(
                 "major18_before"):
             lines.append(
@@ -2783,13 +2820,23 @@ def tool_player_use_skill(args):
             skill, oid, subskill, pos, timeout=timeout)
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
-    return _tail_report(
-        f"Use skill {skill}", "6/07", oid, res, timeout,
+    note = (
         "Server runs UseSkill (search/taunt/pickpocket/"
         "open lock/disable trap/set trap by id). Waits "
         "the full timeout as the effect window and "
         "brackets it (target entry diff, feedback, "
         "major-18 traffic) per #282.")
+    if skill == 13:
+        note += (
+            " Pick pocket additionally brackets the "
+            "own-inventory R/I union (gained/lost by "
+            "oid) and classifies feedback observed "
+            "(57/150) vs predicted (4/5/46/47/48) vs "
+            "other per #105; refresh inventory before "
+            "firing or the delta reads unknown.")
+    return _tail_report(
+        f"Use skill {skill}", "6/07", oid, res, timeout,
+        note)
 
 
 def tool_player_use_feat(args):
