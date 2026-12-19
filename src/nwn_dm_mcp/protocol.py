@@ -802,6 +802,14 @@ def _word_field(name, value) -> int:
 _CHAT_TEXT_MAX = 16384
 
 
+# Format characters that change how sent text displays
+# without changing the witnessed string (#337): zero-width
+# and bidi controls, word joiner, BOM-as-format.
+_CHAT_FORMAT_CHARS = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c"
+    "\u202d\u202e\u2060\u2066\u2067\u2068\u2069\ufeff")
+
+
 def _chat_text(name, text) -> bytes:
     """Validate one chat/script/name string field and return
     its UTF-8 bytes (#315). Builders used to call
@@ -810,11 +818,16 @@ def _chat_text(name, text) -> bytes:
     silently, oversize text exceeded the receive cap, and
     embedded NUL/control characters passed into the
     CExoString where display truncation could make the
-    witnessed text differ from the sent text."""
-    if not isinstance(text, str) or not text:
+    witnessed text differ from the sent text. Second pass
+    (#337): whitespace-only text, C1 controls and
+    zero-width/bidi format characters refuse for the same
+    reason -- a blank or display-shifted message is not the
+    message the caller witnessed sending."""
+    if not isinstance(text, str) or not text.strip():
         raise ValueError(
             f"{name} must be a non-empty string, got {text!r}")
-    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in text):
+    if any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F
+           or c in _CHAT_FORMAT_CHARS for c in text):
         raise ValueError(
             f"{name} must not contain NUL/control characters")
     try:
@@ -838,6 +851,26 @@ def _oid_field(name, value) -> int:
             f"{name} must be an object id -1..4294967295, "
             f"got {value!r}")
     return value & 0xFFFFFFFF
+
+
+def _target_oid_field(name, value, allow_module=False) -> int:
+    """_oid_field narrowed per verb (#337): _oid_field
+    deliberately allows the module object (0) and
+    OBJECT_INVALID (-1) for builders where those are
+    meaningful, but a targeted DM/party verb aimed at
+    either ships a no-reply message that cannot land --
+    the silent no-op family on the oid axis. Targeted
+    verbs refuse both; cheat/setvar keep the module
+    default and refuse only OBJECT_INVALID."""
+    oid = _oid_field(name, value)
+    if oid == 0xFFFFFFFF:
+        raise ValueError(
+            f"{name} must not be OBJECT_INVALID, got {value!r}")
+    if oid == 0 and not allow_module:
+        raise ValueError(
+            f"{name} must name a target object, not the "
+            f"module object 0")
+    return oid
 
 
 def _bounded_field(name, value, lo, hi) -> int:
@@ -934,8 +967,9 @@ def build_cheat_runscript(script: str, target_object_id: int = 0) -> bytes:
     login, so the send is verified by its effect, not by an
     ack — there is no reply frame."""
     s = _chat_text("script", script)
-    target_object_id = _oid_field(
-        "target_object_id", target_object_id)
+    target_object_id = _target_oid_field(
+        "target_object_id", target_object_id,
+        allow_module=True)
     # Trailing zero byte: framing slack (see build_party_action).
     # Without it the final OBJECTID read overflows the length-3
     # bound and reads truncated/zero -- silent no-effect.
@@ -957,8 +991,9 @@ def build_dm_setvar_int(target_object_id: int, name: str,
     is only rewritten when the flag is set again, which the
     trigger itself does when it fires)."""
     n = _chat_text("name", name)
-    target_object_id = _oid_field(
-        "target_object_id", target_object_id)
+    target_object_id = _target_oid_field(
+        "target_object_id", target_object_id,
+        allow_module=True)
     if not isinstance(value, int) or isinstance(value, bool) \
             or not -0x80000000 <= value <= 0x7FFFFFFF:
         raise ValueError(
@@ -1003,7 +1038,7 @@ def build_dm_targeted(minor: int, target_object_id: int) -> bytes:
             f"{sorted(_DM_TARGETED_MINORS)}, got {minor!r}")
     return build_message(
         0x1F, minor,
-        struct.pack("<I", _oid_field(
+        struct.pack("<I", _target_oid_field(
             "target_object_id", target_object_id)) + b"\x00")
 
 
@@ -1166,7 +1201,11 @@ def resolve_quickchat_voice_id(voice_id=None, name=None) -> int:
     id is a probe, not a tool call (spec, #129)."""
     named = None
     if name is not None:
-        key = str(name).strip().lower()
+        if not isinstance(name, str):
+            raise ValueError(
+                "quickchat name must be a string, got %r"
+                % (name,))
+        key = name.strip().lower()
         if key not in QUICKCHAT_NAMES:
             raise ValueError(
                 "unknown quickchat name %r; known: %s"
@@ -1237,7 +1276,14 @@ def parse_quickchat_bark(body: bytes):
     visible instead of vanishing. Whether a player
     (22, 0) send draws this broadcast naming the
     sender is the Leg B live witness; until then the
-    send form stays BUILDER-VERIFY."""
+    send form stays BUILDER-VERIFY. Non-bytes input
+    returns None like the other receive parsers instead
+    of escaping as TypeError (#337); bytearray and
+    byte-format memoryview parse like bytes."""
+    try:
+        body = _bytes_field("bark body", body)
+    except ValueError:
+        return None
     if len(body) not in (7, 8):
         return None
     (wire,) = struct.unpack_from("<I", body, 0)
@@ -1359,10 +1405,29 @@ def build_party_action(minor: int, object_id: int) -> bytes:
         raise ValueError(
             f"minor must be a named party verb "
             f"{sorted(_PARTY_ACTION_MINORS)}, got {minor!r}")
+    if minor == PARTY_MINOR_LIST:
+        # The list handler reads no body and build_party_list
+        # pins oid 0; a nonzero oid here is a caller naming
+        # a target the verb does not have (#337).
+        if _oid_field("object_id", object_id) != 0:
+            raise ValueError(
+                "party-list carries oid 0, got "
+                f"{object_id!r}")
+        oid = 0
+    else:
+        oid = _target_oid_field("object_id", object_id)
+        if minor == PARTY_MINOR_ACCEPT \
+                and oid == 0x7F000000:
+            # 0x7f000000 is the decline stored-inviter
+            # sentinel (minor 12, no builder); an accept
+            # naming it names neither the inviter nor a
+            # form the accept handler substitutes (#337).
+            raise ValueError(
+                "party accept must name the inviter, not "
+                "the decline sentinel 0x7f000000")
     return build_message(
         0x0E, minor,
-        struct.pack("<I", _oid_field("object_id", object_id))
-        + b"\x00")
+        struct.pack("<I", oid) + b"\x00")
 
 
 def build_party_invite(object_id: int) -> bytes:
@@ -1484,7 +1549,13 @@ def _read_loc_string(body: bytes, pos: int):
     count=0 (distinguishable from a missing name). A
     multi-language string with no language-0 substring is
     ambiguous and raises ValueError, as does any structure
-    that does not validate exactly."""
+    that does not validate exactly. Second pass (#337):
+    duplicate language-0 substrings raise instead of
+    first-wins, and a count=0 string whose ref is a real
+    string-table ref (not 0 / 0xFFFFFFFF, the no-ref forms)
+    returns ref_unresolved True instead of posing as a
+    genuinely empty name. Returns (text, new_pos,
+    decode_lossy, empty, ref_unresolved)."""
     if pos + 4 > len(body):
         raise ValueError("short loc string header")
     (total,) = struct.unpack_from("<I", body, pos)
@@ -1492,7 +1563,7 @@ def _read_loc_string(body: bytes, pos: int):
     if total < 8 or end > len(body):
         raise ValueError("loc string size does not fit")
     p = pos + 4
-    _ref, count = struct.unpack_from("<II", body, p)
+    ref, count = struct.unpack_from("<II", body, p)
     p += 8
     if count > 16:
         raise ValueError("loc string substring count")
@@ -1509,19 +1580,22 @@ def _read_loc_string(body: bytes, pos: int):
     if p != end:
         raise ValueError("loc string has trailing bytes")
     if not subs:
-        return "", end, False, True
-    chosen = None
-    for lang, raw in subs:
-        if lang == 0:
-            chosen = raw
-            break
-    if chosen is None:
-        if len(subs) > 1:
-            raise ValueError(
-                "loc string has no language-0 substring")
+        if ref not in (0, 0xFFFFFFFF):
+            return "", end, False, False, True
+        return "", end, False, True, False
+    lang0 = [raw for lang, raw in subs if lang == 0]
+    if len(lang0) > 1:
+        raise ValueError(
+            "loc string has duplicate language-0 substrings")
+    if lang0:
+        chosen = lang0[0]
+    elif len(subs) > 1:
+        raise ValueError(
+            "loc string has no language-0 substring")
+    else:
         chosen = subs[0][1]
     text, lossy = _decode_lossy(chosen)
-    return text, end, lossy, False
+    return text, end, lossy, False, False
 
 
 # Live-observed full-form tail trailing bytes: 0xd1 in the
@@ -1529,6 +1603,13 @@ def _read_loc_string(body: bytes, pos: int):
 # (test_chat_captured). Anything else is reported
 # unvalidated rather than tail_ok (#315).
 _CHAT_TAIL_BYTES = frozenset((0xD0, 0xD1))
+
+# Speaker positions are area coordinates: the largest area
+# is 32x32 tiles of 10 m, so a coordinate past this bound
+# is not a position a speaker stood at (#337). Generous
+# margin; past it the tail reports position_out_of_range
+# and tail_ok False instead of validating the number.
+_CHAT_POSITION_BOUND = 10000.0
 
 
 def _parse_chat_tail(body: bytes, pos: int):
@@ -1551,7 +1632,14 @@ def _parse_chat_tail(body: bytes, pos: int):
     live-form tail whose trailing byte is not an observed
     value still returns its names/position with tail_ok
     False and trailing_byte_unvalidated True: tail_ok must
-    not claim more validation than was done (#315)."""
+    not claim more validation than was done (#315).
+    Second pass (#337): a missing trailing byte is
+    trailing_byte_missing with tail_ok False (a truncated
+    tail is not a validated one), empty live-form names
+    carry the same empty flags as the LocString form, and
+    a position past _CHAT_POSITION_BOUND is
+    position_out_of_range with tail_ok False in both
+    forms."""
     try:
         p = pos
         x, y, z = struct.unpack_from("<fff", body, p)
@@ -1567,8 +1655,18 @@ def _parse_chat_tail(body: bytes, pos: int):
                     "trailing": body[p:].hex(),
                     "decode_lossy": lossy1 or lossy2,
                     "tail_ok": True}
-            if len(body) - p == 1 \
-                    and body[p] not in _CHAT_TAIL_BYTES:
+            if not name:
+                tail["speaker_name_empty"] = True
+            if not name2:
+                tail["speaker_name2_empty"] = True
+            if any(abs(v) > _CHAT_POSITION_BOUND
+                   for v in (x, y, z)):
+                tail["tail_ok"] = False
+                tail["position_out_of_range"] = True
+            if len(body) - p == 0:
+                tail["tail_ok"] = False
+                tail["trailing_byte_missing"] = True
+            elif body[p] not in _CHAT_TAIL_BYTES:
                 tail["tail_ok"] = False
                 tail["trailing_byte_unvalidated"] = True
             return tail
@@ -1588,8 +1686,10 @@ def _parse_chat_tail(body: bytes, pos: int):
                     not in (0, 1):
                 continue
             p += boolw
-            name, p, lossy1, empty1 = _read_loc_string(body, p)
-            name2, p, lossy2, empty2 = _read_loc_string(body, p)
+            name, p, lossy1, empty1, ref1 = \
+                _read_loc_string(body, p)
+            name2, p, lossy2, empty2, ref2 = \
+                _read_loc_string(body, p)
             if boolw == 1:
                 if body[p] not in (0, 1):
                     continue
@@ -1610,6 +1710,16 @@ def _parse_chat_tail(body: bytes, pos: int):
                 tail["speaker_name_empty"] = True
             if empty2:
                 tail["speaker_name2_empty"] = True
+            if ref1:
+                tail["speaker_name_ref_unresolved"] = True
+                tail["tail_ok"] = False
+            if ref2:
+                tail["speaker_name2_ref_unresolved"] = True
+                tail["tail_ok"] = False
+            if any(abs(v) > _CHAT_POSITION_BOUND
+                   for v in (x, y, z)):
+                tail["tail_ok"] = False
+                tail["position_out_of_range"] = True
             return tail
         except (ValueError, struct.error, IndexError):
             continue
@@ -1637,7 +1747,22 @@ def parse_chat_message(payload: bytes):
     message or is followed by the single trailing zero byte,
     False on any other trailing bytes. Returns None for
     non-chat messages, unknown minors and bodies whose core
-    fields do not parse."""
+    fields do not parse. Second pass (#337): non-bytes
+    input returns None instead of escaping as
+    TypeError/AttributeError (bytearray and byte-format
+    memoryview parse like bytes, matching the bark parser
+    and the #328 family), and speaker identity carries
+    speaker_id_validated: True only when the wire oid
+    passes the bark gate (high bit set, not the bare
+    0x80000000). Sentinel wire oids (0, 0x80000000,
+    OBJECT_INVALID) mint no speaker_id at all; a nonzero
+    oid without the high bit keeps its id flagged
+    unvalidated, and the text witness survives either
+    way."""
+    try:
+        payload = _bytes_field("chat payload", payload)
+    except ValueError:
+        return None
     if len(payload) < 7 or payload[0] != 0x50 \
             or payload[1] != 0x09:
         return None
@@ -1654,6 +1779,7 @@ def parse_chat_message(payload: bytes):
             text, pos, lossy = _read_exo_string(body, 0)
             return {"channel": channel, "minor": minor,
                     "speaker_id": None, "wire_oid": None,
+                    "speaker_id_validated": False,
                     "speaker_name": None,
                     "text": text, "decode_lossy": lossy,
                     "tail_ok": body[pos:] in (b"", b"\x00")}
@@ -1661,8 +1787,15 @@ def parse_chat_message(payload: bytes):
         text, pos, lossy = _read_exo_string(body, 4)
     except (ValueError, struct.error, IndexError):
         return None
+    if wire_oid in (0, 0x80000000, 0xFFFFFFFF):
+        speaker_id = None
+        validated = False
+    else:
+        speaker_id = wire_oid & 0x7FFFFFFF
+        validated = bool(wire_oid & 0x80000000)
     entry = {"channel": channel, "minor": minor,
-             "speaker_id": wire_oid & 0x7FFFFFFF,
+             "speaker_id": speaker_id,
+             "speaker_id_validated": validated,
              "wire_oid": wire_oid,
              "speaker_name": None,
              "text": text, "decode_lossy": lossy}

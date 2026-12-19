@@ -72,11 +72,14 @@ def main():
     for bad in (0x00, 0x23, 0x86, True, "32", 256):
         assert raises(build_dm_targeted, bad, 0), bad
     for ok in (0x20, 0x21, 0x22, 0x28):
-        assert build_dm_targeted(ok, 0)
+        assert build_dm_targeted(ok, 0x7FFFF002)
     for bad in (0, 1, 10, 12, 13, True, "9", 256):
         assert raises(build_party_action, bad, 0), bad
-    for ok in (2, 7, 8, 9, 11):
-        assert build_party_action(ok, 0)
+    # Party-list pins oid 0; targeted party verbs name a
+    # real object (#337).
+    assert build_party_action(2, 0)
+    for ok in (7, 8, 9, 11):
+        assert build_party_action(ok, 0x7FFFF002)
     # build_message major/minor/body already validated (#304);
     # pin it here so the slice stays closed.
     assert raises(build_message, True, 1, b"")
