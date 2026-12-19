@@ -15,7 +15,8 @@ import tempfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..",
                                 "src"))
 
-from nwn_dm_mcp.bridge import BridgeQueue  # noqa: E402
+from nwn_dm_mcp import bridge as bridge_mod  # noqa: E402
+from nwn_dm_mcp.bridge import BridgeError, BridgeQueue  # noqa: E402
 from nwn_dm_mcp.server import TOOLS, ToolError, tool_freeze, tool_give, tool_inspect  # noqa: E402
 
 EXPECTED_COLS = ["id", "created_at", "actor_tag", "action",
@@ -175,6 +176,162 @@ def main():
         assert freeze_params == [None, None, "", "0", "-0",
                                  "30", "1.5", ".5",
                                  "5."], freeze_params
+        # --- #303 residual hardening ---
+        def expect_bridge_error(fn, label):
+            try:
+                fn()
+            except BridgeError:
+                return
+            raise AssertionError(f"{label} did not raise BridgeError")
+
+        # Class 1: private/temporary/non-str DB paths refuse
+        # before connecting (a queued row nobody polls is a
+        # false success).
+        for bad_path in (":memory:", "", "   ", None, 7, b"x.db"):
+            expect_bridge_error(
+                lambda p=bad_path: BridgeQueue(p),
+                f"BridgeQueue({bad_path!r})")
+        # Class 4: pre-existing incompatible queue table refuses
+        # by name at construction, not later on enqueue/row.
+        fd2, wrong = tempfile.mkstemp(suffix=".sqlite3")
+        os.close(fd2)
+        try:
+            wconn = sqlite3.connect(wrong)
+            wconn.execute(
+                "CREATE TABLE bridge_action_queue "
+                "(id INTEGER PRIMARY KEY, action TEXT)")
+            wconn.commit()
+            wconn.close()
+            expect_bridge_error(lambda: BridgeQueue(wrong),
+                                "wrong-schema BridgeQueue")
+            # A view with the queue name is not a queue table.
+            os.unlink(wrong)
+            wconn = sqlite3.connect(wrong)
+            wconn.execute(
+                "CREATE VIEW bridge_action_queue AS SELECT 1 AS id")
+            wconn.commit()
+            wconn.close()
+            expect_bridge_error(lambda: BridgeQueue(wrong),
+                                "view BridgeQueue")
+        finally:
+            if os.path.exists(wrong):
+                os.unlink(wrong)
+        # Class 3: explicit busy timeout for poll-vs-consumer.
+        q2 = BridgeQueue(path)
+        assert q2._conn.execute(
+            "PRAGMA busy_timeout").fetchone()[0] >= 1000
+        # Class 6: writer-side field contract.
+        for label, kwargs in (
+                ("empty action", {"action": ""}),
+                ("blank action", {"action": "  "}),
+                ("non-str action", {"action": 7}),
+                ("None actor", {"action": "jump",
+                                "actor_tag": None}),
+                ("int target", {"action": "jump",
+                                "target_tag": 7}),
+                ("bytes message", {"action": "give",
+                                   "message": b"1"}),
+                ("huge message", {"action": "give",
+                                  "message": "x" * 100000}),
+                ("huge param", {"action": "spawn",
+                                "param": "x" * 100000})):
+            expect_bridge_error(
+                lambda k=kwargs: q2.enqueue(**k), label)
+        # Class 7: row id must be a real in-range int.
+        legal_id = q2.enqueue("inspect", target_tag="door_01")
+        assert q2.row(legal_id)["action"] == "inspect"
+        assert q2.row(0) is None  # in-range miss stays a miss
+        for bad_id in ("1", 1.0, True, None, 2 ** 63,
+                       -(2 ** 63) - 1):
+            expect_bridge_error(lambda i=bad_id: q2.row(i),
+                                f"row({bad_id!r})")
+        # Class 5: failed insert leaves no phantom row on reuse.
+        tconn = sqlite3.connect(path)
+        tconn.execute(
+            "CREATE TRIGGER fail_jump BEFORE INSERT ON "
+            "bridge_action_queue WHEN NEW.action = 'jump' "
+            "BEGIN SELECT RAISE(ABORT, 'nope'); END")
+        tconn.commit()
+        tconn.close()
+        expect_bridge_error(
+            lambda: q2.enqueue("jump", target_tag="wp_entry"),
+            "trigger-aborted enqueue")
+        tconn = sqlite3.connect(path)
+        tconn.execute("DROP TRIGGER fail_jump")
+        tconn.commit()
+        before = tconn.execute(
+            "SELECT COUNT(*) FROM bridge_action_queue "
+            "WHERE action = 'jump'").fetchone()[0]
+        tconn.close()
+        q2.enqueue("jump", target_tag="wp_entry")
+        tconn = sqlite3.connect(path)
+        after = tconn.execute(
+            "SELECT COUNT(*) FROM bridge_action_queue "
+            "WHERE action = 'jump'").fetchone()[0]
+        tconn.close()
+        assert after == before + 1, (before, after)
+        # Class 5: commit failure rolls back (fake connection).
+        class CommitFailConn:
+            def __init__(self):
+                self.rolled_back = False
+
+            def execute(self, *a):
+                class Cur:
+                    lastrowid = 1
+                return Cur()
+
+            def commit(self):
+                raise sqlite3.OperationalError("commit boom")
+
+            def rollback(self):
+                self.rolled_back = True
+
+            def close(self):
+                pass
+        real_conn = q2._conn
+        fake = CommitFailConn()
+        q2._conn = fake
+        expect_bridge_error(lambda: q2.enqueue("jump"),
+                            "commit-failure enqueue")
+        assert fake.rolled_back
+        q2._conn = real_conn
+        # Class 2: row()/close() stay inside BridgeError.
+        q2.close()
+        q2.close()  # idempotent
+        expect_bridge_error(lambda: q2.row(legal_id),
+                            "row after close")
+        expect_bridge_error(lambda: q2.enqueue("jump"),
+                            "enqueue after close")
+        # Class 5: __init__ failure closes the connection.
+        closed = []
+        real_connect = bridge_mod.sqlite3.connect
+
+        class InitFailConn:
+            def execute(self, sql, *a):
+                self._sql = sql
+                return self
+
+            def fetchall(self):
+                # Legal schema, so construction reaches commit.
+                return [(i, name, typ, nn, None, pk)
+                        for i, (name, typ, nn, pk) in enumerate(
+                            bridge_mod._QUEUE_SCHEMA)]
+
+            def commit(self):
+                raise sqlite3.OperationalError("init boom")
+
+            def rollback(self):
+                pass
+
+            def close(self):
+                closed.append(True)
+        bridge_mod.sqlite3.connect = lambda *a, **k: InitFailConn()
+        try:
+            expect_bridge_error(lambda: BridgeQueue(path),
+                                "init commit failure")
+        finally:
+            bridge_mod.sqlite3.connect = real_connect
+        assert closed == [True], closed
         print("bridge row-shape test: PASS "
               f"(5 rows, ids {sorted(ids.values())}, "
               "dm_give validation ok)")
