@@ -183,6 +183,29 @@ def _check_encodable_text(text, what):
             f"(no lone surrogates), got {text!r}") from e
 
 
+def _message_walk(payload: bytes):
+    """Walk a frame payload's messages; return (entries,
+    end_pos). Entries are (offset, dir, major, minor,
+    total_len) in wire order. end_pos is where the walk
+    stopped: len(payload) on a clean end, otherwise the
+    offset of the first message that would not frame
+    (schema-less, truncated, or trailing bytes too short
+    to hold a header). Callers that act on evidence must
+    look at the remainder payload[end_pos:] explicitly -
+    a silent break made clean-end and desync
+    indistinguishable (#343)."""
+    entries = []
+    pos, n = 0, len(payload)
+    while pos + 7 <= n:
+        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
+        if mlen < 6 or pos + 1 + mlen > n:
+            break
+        entries.append((pos, payload[pos], payload[pos + 1],
+                        payload[pos + 2], 1 + mlen))
+        pos += 1 + mlen
+    return entries, pos
+
+
 def iter_message_kinds(payload: bytes):
     """Yield (dir, major, minor) for each message in a frame
     payload. Messages are [dir][major][minor][u32 LE length] +
@@ -191,13 +214,41 @@ def iter_message_kinds(payload: bytes):
     frame can bundle several messages, and the character message
     is not always the first one - checking only the first message
     misses in-world transitions."""
-    pos, n = 0, len(payload)
-    while pos + 7 <= n:
-        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
-        if mlen < 6 or pos + 1 + mlen > n:
-            break
-        yield payload[pos], payload[pos + 1], payload[pos + 2]
-        pos += 1 + mlen
+    entries, _end = _message_walk(payload)
+    for _off, d, maj, mino, _total in entries:
+        yield d, maj, mino
+
+
+# Signatures the dispatch fallback may recover from an
+# unwalked remainder, mapped to their kinds. A hit counts
+# only when the bytes after it frame as a plausible
+# message (length field sane and inside the payload), so
+# signature bytes inside chat text or a name cannot mint
+# evidence (#343).
+_FALLBACK_SIGNATURES = ((b"P\x31\x03", (0x31, 0x03)),
+                        (b"P\x01\x03", (0x01, 0x03)),
+                        (b"P\x36\x02", (0x36, 0x02)))
+
+
+def _fallback_kinds(payload: bytes, start: int):
+    """Kinds recovered from the unwalked remainder
+    payload[start:]: signature hits whose following
+    length field frames a message inside the payload.
+    Walked bytes are never scanned - a parsed message
+    body is payload content, not a header."""
+    found = []
+    n = len(payload)
+    for sig, kind in _FALLBACK_SIGNATURES:
+        pos = payload.find(sig, start)
+        while pos != -1:
+            if pos + 7 <= n:
+                mlen = int.from_bytes(
+                    payload[pos + 3:pos + 7], "little")
+                if 6 <= mlen and pos + 1 + mlen <= n:
+                    found.append(kind)
+                    break
+            pos = payload.find(sig, pos + 1)
+    return found
 
 
 def _iter_buffer_frames(buf: bytes):
@@ -219,6 +270,30 @@ def _iter_buffer_frames(buf: bytes):
     not swallow it. On a framing surprise the un-walked
     remainder is yielded as one last frame with payload
     to the end of the buffer."""
+    for fid, ftype, payload, note in \
+            _iter_buffer_frames_marked(buf):
+        if note != "dropped_tail":
+            yield fid, ftype, payload
+
+
+# Masked frame types this transport knows: data, the
+# compressed-segment family, and control. Anything else
+# at a walk boundary is payload zeros or corruption
+# wearing a header (#343).
+_KNOWN_FRAME_BASES = frozenset((0x08, 0x0A, 0x0E, 0x0F, 0x10))
+
+
+def _iter_buffer_frames_marked(buf: bytes):
+    """_iter_buffer_frames with a per-frame note: None for
+    a clean frame, else one of "truncated" (length field
+    overruns the buffer; payload is the remainder),
+    "zero_length" (a zero-length non-control frame; the
+    walk continues at the next header instead of
+    discarding the rest of the datagram), "unknown_type"
+    (masked type outside the known set), or
+    "dropped_tail" (fid/ftype None, payload is the
+    un-walked remainder the old walk dropped silently).
+    The dispatcher censuses every note (#343)."""
     pos, n = 0, len(buf)
     while pos + 12 <= n and (buf[pos] == 0x4D
                              or buf[pos:pos + 7] == b"\x00" * 7):
@@ -230,12 +305,17 @@ def _iter_buffer_frames(buf: bytes):
             plen = lenf
         fid = int.from_bytes(buf[pos + 3:pos + 5], "big")
         if plen < 0 or pos + 12 + plen > n:
-            yield fid, ftype, buf[pos + 12:]
+            yield fid, ftype, buf[pos + 12:], "truncated"
             return
-        yield fid, ftype, buf[pos + 12:pos + 12 + plen]
+        note = None
+        if (ftype & 0x3F) not in _KNOWN_FRAME_BASES:
+            note = "unknown_type"
+        elif plen == 0 and (ftype & 0x3F) != 0x10:
+            note = "zero_length"
+        yield fid, ftype, buf[pos + 12:pos + 12 + plen], note
         pos += 12 + plen
-        if plen == 0 and (ftype & 0x3F) != 0x10:
-            return
+    if pos < n:
+        yield None, None, buf[pos:], "dropped_tail"
 
 
 def _buffer_frame_ids(buf: bytes):
@@ -1070,6 +1150,23 @@ class NWNSession:
             pass
 
 
+def _empty_dispatch_census():
+    """Per-connection census of dispatch surprises (#343):
+    every frame/message the walk could not cleanly route,
+    counted where status surfaces it instead of vanishing.
+    A witness that cannot distinguish a quiet server from
+    a dropped frame is worth nothing."""
+    return {"truncated_frames": 0, "zero_length_frames": 0,
+            "dropped_tail_bytes": 0,
+            "unknown_frame_types": {},
+            "unrouted_data_frames": {},
+            "message_walk_desyncs": 0,
+            "message_remainder_bytes": 0,
+            "fallback_kinds": 0,
+            "non_magic_buffers": 0,
+            "hold_loop_errors": 0}
+
+
 def _empty_z_census():
     return {"messages": 0, "errors": 0, "orphans": 0,
             "dedup_hits": 0, "swallowed": 0,
@@ -1162,6 +1259,11 @@ class DMSession:
         # the server sends = never arrived in plaintext.
         self.raw_echo_signatures = 0
         self.frame_type_census = {}
+        # Dispatch-surprise census (#343): truncated /
+        # zero-length / unknown-type frames, dropped tails,
+        # message-walk desyncs, fallback recoveries,
+        # unrouted data, hold-loop containment.
+        self.dispatch_census = _empty_dispatch_census()
         # Outbound census (2026-12-12, PR #68 residual):
         # ack lane closed -- last_ack covered the deduped
         # range, 123 ack frames sent, deduped bundles carry
@@ -1463,6 +1565,7 @@ class DMSession:
         self.out_message_census = {}
         self.area_loaded_send_headers = []
         self.z_census = _empty_z_census()
+        self.dispatch_census = _empty_dispatch_census()
         self.ack_frames_sent = 0
         # Cumulative ack bookkeeping is per-connection:
         # the server frame-id space restarts every
@@ -1514,11 +1617,8 @@ class DMSession:
         self._pinned_own_oid = None
         self._select_sent = False
         self._ifo_sent = False
-        self._ifo_confirmed = False
         self._direct_load_sent = False
-        self._3103_seen_at = None
-        self._entry_requested_at = None
-        self._world_traffic_at = None
+        self._reset_entry_evidence()
         self._module_loaded_sent = False
         self._module_loaded_due_at = None
         self._list_received = False
@@ -1843,12 +1943,32 @@ class DMSession:
                     else {},
                 "ctl_examples": list(getattr(
                     self._sess, "z_ctl_examples", []))}
-        for fid, ftype, payload in \
-                _iter_buffer_frames(plain):
+        for fid, ftype, payload, note in \
+                _iter_buffer_frames_marked(plain):
+            if note == "dropped_tail":
+                # Un-walked remainder: censused, never
+                # silently discarded (#343).
+                self.dispatch_census["dropped_tail_bytes"] \
+                    += len(payload)
+                continue
             self.frames_in += 1
             key = f"0x{ftype:02x}"
             self.frame_type_census[key] = \
                 self.frame_type_census.get(key, 0) + 1
+            if note == "truncated":
+                self.dispatch_census["truncated_frames"] += 1
+            elif note == "zero_length":
+                self.dispatch_census[
+                    "zero_length_frames"] += 1
+            elif note == "unknown_type":
+                # Payload zeros or corruption wearing a
+                # header: census only. Its fid must not
+                # advance the cumulative ack and its
+                # payload must not reach the recorders.
+                unk = self.dispatch_census[
+                    "unknown_frame_types"]
+                unk[key] = unk.get(key, 0) + 1
+                continue
             # Cumulative ack bookkeeping: register
             # every frame id in the buffer (datagrams
             # batch frames; compressed traffic arrives
@@ -1862,25 +1982,46 @@ class DMSession:
             # ExamineGui replies among them - were never
             # sent (INTERACT.md pass 9).
             self._note_server_frame(fid)
-            if ftype in (0x0A, 0x4A) \
+            if (ftype & 0x3F) == 0x0A \
+                    and payload[:1] != b"P":
+                # Data-shaped frame we cannot route (empty
+                # or not P-leading): censused by type, so
+                # known non-data and failed routing stay
+                # distinguishable (#343).
+                unr = self.dispatch_census[
+                    "unrouted_data_frames"]
+                unr[key] = unr.get(key, 0) + 1
+            if (ftype & 0x3F) == 0x0A \
                     and payload[:1] == b"P":
-                kinds = {(maj, mino) for d, maj, mino
-                         in iter_message_kinds(payload)
-                         if d == 0x50}
-                if not kinds:
+                entries, walked_end = _message_walk(payload)
+                kinds = [(maj, mino)
+                         for _off, d, maj, mino, _total
+                         in entries if d == 0x50]
+                fallback = []
+                if walked_end < len(payload):
                     # The walk desynced (a schema-less
-                    # message in the bundle): fall back to
-                    # scanning for the signatures we
-                    # act on - (36, 02) included: an echo
-                    # behind a schema-less message is
-                    # still the stream-start witness
-                    # (2026-12-12 limbo pin).
-                    if b"P\x31\x03" in payload:
-                        kinds.add((0x31, 0x03))
-                    if b"P\x01\x03" in payload:
-                        kinds.add((0x01, 0x03))
-                    if b"P\x36\x02" in payload:
-                        kinds.add((0x36, 0x02))
+                    # message in the bundle): recover the
+                    # signatures we act on from the
+                    # unwalked remainder only - (36, 02)
+                    # included: an echo behind a
+                    # schema-less message is still the
+                    # stream-start witness (2026-12-12
+                    # limbo pin). This runs whenever a
+                    # remainder exists, not only when the
+                    # walk found nothing: a valid first
+                    # message used to mask everything
+                    # behind the desync (#343). Walked
+                    # bytes are never scanned, so chat
+                    # text cannot mint evidence.
+                    self.dispatch_census[
+                        "message_walk_desyncs"] += 1
+                    self.dispatch_census[
+                        "message_remainder_bytes"] += \
+                        len(payload) - walked_end
+                    fallback = _fallback_kinds(
+                        payload, walked_end)
+                    self.dispatch_census["fallback_kinds"] \
+                        += len(fallback)
                 # A (31, 03) only confirms THIS session's
                 # entry when the session actually asked to
                 # enter (select/IFO or a direct load). The
@@ -1905,8 +2046,9 @@ class DMSession:
                 # roster (which names the pushed
                 # characters) tells our own push from a
                 # lobby neighbour's.
-                self._note_kinds(kinds)
-                if (0x01, 0x03) in kinds:
+                self._note_kinds(kinds, fallback)
+                if (0x01, 0x03) in kinds \
+                        or (0x01, 0x03) in fallback:
                     self.server_status_at = time.time()
                 self._handle_data_payload(payload)
             # 0x50 is control|0x40, the reliable-window
@@ -1916,6 +2058,14 @@ class DMSession:
             if (ftype & 0x3F) == 0x10:
                 control_seen = True
         return control_seen
+
+    def _note_hold_loop_error(self, where, exc):
+        """Record a contained hold-loop failure (#343):
+        census + last_error, seat stays connected."""
+        self.dispatch_census["hold_loop_errors"] += 1
+        self.last_error = (f"hold loop {where}: "
+                           f"{type(exc).__name__}: {exc}")
+        traceback.print_exc()
 
     def _hold_loop(self):
         sess = self._sess
@@ -1930,9 +2080,16 @@ class DMSession:
                 except queue.Empty:
                     text = None
                 if text is not None:
-                    last_send = self._send_data(
-                        0x4A, self._build_chat(text))
-                    self.chats_sent += 1
+                    # Per-message containment (#343): a
+                    # chat build/send failure records and
+                    # censuses, it does not kill the seat.
+                    try:
+                        last_send = self._send_data(
+                            0x4A, self._build_chat(text))
+                        self.chats_sent += 1
+                    except Exception as e:
+                        self._note_hold_loop_error(
+                            "chat send", e)
                 # Outbound raw messages queued by request_roster()
                 try:
                     raw = self._raw_queue.get_nowait()
@@ -1952,9 +2109,24 @@ class DMSession:
                         break
                     continue
                 if not plain or plain[0] != 0x4D:
+                    # Censused, not silently dropped: a
+                    # non-magic buffer is either corruption
+                    # or a shape dispatch does not know,
+                    # and status must say which count it
+                    # reached (#343).
+                    if plain:
+                        self.dispatch_census[
+                            "non_magic_buffers"] += 1
                     continue
-                if self._dispatch_buffer(plain):
-                    last_send = self._send_control()
+                # Per-buffer containment (#343): one
+                # recorder raising on a malformed payload
+                # skips that buffer; the seat stays
+                # connected and the next buffer dispatches.
+                try:
+                    if self._dispatch_buffer(plain):
+                        last_send = self._send_control()
+                except Exception as e:
+                    self._note_hold_loop_error("dispatch", e)
         except Exception as e:
             # A hold-loop exception used to drop the seat silently
             # (state flipped to disconnected, no reason anywhere).
@@ -1998,6 +2170,18 @@ class DMSession:
         return (self._ifo_sent or self._direct_load_sent
                 or self._select_sent)
 
+    def _reset_entry_evidence(self):
+        """Clear the per-connection entry evidence latches.
+        server_status_at belongs here too (#343): it was
+        initialised once and survived reconnect, so a
+        reconnected seat reported the previous connection
+        status time as its own."""
+        self._ifo_confirmed = False
+        self._3103_seen_at = None
+        self._entry_requested_at = None
+        self._world_traffic_at = None
+        self.server_status_at = None
+
     def _mark_entry_requested(self):
         """Stamp the first entry request and re-evaluate the
         latched detection evidence against it."""
@@ -2005,23 +2189,29 @@ class DMSession:
             self._entry_requested_at = time.time()
         self._maybe_mark_in_world()
 
-    def _note_kinds(self, kinds):
+    def _note_kinds(self, kinds, fallback_kinds=()):
         """Latch in-world detection evidence from one DATA
         payload's message kinds, then re-evaluate. Called on
         the hold thread before _handle_data_payload records
-        the payload's contents."""
+        the payload's contents. `kinds` are walked kinds in
+        wire order; `fallback_kinds` were recovered from an
+        unwalked remainder by signature scan - they may
+        latch the (31, 03) sighting (the limbo shape) but
+        never feed the world-traffic leg, or one
+        payload-embedded byte run could supply both
+        in-world evidence legs (#343)."""
         now = time.time()
-        if (0x31, 0x03) in kinds and self._3103_seen_at is None:
+        if self._3103_seen_at is None and (
+                (0x31, 0x03) in kinds
+                or (0x31, 0x03) in fallback_kinds):
             self._3103_seen_at = now
-        # World traffic: kinds the pre-world phase never
-        # produces (the area/object stream, proximity chat,
-        # script traffic). (31, 03) is judged by its own
-        # rules below, and a bare server tell can reach a
-        # lobby session, so neither counts here.
+        # World traffic: allowlisted majors only (the
+        # area/object stream, chat, script traffic). Any
+        # unknown framed kind used to latch this leg, so
+        # one garbage header after an entry request flipped
+        # the seat in-world with no area ever flowing.
         if self._world_traffic_at is None and any(
-                k not in _PRE_WORLD_KINDS
-                and k not in ((0x31, 0x03), (0x09, 0x05))
-                for k in kinds):
+                _is_world_traffic(k) for k in kinds):
             self._world_traffic_at = now
         self._maybe_mark_in_world()
 
@@ -3035,9 +3225,19 @@ class DMSession:
         self._record_object_stream(payload)
         # The entry confirmation is a bare 3-byte message
         # (no length field), which the message walker cannot
-        # frame; match its signature directly.
-        if self._ifo_sent and b"P\x02\x10" in payload:
-            self._ifo_confirmed = True
+        # frame; match its signature only at a message
+        # boundary (payload start or the end of a walked
+        # message), so the same bytes inside chat text or a
+        # name cannot mint the confirmation (#343).
+        if self._ifo_sent and not self._ifo_confirmed:
+            entries, walked_end = _message_walk(payload)
+            boundaries = {0, walked_end}
+            boundaries.update(off + total
+                              for off, _d, _maj, _mino, total
+                              in entries)
+            if any(payload[pos:pos + 3] == b"P\x02\x10"
+                   for pos in boundaries):
+                self._ifo_confirmed = True
         for off, d, maj, mino, total in _walk_messages(payload):
             if d != 0x50:
                 continue
@@ -3239,6 +3439,20 @@ class DMSession:
                     self.raw_echo_signatures,
                 "frame_type_census":
                     dict(self.frame_type_census),
+                # Dispatch surprises (#343) + outbound
+                # queue depth: the hold loop drains one
+                # queued message per iteration, so a
+                # growing backlog must be visible here
+                # instead of silent.
+                "dispatch_census": {
+                    k: (dict(v) if isinstance(v, dict)
+                        else v)
+                    for k, v in
+                    self.dispatch_census.items()},
+                "chat_queue_depth":
+                    self._chat_queue.qsize(),
+                "raw_queue_depth":
+                    self._raw_queue.qsize(),
                 "out_frame_type_census":
                     dict(self.out_frame_type_census),
                 "out_message_census":
@@ -3356,14 +3570,8 @@ def _walk_messages(payload: bytes):
     """Yield (offset, dir, major, minor, total_len) per message
     in a frame payload (same framing rule as
     iter_message_kinds, with offsets)."""
-    pos, n = 0, len(payload)
-    while pos + 7 <= n:
-        mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
-        if mlen < 6 or pos + 1 + mlen > n:
-            break
-        yield pos, payload[pos], payload[pos + 1], payload[pos + 2], \
-            1 + mlen
-        pos += 1 + mlen
+    entries, _end = _message_walk(payload)
+    yield from entries
 
 
 # Message kinds a player session can see before entering the
@@ -3372,6 +3580,29 @@ def _walk_messages(payload: bytes):
 # (44, 2) an active module broadcasts to connected sessions.
 _PRE_WORLD_KINDS = {(0x01, 0x03), (0x11, 0x02), (0x03, 0x03),
                     (0x0A, 0x03), (0x2C, 0x02)}
+
+# Majors whose traffic only flows once a character is in
+# the world: area (4), object stream (5), store (7), chat
+# (9), inventory/script (12), party (14), server text
+# (18), dialog (20), quickchat (22), container (25),
+# examine (27), levelup (29), barter (35). The
+# world-traffic evidence leg accepts ONLY these (#343):
+# the old any-unknown-kind rule let one garbage-but-framed
+# header flip a seat in-world, and the echo housekeeping
+# major (54) flows in entry limbo, so it is not world
+# proof either. Unknown kinds are census-only.
+_WORLD_TRAFFIC_MAJORS = frozenset(
+    (0x04, 0x05, 0x07, 0x09, 0x0C, 0x0E, 0x12, 0x14, 0x16,
+     0x19, 0x1B, 0x1D, 0x23))
+
+
+def _is_world_traffic(kind) -> bool:
+    """Does this walked (major, minor) kind prove world
+    traffic? (31, 03) is judged by its own rules and a
+    bare server tell (9, 5) can reach a lobby session, so
+    neither counts here."""
+    return kind[0] in _WORLD_TRAFFIC_MAJORS \
+        and kind not in ((0x31, 0x03), (0x09, 0x05))
 
 
 class PlayerSession(DMSession):
@@ -6048,10 +6279,13 @@ class PlayerSession(DMSession):
                 elif chars:
                     self._maybe_select()
             elif self._ifo_sent \
-                    and (maj, mino) not in _PRE_WORLD_KINDS \
+                    and _is_world_traffic((maj, mino)) \
                     and not self._in_world_evt.is_set():
                 # World data the pre-world phase never produces:
                 # the area/object stream after entering.
+                # Allowlisted majors only (#343): an unknown
+                # framed kind, or echo housekeeping, is not
+                # proof the character entered.
                 self.in_world_at = time.time()
                 with self._state_lock:
                     self.state = "in-world"
