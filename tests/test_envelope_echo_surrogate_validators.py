@@ -71,8 +71,16 @@ def test_initialize_version():
             "params": {"protocolVersion": bad}}))
         assert resp["result"]["protocolVersion"] == \
             server.PROTOCOL_VERSION, resp
-    # Legal versions echo exactly as before.
-    for good in ("2025-03-26", "2099-01-01" + ASTRAL):
+    # Known versions echo exactly; unknown revisions
+    # (astral-bearing included) negotiate down to ours
+    # instead of echoing (#351).
+    resp = wire_clean(server._handle({
+        "jsonrpc": "2.0", "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2099-01-01" + ASTRAL}}))
+    assert resp["result"]["protocolVersion"] == \
+        server.PROTOCOL_VERSION, resp
+    for good in ("2025-03-26", "2024-11-05"):
         resp = wire_clean(server._handle({
             "jsonrpc": "2.0", "id": 1,
             "method": "initialize",
