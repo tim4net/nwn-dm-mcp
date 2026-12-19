@@ -4048,7 +4048,7 @@ def tool_player_door_state(args):
         0, 0xFFFF)
     try:
         CTX.player.change_door_state(oid, animation)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         "ChangeDoorState sent on the player session "
