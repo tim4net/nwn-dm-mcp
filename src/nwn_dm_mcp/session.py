@@ -2267,8 +2267,12 @@ class DMSession:
                              "speaker_name": None,
                              "text": None,
                              "voice_id": bark["voice_id"],
+                             "out_of_table":
+                                 bark["out_of_table"],
                              "tail_byte":
-                                 bark["tail_byte"]}
+                                 bark["tail_byte"],
+                             "tail_byte_validated":
+                                 bark["tail_byte_validated"]}
                     if "trailing_byte" in bark:
                         entry["trailing_byte"] = \
                             bark["trailing_byte"]

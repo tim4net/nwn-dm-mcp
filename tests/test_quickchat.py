@@ -46,10 +46,12 @@ def main():
     (word,) = struct.unpack_from("<H", m, 7)
     assert word == 34 and m[9] == 0x00, m.hex()
 
-    # boundary ids build; WORD guard raises, never masks
+    # boundary ids build; the sourced 0..48 bound is
+    # enforced in the builder itself (#315), never masks
     assert build_player_quickchat(0)[7:9] == b"\x00\x00"
     assert build_player_quickchat(48)[7] == 48
-    assert build_player_quickchat(65535)[7:9] == b"\xff\xff"
+    assert raises(build_player_quickchat, 49)
+    assert raises(build_player_quickchat, 65535)
     assert raises(build_player_quickchat, -1)
     assert raises(build_player_quickchat, 65536)
     assert raises(build_player_quickchat, True)
@@ -87,7 +89,8 @@ def main():
         "e64d00802a0061")) == {
             "speaker_id": 0x4DE6,
             "wire_oid": 0x80004DE6,
-            "voice_id": 42, "tail_byte": 0x61}
+            "voice_id": 42, "out_of_table": False,
+            "tail_byte": 0x61, "tail_byte_validated": True}
     assert parse_quickchat_bark(bytes.fromhex(
         "e84d0080240063"))["voice_id"] == 36
     assert parse_quickchat_bark(bytes.fromhex(
@@ -98,8 +101,12 @@ def main():
         "e64d00802a00")) is None
     assert parse_quickchat_bark(bytes.fromhex(
         "e64d00002a0061")) is None
-    assert parse_quickchat_bark(bytes.fromhex(
-        "e64d0080310061")) is None
+    # Out-of-table voice id on a bark-shaped frame is
+    # flagged, not conflated with garbage (#315).
+    bark = parse_quickchat_bark(bytes.fromhex(
+        "e64d0080310061"))
+    assert bark["voice_id"] == 49, bark
+    assert bark["out_of_table"] is True, bark
     # 8-byte trailing-byte variant decodes, byte retained
     # undecoded (Glimmer wart on PR #153, 2026-12-16);
     # 9 bytes still refuses, guards still apply at 8.
@@ -107,7 +114,8 @@ def main():
         "e64d00802a006100")) == {
             "speaker_id": 0x4DE6,
             "wire_oid": 0x80004DE6,
-            "voice_id": 42, "tail_byte": 0x61,
+            "voice_id": 42, "out_of_table": False,
+            "tail_byte": 0x61, "tail_byte_validated": True,
             "trailing_byte": 0x00}
     assert parse_quickchat_bark(bytes.fromhex(
         "e64d00802a0061ff"))["trailing_byte"] == 0xFF
@@ -115,8 +123,10 @@ def main():
         "e64d00802a00610000")) is None
     assert parse_quickchat_bark(bytes.fromhex(
         "e64d00002a006100")) is None
-    assert parse_quickchat_bark(bytes.fromhex(
-        "e64d008031006100")) is None
+    bark = parse_quickchat_bark(bytes.fromhex(
+        "e64d008031006100"))
+    assert bark["out_of_table"] is True, bark
+    assert bark["trailing_byte"] == 0x00, bark
 
     # Session: a (22, 0) broadcast lands in the chat
     # ring as channel quickchat naming speaker + voice,
