@@ -25,14 +25,23 @@ mutation: an out-of-range spell/feat/set value is refused
 instead of truncating silently on readback, --set only touches
 inline integer scalars, and a feat add that cannot land in both
 the root and level FeatLists refuses instead of half-adding.
+Residual hardening (#294): shared root/level list fields and
+shared --set targets refuse, half-added feats are completed
+rather than duplicated, Feat/spec entries are type-strict and
+duplicate-checked, dangling struct/field-data references refuse
+at load, the output is semantically verified against the
+builder state, and the write is atomic with input-clobber
+refusal.
 
 Usage:
     python3 gff_rebuild.py <in.bic> <out.bic> \
         [--spec SPELL:FLAGS:CASTER_LEVEL ...] \
         [--feat ID ...] [--set LABEL=VALUE ...]
 """
+import os
 import struct
 import sys
+import tempfile
 
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from gff_dump import GFF, HEADER, STRUCT, FIELD, TYPE_NAMES  # noqa: E402
@@ -87,6 +96,28 @@ class Rebuilder:
                 raise ValueError(
                     "field %d references label %d, past the %d "
                     "labels present" % (fi, li, g.label_count))
+        # Dangling references must not pass through verbatim:
+        # type-14 slots are struct indices, and types whose
+        # payload lives in the field-data block (6/7/9 scalars,
+        # 10-13 variable) carry offsets into it. The gff_dump
+        # accessors bounds-check each payload shape.
+        for fi, (t, _li, doo) in enumerate(g.fields):
+            if t == 14:
+                if doo >= g.struct_count:
+                    raise ValueError(
+                        "field %d references struct %d, past the "
+                        "%d structs present"
+                        % (fi, doo, g.struct_count))
+            elif t in (6, 7, 9):
+                g.scalar_value(t, doo)
+            elif t == 10:
+                g.string_value(doo)
+            elif t == 11:
+                g.resref_value(doo)
+            elif t == 12:
+                g.locstring_value(doo)
+            elif t == 13:
+                g.void_value(doo)
         self.file_type, self.file_version = g.file_type, g.file_version
         self.labels = list(g.labels)
         self.structs = [[t, g.struct_field_indices(i)]
@@ -118,8 +149,15 @@ class Rebuilder:
         return len(self.structs) - 1
 
     def root_fields(self):
-        return {self.labels[self.fields[i][1]]: i
-                for i in self.structs[0][1]}
+        out = {}
+        for i in self.structs[0][1]:
+            label = self.labels[self.fields[i][1]]
+            if label in out:
+                raise ValueError(
+                    "root has duplicate fields labelled %r; "
+                    "refusing to guess which one" % (label,))
+            out[label] = i
+        return out
 
     def root_field(self, label):
         """The single root field index for label; refuse missing
@@ -153,6 +191,13 @@ class Rebuilder:
                     label, TYPE_NAMES.get(ftype, ftype)))
         lo, hi = INT_RANGES[ftype]
         _check_int(label, value, lo, hi)
+        shared = [si for si in range(1, len(self.structs))
+                  if fi in self.structs[si][1]]
+        if shared:
+            raise ValueError(
+                "%s field %d is also referenced by non-root "
+                "struct(s) %s; a root-only set would patch "
+                "them too" % (label, fi, shared))
         self.fields[fi][2] = value & 0xFFFFFFFF
 
     def add_spec_ability(self, spell, flags, caster_level):
@@ -163,6 +208,12 @@ class Rebuilder:
         if any(self.labels[self.fields[i][1]] == "SpecAbilityList"
                for i in self.structs[0][1]):
             existing = self._list_field("SpecAbilityList")
+            if (spell, flags, caster_level) in \
+                    self._spec_triples(existing):
+                raise ValueError(
+                    "spec ability %d:%d:%d already in "
+                    "SpecAbilityList; refusing a duplicate"
+                    % (spell, flags, caster_level))
         f1 = self.add_field(2, "Spell", spell)
         f2 = self.add_field(0, "SpellFlags", flags)
         f3 = self.add_field(0, "SpellCasterLevel", caster_level)
@@ -175,12 +226,35 @@ class Rebuilder:
             self.structs[0][1].append(lf)
         return s
 
+    def _spec_triples(self, list_fi):
+        want = (("Spell", 2), ("SpellFlags", 0),
+                ("SpellCasterLevel", 0))
+        triples = []
+        for s in self.lists[list_fi]:
+            vals = []
+            for label, ftype in want:
+                hits = [fi for fi in self.structs[s][1]
+                        if self.labels[self.fields[fi][1]] == label]
+                if len(hits) != 1 or \
+                        self.fields[hits[0]][0] != ftype:
+                    raise ValueError(
+                        "SpecAbilityList struct %d must carry "
+                        "exactly one %s field of type %s"
+                        % (s, label, TYPE_NAMES[ftype]))
+                vals.append(self.fields[hits[0]][2])
+            triples.append(tuple(vals))
+        return triples
+
     def _feat_ids(self, list_fi):
         ids = []
         for s in self.lists[list_fi]:
-            for fi in self.structs[s][1]:
-                if self.labels[self.fields[fi][1]] == "Feat":
-                    ids.append(self.fields[fi][2] & 0xFFFF)
+            hits = [fi for fi in self.structs[s][1]
+                    if self.labels[self.fields[fi][1]] == "Feat"]
+            if len(hits) != 1 or self.fields[hits[0]][0] != 2:
+                raise ValueError(
+                    "FeatList struct %d must carry exactly one "
+                    "Feat field of type WORD" % s)
+            ids.append(self.fields[hits[0]][2])
         return ids
 
     def add_feat(self, feat):
@@ -200,15 +274,27 @@ class Rebuilder:
                 "first LvlStatList struct has %d FeatList "
                 "fields, expected 1" % len(lvl_hits))
         lvl_feat_list = self._list_field("FeatList", lvl_hits[0])
-        if feat in self._feat_ids(root_list):
-            raise ValueError("feat %d already in root FeatList"
-                             % feat)
+        if len({root_list, lvl_list, lvl_feat_list}) != 3:
+            raise ValueError(
+                "root FeatList, LvlStatList and level FeatList "
+                "must be distinct fields (got %d, %d, %d); a "
+                "shared field would land the feat twice in one "
+                "list" % (root_list, lvl_list, lvl_feat_list))
+        in_root = feat in self._feat_ids(root_list)
+        in_lvl = feat in self._feat_ids(lvl_feat_list)
+        if in_root and in_lvl:
+            raise ValueError(
+                "feat %d already in both root and level "
+                "FeatLists" % feat)
 
         def feat_struct():
             f = self.add_field(2, "Feat", feat)
             return self.add_struct(1, [f])
-        self.lists[root_list].append(feat_struct())
-        self.lists[lvl_feat_list].append(feat_struct())
+        # Complete a half-added feat: add only where missing.
+        if not in_root:
+            self.lists[root_list].append(feat_struct())
+        if not in_lvl:
+            self.lists[lvl_feat_list].append(feat_struct())
 
     def build(self):
         field_indices = []
@@ -259,6 +345,36 @@ class Rebuilder:
             out += struct.pack("<I", v)
         return bytes(out)
 
+    def verify_output(self, out):
+        """Re-parse built bytes and compare semantically
+        against this builder state; a bare re-parse would pass
+        output that dropped or altered a record."""
+        other = Rebuilder(out)
+        problems = []
+        if (other.file_type, other.file_version) != \
+                (self.file_type, self.file_version):
+            problems.append("file type/version")
+        if other.labels != self.labels:
+            problems.append("labels")
+        if other.structs != self.structs:
+            problems.append("structs")
+        if other.field_data != self.field_data:
+            problems.append("field-data")
+        if other.lists != self.lists:
+            problems.append("lists")
+        # List fields carry a recomputed offset in the output;
+        # their membership is compared via lists above.
+        mine = [[t, li, 0 if t == 15 else doo]
+                for t, li, doo in self.fields]
+        theirs = [[t, li, 0 if t == 15 else doo]
+                  for t, li, doo in other.fields]
+        if theirs != mine:
+            problems.append("fields")
+        if problems:
+            raise ValueError(
+                "verify re-parse mismatch: %s"
+                % ", ".join(problems))
+
 
 def _usage():
     print("usage: gff_rebuild.py <in.bic> <out.bic> "
@@ -271,6 +387,16 @@ def _usage():
 def main(argv):
     if len(argv) < 3:
         return _usage()
+    same = os.path.realpath(argv[2]) == os.path.realpath(argv[1])
+    if not same and os.path.exists(argv[2]):
+        try:
+            same = os.path.samefile(argv[2], argv[1])
+        except OSError:
+            same = False
+    if same:
+        print("gff_rebuild: output %s is the input file; "
+              "refusing to clobber it" % argv[2], file=sys.stderr)
+        return 1
     try:
         with open(argv[1], "rb") as fh:
             data = fh.read()
@@ -320,9 +446,25 @@ def main(argv):
             return 1
     try:
         out = rb.build()
-        Rebuilder(out)  # verify re-parse, labels and lists included
-        with open(argv[2], "wb") as fh:
-            fh.write(out)
+        rb.verify_output(out)
+        # Atomic: temp file in the target directory, fsync,
+        # replace. A failed write leaves any prior output intact.
+        target_dir = os.path.dirname(
+            os.path.abspath(argv[2]))
+        fd, tmp = tempfile.mkstemp(dir=target_dir,
+                                   prefix=".gff_rebuild-")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(out)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, argv[2])
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except (OSError, ValueError, struct.error) as exc:
         print("gff_rebuild: %s" % exc, file=sys.stderr)
         return 1
