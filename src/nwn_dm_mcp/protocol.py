@@ -4056,17 +4056,53 @@ EXAMINE_REPLY_KINDS = {
 }
 
 
-def _scan_exo_strings(body: bytes, base: int = 0):
+def _bytes_like(value):
+    """Shared bytes-like guard for the examine/feedback/
+    area slice (#333): bytes/bytearray/memoryview become
+    bytes, anything else is None so the parsers keep
+    their documented None refusal instead of dying on
+    .hex()/struct with a str/int/list body."""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    return None
+
+
+def _capped_hex(data: bytes, cap: int = 1024):
+    """Hex for a raw/payload field, capped (#333): returns
+    (hex, truncated). An alien body must not hex-dump
+    whole into logs/results."""
+    if len(data) <= cap:
+        return data.hex(), False
+    return data[:cap].hex(), True
+
+
+def _scan_exo_strings(body: bytes, base: int = 0,
+                      start: int = 0):
     """Scan a body for CExoString-shaped fields (u32 LE
     length + that many bytes of printable text). Returns
     [(offset, text)] with offsets relative to the body.
     Tolerant by design: a candidate must be fully in
-    bounds and decode as printable ASCII/UTF-8."""
+    bounds and decode as printable ASCII/UTF-8.
+
+    HEURISTIC (#333): every offset from `start` is tried,
+    so a plausible length inside binary fields can mint
+    a string; callers mark the result heuristic and pass
+    start=4 so the leading target oid cannot mint the
+    first string. The 4096 cap matches the panel reader
+    (a >512 description was invisible to the scan while
+    the creature panel read it). Empty strings are
+    omitted by explicit decision: zero length words are
+    everywhere in binary tails, so an empty field is
+    only trustworthy where a pinned layout reads it
+    (the creature panel names)."""
+    body = _bytes_like(body)
+    if body is None:
+        return []
     found = []
-    pos = 0
+    pos = start
     while pos + 4 <= len(body):
         ln = int.from_bytes(body[pos:pos + 4], "little")
-        if 0 < ln <= 512 and pos + 4 + ln <= len(body):
+        if 0 < ln <= 4096 and pos + 4 + ln <= len(body):
             raw = body[pos + 4:pos + 4 + ln]
             try:
                 text = raw.decode("utf-8")
@@ -4088,7 +4124,12 @@ def _read_panel_exo_string(body: bytes, pos: int):
     implausible, or the bytes are not UTF-8 text. Named
     apart from the chat parser's _read_exo_string (which
     raises ValueError) so the two contracts cannot shadow
-    each other."""
+    each other. Control characters (bar CR/LF/TAB) refuse:
+    a panel string carrying them is alien, not text."""
+    body = _bytes_like(body)
+    if body is None or not isinstance(pos, int) \
+            or isinstance(pos, bool) or pos < 0:
+        return None, pos
     if pos + 4 > len(body):
         return None, pos
     (n,) = struct.unpack("<I", body[pos:pos + 4])
@@ -4098,7 +4139,26 @@ def _read_panel_exo_string(body: bytes, pos: int):
         text = body[pos + 4:pos + 4 + n].decode("utf-8")
     except UnicodeDecodeError:
         return None, pos
+    if not all(c.isprintable() or c in "\r\n\t"
+               for c in text):
+        return None, pos
     return text, pos + 4 + n
+
+
+def _resref_field(field: bytes, allow_empty: bool = False):
+    """Validate a fixed 16-byte CResRef field (#333):
+    [a-z0-9_] only, and every byte after the first NUL
+    must be NUL (garbage after the terminator is alien,
+    not padding). Returns the resref str or None."""
+    head, sep, rest = field.partition(b"\x00")
+    if sep and any(rest):
+        return None
+    if not head and not allow_empty:
+        return None
+    if any(not (0x61 <= b <= 0x7A or 0x30 <= b <= 0x39
+                or b == 0x5F) for b in head):
+        return None
+    return head.decode("ascii")
 
 
 def parse_examine_creature_panel(body: bytes):
@@ -4128,10 +4188,15 @@ def parse_examine_creature_panel(body: bytes):
     byte past the panel fields (the CNWMessage trailing
     byte, 0x86 in the fixture); it is returned as
     "trailing" when exactly one byte is left, and any
-    further leftover is "extra" hex. Returns None when
-    the body is too short for the fixed prefix or a
-    string field fails."""
-    if len(body) < 4:
+    further leftover is capped "extra_hex" (#333).
+    Returns None when the body is too short for the
+    fixed prefix, a string field fails, the marker is
+    neither known value (0xFFFE panel / 0xFFFF roster),
+    the portrait is not a clean resref field, or the
+    tail f32 is non-finite. A tail under 12 bytes is
+    flagged tail_incomplete, never silent success."""
+    body = _bytes_like(body)
+    if body is None or len(body) < 4:
         return None
     pos = 0
     (target_oid,) = struct.unpack("<I", body[pos:pos + 4])
@@ -4149,8 +4214,12 @@ def parse_examine_creature_panel(body: bytes):
         return None
     (marker,) = struct.unpack("<H", body[pos:pos + 2])
     pos += 2
-    portrait = body[pos:pos + 16].split(b"\x00")[0].decode(
-        "ascii", errors="replace")
+    if marker not in (0xFFFE, 0xFFFF):
+        return None
+    portrait = _resref_field(body[pos:pos + 16],
+                             allow_empty=True)
+    if portrait is None:
+        return None
     pos += 16
     out = {
         "target_oid": target_oid,
@@ -4164,8 +4233,9 @@ def parse_examine_creature_panel(body: bytes):
     rest = body[pos:]
     if len(rest) < 12:
         # Short body: the panel tail is incomplete; keep
-        # what is there, unparsed.
+        # what is there, unparsed, and say so (#333).
         out["tail_hex"] = rest.hex()
+        out["tail_incomplete"] = True
         return out
     raw = rest[:12]
     out["tail_hex"] = raw.hex()
@@ -4177,6 +4247,8 @@ def parse_examine_creature_panel(body: bytes):
     # (31, 03) roster tail reads) is recorded in
     # INTERACT.md pass 13.
     (f32,) = struct.unpack("<f", raw[2:6])
+    if not math.isfinite(f32):
+        return None
     out["tail_fields"] = {
         "u8_0": raw[0],
         "u8_1": raw[1],
@@ -4189,7 +4261,11 @@ def parse_examine_creature_panel(body: bytes):
     if len(leftover) == 1:
         out["trailing"] = leftover[0]
     elif leftover:
-        out["extra_hex"] = leftover.hex()
+        extra_hex, truncated = _capped_hex(leftover, 64)
+        out["extra_hex"] = extra_hex
+        if truncated:
+            out["extra_len"] = len(leftover)
+            out["extra_truncated"] = True
     return out
 
 
@@ -4208,14 +4284,24 @@ def parse_examine_item_panel(body: bytes):
     vs post-roll strings diff is the readable signal
     (examine_witnessed computes it). Strings carry
     their body offsets so the first live ItemData
-    capture can pin fields against them. Returns None
-    when the body is too short for the target oid."""
-    if len(body) < 4:
+    capture can pin fields against them, and are marked
+    heuristic (the scan tries every offset; #333).
+    Returns None when the body cannot hold the target
+    oid plus one string field, or no string scans: a
+    4-byte stub must not mint a panel the identify
+    witness can diff. The scan starts at offset 4 so
+    the oid bytes cannot mint the first string."""
+    body = _bytes_like(body)
+    if body is None or len(body) < 9:
+        return None
+    strings = _scan_exo_strings(body, start=4)
+    if not strings:
         return None
     return {
         "target_oid": int.from_bytes(body[0:4], "little"),
         "strings": [{"offset": off, "text": text}
-                    for off, text in _scan_exo_strings(body)],
+                    for off, text in strings],
+        "strings_heuristic": True,
         "identified_state": "undecoded",
         "body_len": len(body),
     }
@@ -4230,32 +4316,52 @@ def parse_examine_reply(payload: bytes):
     then per-type fields (INTERACT.md); the per-type
     layouts are decoded as far as the fixtures pin them -
     the target oid and every CExoString-shaped field are
-    extracted, the remainder stays available as raw hex,
-    the creature (0x03) form additionally carries a
-    "panel" dict from parse_examine_creature_panel, and
-    the item (0x02) form a "panel" dict from
-    parse_examine_item_panel (#105: strings are the
-    identify witness, no flag offset is pinned).
-    Returns None for a non-examine payload."""
-    if len(payload) < 7 or payload[1] != 0x1B:
+    extracted, the remainder stays available as capped
+    raw hex, the creature (0x03) form additionally
+    carries a "panel" dict from
+    parse_examine_creature_panel, and the item (0x02)
+    form a "panel" dict from parse_examine_item_panel
+    (#105: strings are the identify witness, no flag
+    offset is pinned). A refused panel is explicit:
+    panel=None plus panel_refused, never a silently
+    omitted key (#333). Strings are heuristic (scan).
+    Returns None for a non-examine payload: wrong
+    direction byte (server-to-client is 0x50), wrong
+    major, unknown minor, a header length field that
+    does not match the payload, or a body too short
+    for the target oid."""
+    payload = _bytes_like(payload)
+    if payload is None or len(payload) < 7 \
+            or payload[0] != 0x50 or payload[1] != 0x1B:
         return None
     minor = payload[2]
     kind = EXAMINE_REPLY_KINDS.get(minor)
     if kind is None:
         return None
+    if int.from_bytes(payload[3:7], "little") \
+            != len(payload) - 1:
+        return None
     body = payload[7:]
-    out = {"minor": minor, "kind": kind, "raw": body.hex()}
-    if len(body) >= 4:
-        out["target_oid"] = int.from_bytes(body[0:4], "little")
-    out["strings"] = _scan_exo_strings(body)
-    if minor == 0x03:
-        panel = parse_examine_creature_panel(body)
-        if panel is not None:
-            out["panel"] = panel
-    elif minor == 0x02:
-        panel = parse_examine_item_panel(body)
-        if panel is not None:
-            out["panel"] = panel
+    if len(body) < 4:
+        return None
+    raw_hex, truncated = _capped_hex(body)
+    out = {"minor": minor, "kind": kind, "raw": raw_hex,
+           "target_oid": int.from_bytes(body[0:4], "little"),
+           "strings": _scan_exo_strings(body, start=4),
+           "strings_heuristic": True}
+    if truncated:
+        out["raw_len"] = len(body)
+        out["raw_truncated"] = True
+    if minor in (0x02, 0x03):
+        panel = (parse_examine_creature_panel(body)
+                 if minor == 0x03
+                 else parse_examine_item_panel(body))
+        out["panel"] = panel
+        if panel is None:
+            out["panel_refused"] = (
+                "creature panel body refused"
+                if minor == 0x03
+                else "item panel body refused")
     return out
 
 
@@ -4330,41 +4436,99 @@ PICKPOCKET_PREDICTED_FEEDBACK = {
 }
 
 
+#: Feedback ids whose pinned payload shape is empty
+#: (bare id + trailing bit-region byte; #333). A
+#: non-empty rest refuses the whole parse: a malformed
+#: 19 must not read as rest completion.
+FEEDBACK_EMPTY_IDS = frozenset({15, 18, 19, 121})
+
+
+def _feedback_text(raw: bytes):
+    """Decode a feedback CExoString payload. Returns
+    (text, lossy) or None when control characters make
+    it alien. Replacement decode stays (module strings
+    carry raw bytes: the 204 fixture colour tag holds
+    non-UTF-8 bytes) but lossy is flagged so distinct
+    raw strings collapsing to one text is visible."""
+    try:
+        text = raw.decode("utf-8")
+        lossy = False
+    except UnicodeDecodeError:
+        text = raw.decode("utf-8", "replace")
+        lossy = True
+    if not all(c.isprintable() or c in "\r\n\t"
+               for c in text):
+        return None
+    return text, lossy
+
+
 def parse_feedback_message(body: bytes):
     """Parse one (18, 0x0B) feedback body (message body
     only, without the 7-byte frame header). Returns None
     if the body is too short to hold an id plus the
-    trailing bit-region byte. The per-id payloads decoded
-    here are only the ones the probe fixtures pin: id 94
-    carries an INT32 object id + CExoString, id 204 a
-    CExoString, and the empty ids (18, 19, 121) carry
-    nothing but the id. Unknown ids still return their
-    id, name (if known) and raw bytes."""
-    if len(body) < 3:
+    trailing bit-region byte, or a pinned per-id shape
+    is violated (#333): the empty ids (15, 18, 19, 121)
+    carry nothing but the id, id 94 an unsigned object
+    id + CExoString consumed exactly, id 204 a CExoString
+    consumed exactly (empty text is valid for both).
+    Every other id (unknown, pickpocket 57/150 whose
+    payloads are unrecorded) returns id/name/shape
+    "unknown" with the payload as capped hex and mints
+    no text: only the pinned string ids carry text."""
+    body = _bytes_like(body)
+    if body is None or len(body) < 3:
         return None
     fid = int.from_bytes(body[0:2], "little")
-    out = {"id": fid, "name": FEEDBACK_NAMES.get(fid),
-           "raw": body.hex(), "bit_region": body[-1]}
     rest = body[2:-1]
+    raw_hex, truncated = _capped_hex(body)
+    out = {"id": fid, "name": FEEDBACK_NAMES.get(fid),
+           "raw": raw_hex, "bit_region": body[-1]}
+    if truncated:
+        out["raw_len"] = len(body)
+        out["raw_truncated"] = True
+    if fid in FEEDBACK_EMPTY_IDS:
+        if rest:
+            return None
+        out["shape"] = "empty"
+        return out
     if fid == 94:
-        # FLOATY_TEXT_STRING: INT32 object id + CExoString.
-        if len(rest) >= 8:
-            out["object_id"] = int.from_bytes(
-                rest[0:4], "little", signed=True)
-            ln = int.from_bytes(rest[4:8], "little")
-            if 0 <= ln <= len(rest) - 8:
-                out["text"] = rest[8:8 + ln].decode(
-                    "utf-8", "replace")
-    elif len(rest) >= 4:
-        # String-carrying ids (e.g. 204 SEND_MESSAGE_TO_PC):
-        # DWORD length + text.
+        # FLOATY_TEXT_STRING: OBJECTID + CExoString, exact.
+        if len(rest) < 8:
+            return None
+        ln = int.from_bytes(rest[4:8], "little")
+        if ln != len(rest) - 8:
+            return None
+        decoded = _feedback_text(rest[8:])
+        if decoded is None:
+            return None
+        out["shape"] = "object_string"
+        out["object_id"] = int.from_bytes(rest[0:4],
+                                          "little")
+        out["text"], lossy = decoded
+        if lossy:
+            out["text_lossy"] = True
+        return out
+    if fid == 204:
+        # SEND_MESSAGE_TO_PC: CExoString, exact.
+        if len(rest) < 4:
+            return None
         ln = int.from_bytes(rest[0:4], "little")
-        if 0 < ln <= len(rest) - 4:
-            # decode with replacement: module strings can
-            # carry raw bytes (the 204 fixture's <c...>
-            # colour tag holds non-UTF-8 bytes).
-            out["text"] = rest[4:4 + ln].decode(
-                "utf-8", "replace")
+        if ln != len(rest) - 4:
+            return None
+        decoded = _feedback_text(rest[4:])
+        if decoded is None:
+            return None
+        out["shape"] = "string"
+        out["text"], lossy = decoded
+        if lossy:
+            out["text_lossy"] = True
+        return out
+    out["shape"] = "unknown"
+    payload_hex, payload_truncated = _capped_hex(rest, 256)
+    out["payload_hex"] = payload_hex
+    if payload_truncated:
+        out["payload_len"] = len(rest)
+        out["payload_truncated"] = True
     return out
 
 
@@ -4394,45 +4558,85 @@ def parse_feedback_message(body: bytes):
 
 def parse_client_area(body: bytes):
     """Parse one (4, 1) ClientArea body (message body only,
-    without the 7-byte frame header). Returns None when the
-    body is too short to hold the resref field or the
-    resref is not printable ASCII - a truncated or alien
-    body must not invent an area. The display name is
-    best-effort: a name length running past the body
-    yields name=None, the resref still stands."""
-    if len(body) < 40:
+    without the 7-byte frame header). Returns None when
+    the body is too short to hold the resref field, the
+    resref is not a clean [a-z0-9_] field (post-NUL
+    garbage included), or a position/facing float is
+    non-finite - a truncated or alien body must not
+    invent an area or poison latest-wins perception
+    (#333). The display name is best-effort but its
+    state is explicit: name_state present (empty name
+    included), absent (body ends at the resref), or
+    refused (partial/overrunning length, control
+    characters); trailing bytes past the name are
+    flagged trailing_len, never silently eaten."""
+    body = _bytes_like(body)
+    if body is None or len(body) < 40:
         return None
-    resref = body[24:40].split(b"\x00", 1)[0]
-    if not resref or any(b < 0x20 or b >= 0x7F
-                         for b in resref):
+    resref = _resref_field(body[24:40])
+    if resref is None:
+        return None
+    x, y, z, facing = struct.unpack_from("<ffff", body, 4)
+    if not all(math.isfinite(v)
+               for v in (x, y, z, facing)):
         return None
     name = None
-    if len(body) >= 44:
-        ln = int.from_bytes(body[40:44], "little")
-        if 0 < ln <= len(body) - 44:
-            name = body[44:44 + ln].decode(
-                "utf-8", "replace")
-    x, y, z, facing = struct.unpack_from("<ffff", body, 4)
-    return {
-        "resref": resref.decode("ascii"),
+    name_state = "absent"
+    trailing_len = 0
+    name_lossy = False
+    if len(body) > 40:
+        name_state = "refused"
+        if len(body) >= 44:
+            ln = int.from_bytes(body[40:44], "little")
+            if ln <= len(body) - 44:
+                raw_name = body[44:44 + ln]
+                try:
+                    decoded = raw_name.decode("utf-8")
+                except UnicodeDecodeError:
+                    decoded = raw_name.decode(
+                        "utf-8", "replace")
+                    name_lossy = True
+                if all(c.isprintable() for c in decoded):
+                    name = decoded
+                    name_state = "present"
+                    trailing_len = len(body) - 44 - ln
+                else:
+                    name_lossy = False
+    out = {
+        "resref": resref,
         "name": name,
+        "name_state": name_state,
         "position": [x, y, z],
         "facing": facing,
         "area_oid": int.from_bytes(body[20:24], "little"),
         "header_dword": int.from_bytes(body[0:4], "little"),
     }
+    if trailing_len:
+        out["trailing_len"] = trailing_len
+    if name_lossy:
+        out["name_lossy"] = True
+    return out
 
 
 def parse_cutscene_fade_from_black(body: bytes):
     """Parse one (51, 0x04) CutsceneFadeFromBlack body
     (message body only): FLOAT LE speed + the trailing
-    bit-region byte. Returns None if the body is too
-    short. The probe fixture is speed 0.01 - the
+    bit-region byte, exact length 5 (#333: trailing
+    garbage refuses, it does not shift bit_region).
+    Speed must be finite, non-negative, and within a
+    generous bound (documented speeds run 0.01 default
+    to 0.25 fastest; 10.0 leaves headroom). Returns None
+    otherwise. The probe fixture is speed 0.01 - the
     compiled-in default fade speed."""
-    if len(body) < 5:
+    body = _bytes_like(body)
+    if body is None or len(body) != 5:
         return None
-    return {"speed": struct.unpack("<f", body[0:4])[0],
-            "bit_region": body[4], "raw": body.hex()}
+    speed = struct.unpack("<f", body[0:4])[0]
+    if not math.isfinite(speed) or speed < 0 \
+            or speed > 10.0:
+        return None
+    return {"speed": speed, "bit_region": body[4],
+            "raw": body.hex()}
 
 
 # ------------------------------------------------------------ level-up

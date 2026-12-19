@@ -3787,7 +3787,9 @@ class PlayerSession(DMSession):
         previous = None
         for rec in reversed(self.examine_replies[:mark]):
             payload = (b"P\x1b" + bytes([rec["minor"]])
-                       + b"\x00\x00\x00\x00" + rec["body"])
+                       + struct.pack(
+                           "<I", 6 + len(rec["body"]))
+                       + rec["body"])
             parsed = parse_examine_reply(payload)
             if parsed is not None and parsed.get(
                     "target_oid", 0) & 0x7FFFFFFF == want:
@@ -3800,7 +3802,8 @@ class PlayerSession(DMSession):
             fresh = list(self.examine_replies[mark:])
             for rec in fresh:
                 payload = (b"P\x1b" + bytes([rec["minor"]])
-                           + b"\x00\x00\x00\x00"
+                           + struct.pack(
+                               "<I", 6 + len(rec["body"]))
                            + rec["body"])
                 parsed = parse_examine_reply(payload)
                 if parsed is None:
@@ -5099,7 +5102,9 @@ class PlayerSession(DMSession):
         examine_replies = []
         for rec in self.examine_replies[examine_mark:]:
             payload = (b"P\x1b" + bytes([rec["minor"]])
-                       + b"\x00\x00\x00\x00" + rec["body"])
+                       + struct.pack(
+                           "<I", 6 + len(rec["body"]))
+                       + rec["body"])
             parsed = parse_examine_reply(payload)
             if parsed is not None:
                 examine_replies.append(parsed)
