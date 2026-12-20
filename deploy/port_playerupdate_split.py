@@ -33,46 +33,30 @@ Usage: python3 deploy/port_playerupdate_split.py
   <xps1-src-dir> is a local copy of the deployed
   src/nwn_dm_mcp tree (fetch the files from xps-1
   first); <out-dir> receives the patched tree. The
-  script asserts every anchor occurs the expected
+  script refuses by name unless every anchor occurs the expected
   number of times and that none of the ported names
   already exist in the deployed files.
 """
 import os
 import sys
 
-
-def extract_before(text, start, end_marker, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit(f"extract {name}: start missing")
-    j = text.find(end_marker, i + len(start))
-    if j < 0:
-        raise SystemExit(f"extract {name}: end missing")
-    return text[i:j].rstrip("\n")
-
-
-def replace_n(text, old, new, name, want=1):
-    n = text.count(old)
-    if n != want:
-        raise SystemExit(
-            f"replace {name}: anchor occurs {n} times, "
-            f"want {want}")
-    return text.replace(old, new)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _portlib import (extract, extract_before, replace_n,
+                      replace_once, parse_port_args,
+                      read_text, require_absent,
+                      require_present, write_outputs)
 
 def main():
     repo = os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))
-    xps1_dir, out_dir = sys.argv[1], sys.argv[2]
+    xps1_dir, out_dir = parse_port_args("port_playerupdate_split.py")
 
     def repo_src(name):
-        with open(os.path.join(
-                repo, "src", "nwn_dm_mcp", name)) as f:
-            return f.read()
+        return read_text(os.path.join(
+                repo, "src", "nwn_dm_mcp", name))
 
     def xps1_src(name):
-        with open(os.path.join(xps1_dir, name)) as f:
-            return f.read()
+        return read_text(os.path.join(xps1_dir, name))
 
     body_len_fn = extract_before(
         repo_src("protocol.py"),
@@ -88,7 +72,7 @@ def main():
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
     for name in ("playerupdate_body_len", "bundled_hex"):
-        assert name not in p, f"protocol already has {name}"
+        require_absent(p, name, "protocol.py")
     p = replace_n(
         p,
         "def parse_object_update(payload: bytes):",
@@ -143,7 +127,7 @@ def main():
     s = xps1_src("session.py")
     for name in ("object_stream_player_update_samples",
                  "player_update_rest_samples"):
-        assert name not in s, f"session already has {name}"
+        require_absent(s, name, "session.py")
     s = replace_n(
         s,
         "        self.object_stream_unparsed_samples = "
@@ -235,7 +219,7 @@ def main():
     v = xps1_src("server.py")
     for name in ("_player_update_lines",
                  "player_update_rest_samples"):
-        assert name not in v, f"server already has {name}"
+        require_absent(v, name, "server.py")
     v = replace_n(
         v,
         "\n_REPOSITORY_TAG_LABELS = {",
@@ -249,16 +233,9 @@ def main():
         "    lines.extend(_player_update_lines(snap))\n",
         "server perception calls", want=2)
 
-    os.makedirs(out_dir, exist_ok=True)
-    for name, text in (("protocol.py", p),
-                       ("session.py", s),
-                       ("server.py", v)):
-        with open(os.path.join(out_dir, name), "w") as f:
-            f.write(text)
-    print("patched: protocol.py session.py server.py -> "
-          + out_dir)
+    write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
+                  [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_playerupdate_split.py")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

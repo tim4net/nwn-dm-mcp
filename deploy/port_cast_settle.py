@@ -19,14 +19,19 @@ Usage: python3 deploy/port_cast_settle.py <deployed-dir>
        <out-dir>
   <deployed-dir> holds the deployed session.py /
   server.py (fetched from xps-1 first); <out-dir>
-  receives the patched tree. The script asserts every
+  receives the patched tree. The script refuses by name unless every
   anchor occurs exactly once and that the settle code
   is not already present.
 """
-import os
 import subprocess
+import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _portlib import (extract, extract_before, replace_n,
+                      replace_once, parse_port_args,
+                      read_text, require_absent,
+                      require_present, write_outputs)
 
 def branch_src(name):
     out = subprocess.run(
@@ -35,41 +40,11 @@ def branch_src(name):
         capture_output=True, text=True, check=True)
     return out.stdout
 
-
-def extract(text, start, end, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit("extract %s: start marker missing" % name)
-    j = text.find(end, i + len(start))
-    if j < 0:
-        raise SystemExit("extract %s: end marker missing" % name)
-    return text[i:j + len(end)]
-
-
-def extract_before(text, start, end_marker, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit("extract %s: start marker missing" % name)
-    j = text.find(end_marker, i + len(start))
-    if j < 0:
-        raise SystemExit("extract %s: end marker missing" % name)
-    return text[i:j].rstrip("\n")
-
-
-def replace_once(text, old, new, name):
-    n = text.count(old)
-    if n != 1:
-        raise SystemExit(
-            "replace %s: anchor occurs %d times, want 1" % (name, n))
-    return text.replace(old, new)
-
-
 def main():
-    deployed_dir, out_dir = sys.argv[1], sys.argv[2]
+    deployed_dir, out_dir = parse_port_args("port_cast_settle.py")
 
     def deployed(name):
-        with open(os.path.join(deployed_dir, name)) as f:
-            return f.read()
+        return read_text(os.path.join(deployed_dir, name))
 
     b_session = branch_src("session.py")
     b_server = branch_src("server.py")
@@ -120,8 +95,8 @@ def main():
 
     # ---- session.py ----
     s = deployed("session.py")
-    assert "CAST_SETTLE_SECONDS" not in s, "session already has settle"
-    assert "def cast_spell" in s, "session lacks cast_spell"
+    require_absent(s, "CAST_SETTLE_SECONDS", "session.py")
+    require_present(s, "cast_spell", "session.py")
     s = replace_once(
         s, "class SessionError(Exception):",
         settle_const + "\n\n\nclass SessionError(Exception):",
@@ -135,8 +110,8 @@ def main():
 
     # ---- server.py ----
     v = deployed("server.py")
-    assert "CAST_SETTLE_SECONDS" not in v, "server already has settle"
-    assert "waited_s" not in v, "server already reports settle"
+    require_absent(v, "CAST_SETTLE_SECONDS", "server.py")
+    require_absent(v, "waited_s", "server.py")
     old_tool = extract_before(
         v,
         "def tool_player_cast(args):",
@@ -146,13 +121,9 @@ def main():
     v = replace_once(v, table_desc_old, table_desc_new,
                      "server tool table description")
 
-    os.makedirs(out_dir, exist_ok=True)
-    for name, text in (("session.py", s), ("server.py", v)):
-        with open(os.path.join(out_dir, name), "w") as f:
-            f.write(text)
-    print("patched: session.py server.py -> " + out_dir)
+    write_outputs(out_dir, {"session.py": s, "server.py": v},
+                  [deployed_dir], "port_cast_settle.py")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
