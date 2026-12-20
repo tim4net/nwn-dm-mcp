@@ -95,15 +95,42 @@ _KNOWN_CHANNELS_FOLDED = {c.casefold(): c for c in KNOWN_CHANNELS}
 MAX_PARTY_BODY_BYTES = 4096
 
 # Startup seq recovery tail-reads at most this many bytes
-# backwards from EOF looking for the last stamped seq, in
-# bounded chunks - construction must not read a whole
-# long-lived (or corrupt newline-free) file into memory
-# (#296).
+# from EOF looking for stamped seqs - construction must not
+# read a whole long-lived (or corrupt newline-free) file
+# into memory (#296). The window is read in one bounded
+# pass (#362: the old backwards chunk prepend copied the
+# growing buffer per chunk, quadratic on a corrupt tail).
 _SEQ_SCAN_CAP_BYTES = 4 * 1024 * 1024
-_SEQ_SCAN_CHUNK_BYTES = 64 * 1024
+
+# A stamped seq above this is not a stamp (#362): absurd
+# values (near 2^63, hand-edited or foreign) used to be
+# accepted and propagated to every consumer cursor. The
+# bound is the largest integer JSON consumers in other
+# languages represent exactly.
+MAX_SEQ = 2 ** 53 - 1
+
+# One emitted JSONL line is capped (#362): chat text was
+# unbounded, so one event could write an unbounded line a
+# feed consumer then had to swallow whole. Oversize
+# top-level string fields truncate with a marker instead
+# of dropping the wake.
+MAX_EVENT_PAYLOAD_BYTES = 64 * 1024
+MAX_CHAT_TEXT_CHARS = 4096
+MAX_NAME_CHARS = 256
+
+# ts sanity (#362): negative and far-future stamps are
+# counted drops, not cursor poison. Frame-parse times are
+# wall-clock now; a week of clock skew is generous.
+_MAX_TS_FUTURE_SKEW_S = 7 * 86400
 
 
-@dataclass
+def _valid_int(value, lo, hi):
+    return isinstance(value, int) \
+        and not isinstance(value, bool) \
+        and lo <= value <= hi
+
+
+@dataclass(frozen=True)
 class SeatEventConfig:
     """What qualifies as an event for one seat.
 
@@ -135,8 +162,19 @@ class SeatEventConfig:
     mention: bool = True
     emit_joins: bool = True
     emit_party: bool = True
+    _own_folded: frozenset = field(
+        default=frozenset(), init=False, repr=False,
+        compare=False)
+    _mention_folded: tuple = field(
+        default=(), init=False, repr=False, compare=False)
 
     def __post_init__(self):
+        # Frozen (#362): the folded caches below are derived
+        # state; a mutable config let own_names/mention_names
+        # assignment desync them silently while the other
+        # fields took effect immediately - half-live config.
+        # Reconfigure by constructing a new config (the
+        # server layer already does, per connect).
         # A bare string is a sequence of one-letter names:
         # own_names="Hero" used to char-split silently, so
         # mention matching fired on any chat containing one
@@ -144,10 +182,12 @@ class SeatEventConfig:
         # a frozenset of letters no channel ever equals
         # (#296). Refuse loudly; config_from_env splits its
         # comma lists before constructing.
-        if not isinstance(self.seat, str) or not self.seat:
+        if not isinstance(self.seat, str) \
+                or not self.seat.strip():
             raise ValueError(
-                f"seat must be a non-empty str, got "
+                f"seat must be a non-blank str, got "
                 f"{self.seat!r}")
+        object.__setattr__(self, "seat", self.seat.strip())
         for name in ("own_names", "mention_names",
                      "always_channels"):
             value = getattr(self, name)
@@ -167,27 +207,72 @@ class SeatEventConfig:
                     raise TypeError(
                         f"{name} members must be str, got "
                         f"{item!r}")
-            setattr(self, name, items)
-        self.always_channels = frozenset(self.always_channels)
+            object.__setattr__(self, name, items)
+        # Names normalize here, on every construction path
+        # (#362): padded own/mention names used to never
+        # match, and blank members were dead weight that
+        # read as configured. Blank refuses loudly.
+        for name in ("own_names", "mention_names"):
+            cleaned = []
+            for item in getattr(self, name):
+                stripped = item.strip()
+                if not stripped:
+                    raise ValueError(
+                        f"{name} members must be non-blank, "
+                        f"got {item!r}")
+                if stripped not in cleaned:
+                    cleaned.append(stripped)
+            object.__setattr__(self, name, tuple(cleaned))
+        # Channels validate + canonicalize here too (#362):
+        # #296 fixed typo deafening only on the env path, so
+        # direct construction with "Tell" or a typo still
+        # built a seat that never hears addressed chat. An
+        # explicitly empty set stays allowed - the connect
+        # layer uses it as an explicit clear, not a typo.
+        channels = set()
+        for item in self.always_channels:
+            canonical = _KNOWN_CHANNELS_FOLDED.get(
+                item.strip().casefold())
+            if canonical is None:
+                raise ValueError(
+                    f"unknown channel {item!r}; known "
+                    f"channels: {sorted(KNOWN_CHANNELS)}")
+            channels.add(canonical)
+        object.__setattr__(
+            self, "always_channels", frozenset(channels))
         for name in ("mention", "emit_joins", "emit_party"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(
                     f"{name} must be bool, got "
                     f"{getattr(self, name)!r}")
-        self._own_folded = frozenset(
-            n.casefold() for n in self.own_names if n)
-        self._mention_folded = tuple(
-            n.casefold() for n in self.mention_names if n)
+        object.__setattr__(self, "_own_folded", frozenset(
+            n.casefold() for n in self.own_names))
+        object.__setattr__(self, "_mention_folded", tuple(
+            n.casefold() for n in self.mention_names))
 
-    def is_self_name(self, first, last=None):
+    def is_self_name(self, first, last=None, speaker_id=None,
+                     own_object_id=None):
         """True when a (first, last) speaker/character name
-        pair names this seat. Non-str input is a no-match,
-        never a raise into the recorder (#296)."""
-        if not isinstance(first, str) or not first:
-            return False
-        cands = {first.casefold()}
-        if isinstance(last, str) and last:
-            cands.add(f"{first} {last}".casefold())
+        pair names this seat, or - where the caller supplies
+        both - the speaker oid is the seat own oid (#362: a
+        nameless echo from our own oid is still our echo).
+        The last name alone can be the self name. Non-str /
+        non-int input is a no-match, never a raise into the
+        recorder (#296)."""
+        if _valid_int(speaker_id, 0, 0xFFFFFFFF) \
+                and _valid_int(own_object_id, 0, 0xFFFFFFFF) \
+                and speaker_id == own_object_id:
+            return True
+        cands = set()
+        first_s = first.strip() if isinstance(first, str) \
+            else ""
+        last_s = last.strip() if isinstance(last, str) else ""
+        if first_s:
+            cands.add(first_s.casefold())
+        if last_s:
+            cands.add(last_s.casefold())
+        if first_s and last_s:
+            cands.add(f"{first_s} {last_s}".casefold())
         return bool(cands & self._own_folded)
 
     def mentions_seat(self, text):
@@ -237,12 +322,37 @@ class EventSink:
     """
 
     def __init__(self, path=None):
-        self.path = os.path.expanduser(path) if path else None
+        # Path spelling is validated by name (#362): a
+        # non-str path used to raise TypeError out of
+        # expanduser (escaping the construction contract),
+        # a bytes path made stats() non-JSON-serializable,
+        # and a whitespace-only path created a file named
+        # spaces. None is memory-only; anything else must
+        # be a non-blank str. The path is absolutized here
+        # so a later cwd change cannot move the stream.
+        if path is not None:
+            if not isinstance(path, str):
+                raise TypeError(
+                    f"events path must be str or None, got "
+                    f"{path!r}")
+            if not path.strip():
+                raise ValueError(
+                    f"events path must be non-blank, got "
+                    f"{path!r}")
+        self.path = os.path.abspath(os.path.expanduser(path)) \
+            if path else None
         self._lock = threading.Lock()
         self._seq = 0
         self.emitted = 0
         self.dropped = 0
         self.evicted = 0
+        self.fsync_failures = 0
+        self.partial_writes = 0
+        self.seq_out_of_order = 0
+        # Misconfiguration (existing directory, unwritable
+        # parent) is named in stats (#362) instead of
+        # looking exactly like write failure at emit time.
+        self.path_error = None
         # Memory mode / test mirror, bounded to the recent
         # tail; seq/emitted still count every event.
         self._events = deque(maxlen=MAX_MEMORY_EVENTS)
@@ -252,50 +362,58 @@ class EventSink:
         self._needs_separator = False
         if self.path:
             try:
+                if os.path.isdir(self.path):
+                    raise IsADirectoryError(
+                        f"events path is a directory: "
+                        f"{self.path}")
                 os.makedirs(os.path.dirname(self.path) or ".",
                             exist_ok=True)
                 if os.path.exists(self.path):
                     self._seq, self._needs_separator = \
                         self._recover_seq()
-            except OSError:
+            except OSError as e:
                 # Unwritable path: emit() will count drops;
                 # construction must not fail the session.
-                pass
+                # The cause is named in stats (#362).
+                self.path_error = f"{type(e).__name__}: {e}"
 
     def _recover_seq(self):
-        """(last stamped seq, tail unterminated?) from a
-        bounded backwards scan of the file tail (#296).
-        The last parseable line carrying an int seq stamp
-        wins; blank, garbage, separator, and partial lines
-        neither inflate nor reset the sequence. No stamp in
-        the scanned tail reads as seq 0."""
+        """(recovered seq, tail unterminated?) from one
+        bounded read of the file tail (#296, #362). The
+        MAXIMUM stamped seq in the window wins, not the
+        last: an out-of-order tail (two interleaved sinks,
+        a restored older file) used to recover backwards
+        and reuse seqs a consumer cursor already passed.
+        Out-of-order stamps are counted in stats. Blank,
+        garbage, separator, and partial lines neither
+        inflate nor reset the sequence. No stamp in the
+        scanned tail reads as seq 0."""
         with open(self.path, "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
             if size == 0:
                 return 0, False
-            f.seek(size - 1)
-            unterminated = f.read(1) != b"\n"
-            remaining = min(size, _SEQ_SCAN_CAP_BYTES)
-            buf = b""
-            while remaining > 0:
-                step = min(_SEQ_SCAN_CHUNK_BYTES, remaining)
-                remaining -= step
-                f.seek(size - (min(size, _SEQ_SCAN_CAP_BYTES)
-                               - remaining))
-                buf = f.read(step) + buf
-                lines = buf.split(b"\n")
-                # lines[0] may be a fragment of a line that
-                # starts before the scanned window; only
-                # trust it once the window reaches BOF.
-                complete = lines if remaining == 0 \
-                    and size <= _SEQ_SCAN_CAP_BYTES \
-                    else lines[1:]
-                for line in reversed(complete):
-                    seq = self._stamped_seq(line)
-                    if seq is not None:
-                        return seq, unterminated
-            return 0, unterminated
+            window = min(size, _SEQ_SCAN_CAP_BYTES)
+            f.seek(size - window)
+            buf = f.read(window)
+        unterminated = not buf.endswith(b"\n")
+        lines = buf.split(b"\n")
+        if window < size:
+            # lines[0] is a fragment of a line that starts
+            # before the scanned window; never trust it.
+            lines = lines[1:]
+        best = 0
+        prev = None
+        for line in lines:
+            seq = self._stamped_seq(line)
+            if seq is None:
+                continue
+            if prev is not None and seq < prev:
+                self.seq_out_of_order += 1
+            prev = seq
+            if seq > best:
+                best = seq
+        return best, unterminated
 
     @staticmethod
     def _stamped_seq(line):
@@ -308,20 +426,89 @@ class EventSink:
             return None
         if not isinstance(obj, dict):
             return None
+        # A stamp is an event line (#362): a foreign JSON
+        # object that merely carries a seq key must not
+        # hijack the sequence, and absurd seqs are refused.
+        if not isinstance(obj.get("kind"), str):
+            return None
         seq = obj.get("seq")
-        if isinstance(seq, bool) or not isinstance(seq, int) \
-                or seq < 0:
+        if not _valid_int(seq, 0, MAX_SEQ):
             return None
         return seq
 
+    @staticmethod
+    def _check_str_keys(obj):
+        """Refuse non-str dict keys anywhere in the event
+        (#362): json silently stringifies int keys and drops
+        tuple keys, so the file would not carry what the
+        caller sent. Iterative walk, depth-bounded by the
+        serializer guard that follows."""
+        stack = [obj]
+        seen = 0
+        while stack:
+            cur = stack.pop()
+            seen += 1
+            if seen > 100000:
+                raise ValueError("event too deeply nested")
+            if isinstance(cur, dict):
+                for k, v in cur.items():
+                    if not isinstance(k, str):
+                        raise TypeError(
+                            f"event keys must be str, got {k!r}")
+                    stack.append(v)
+            elif isinstance(cur, (list, tuple)):
+                stack.extend(cur)
+
+    @staticmethod
+    def _serialize_capped(stamped):
+        """JSONL payload bytes, capped at
+        MAX_EVENT_PAYLOAD_BYTES (#362). Oversize top-level
+        string fields truncate longest-first with a
+        _truncated marker on the event (mutated in place so
+        mirror and return carry the same verdict); an event
+        that still cannot fit is a ValueError counted drop.
+        Serialize + UTF-8 encode here so lone surrogates and
+        non-finite floats fail before seq is consumed."""
+        payload = (json.dumps(stamped, allow_nan=False)
+                   + "\n").encode("utf-8")
+        while len(payload) > MAX_EVENT_PAYLOAD_BYTES:
+            strs = [(len(v), k) for k, v in stamped.items()
+                    if isinstance(v, str) and v]
+            if not strs:
+                raise ValueError("event payload over cap")
+            _, key = max(strs)
+            excess = len(payload) - MAX_EVENT_PAYLOAD_BYTES
+            keep = max(0, len(stamped[key]) - excess - 64)
+            if keep >= len(stamped[key]):
+                keep = len(stamped[key]) // 2
+            stamped[key] = stamped[key][:keep]
+            stamped["_truncated"] = True
+            payload = (json.dumps(stamped, allow_nan=False)
+                       + "\n").encode("utf-8")
+        return payload
+
     def emit(self, event, ts=None):
         """Append one event dict; returns the stamped event,
-        or None when the write failed (counted, never raised).
+        or None when not delivered (counted, never raised).
         `ts` lets the caller stamp the frame-parse time
-        instead of the emit time."""
+        instead of the emit time.
+
+        One delivered verdict, mirrored in file, mirror, and
+        stats (#362): a full write whose fsync fails IS
+        delivered (emitted, mirrored, returned) with the
+        durability loss counted separately; a partial write
+        is NOT delivered (dropped, not mirrored) but its seq
+        is consumed so it is never reused over the partial
+        line. The lock is held across write+fsync on
+        purpose: seq order must equal file order, and a
+        second lock would let mirror order diverge from
+        both. A slow disk stalls readers behind one fsync;
+        that is the documented price of the ordering."""
         with self._lock:
             # Every input is validated inside the guard: a
-            # non-dict event, a non-numeric / non-finite ts,
+            # non-dict event, a non-numeric / non-finite /
+            # out-of-range ts, caller seq/ts keys (refused,
+            # not silently overwritten - #362), non-str keys,
             # a deeply nested event (RecursionError), and
             # non-finite float fields (allow_nan=False -
             # bare NaN/Infinity tokens are refused by strict
@@ -330,53 +517,83 @@ class EventSink:
             try:
                 if not isinstance(event, dict):
                     raise TypeError("event is not a dict")
+                if "seq" in event or "ts" in event:
+                    raise ValueError(
+                        "event must not carry seq/ts; the "
+                        "sink stamps both")
+                self._check_str_keys(event)
                 raw_ts = time.time() if ts is None else ts
                 if isinstance(raw_ts, bool) or not isinstance(
                         raw_ts, (int, float)):
                     raise TypeError("ts is not numeric")
+                if not 0 <= raw_ts <= time.time() \
+                        + _MAX_TS_FUTURE_SKEW_S:
+                    raise ValueError("ts out of range")
                 stamp_ts = round(float(raw_ts), 3)
                 if not math.isfinite(stamp_ts):
                     raise ValueError("ts is not finite")
+                if self._seq >= MAX_SEQ:
+                    raise ValueError("seq space exhausted")
                 stamped = dict(event)
                 stamped["seq"] = self._seq + 1
                 stamped["ts"] = stamp_ts
-                # Serialize (and UTF-8 encode, so lone
-                # surrogates fail here too) BEFORE consuming
-                # seq or touching the mirror: a
-                # non-serializable field must be counted as
-                # a drop, not escape emit() leaving a
-                # phantom mirror entry and a seq gap the
-                # file never saw (#260). This runs in
-                # memory-only mode too, so the mirror stays
-                # json.dumps()-able as documented.
-                payload = (json.dumps(stamped, allow_nan=False)
-                           + "\n").encode("utf-8")
+                # Serialize BEFORE consuming seq or touching
+                # the mirror: a non-serializable field must
+                # be counted as a drop, not escape emit()
+                # leaving a phantom mirror entry and a seq
+                # gap the file never saw (#260). This runs
+                # in memory-only mode too, so the mirror
+                # stays json.dumps()-able as documented.
+                payload = self._serialize_capped(stamped)
             except (TypeError, ValueError, OverflowError,
                     RecursionError):
                 self.dropped += 1
                 return None
             if self.path:
-                wrote = False
+                data = (b"\n" if self._needs_separator
+                        else b"") + payload
+                written = 0
+                opened = False
                 try:
                     with open(self.path, "ab") as f:
-                        if self._needs_separator:
-                            f.write(b"\n")
-                        f.write(payload)
+                        opened = True
+                        # Write-all loop with byte accounting
+                        # (#362): f.write return values were
+                        # ignored, so a short write read as
+                        # success.
+                        view = memoryview(data)
+                        while written < len(data):
+                            n = f.write(view[written:])
+                            if not n:
+                                raise OSError(
+                                    "short write to events "
+                                    "file")
+                            written += n
                         f.flush()
-                        wrote = True
-                        # The stream is the durable record a
-                        # consumer cursor trusts across
-                        # restarts; flush alone loses the
-                        # tail (and reuses its seqs) on an
-                        # OS crash (#296).
-                        os.fsync(f.fileno())
+                        try:
+                            # The stream is the durable
+                            # record a consumer cursor trusts
+                            # across restarts; flush alone
+                            # loses the tail (and reuses its
+                            # seqs) on an OS crash (#296).
+                            os.fsync(f.fileno())
+                        except OSError:
+                            # Payload is in the file; only
+                            # durability failed. Delivered
+                            # verdict stands, loss counted.
+                            self.fsync_failures += 1
                 except OSError:
                     self.dropped += 1
-                    if wrote:
-                        # Payload reached the file but
-                        # durability failed: consume the seq
-                        # so it is never reused in-process;
-                        # restart recovery reads the stamp.
+                    if opened:
+                        # The file was open for append, so a
+                        # partial stamped line may be in it
+                        # (buffered writes make exact byte
+                        # accounting impossible on failure):
+                        # consume the seq so it is never
+                        # reused while a consumer may have
+                        # seen the partial tail (#362). A gap
+                        # is recoverable; reuse is not.
+                        self.partial_writes += 1
                         self._seq += 1
                     # A partial write may have left an
                     # unterminated tail; re-check so the next
@@ -385,6 +602,7 @@ class EventSink:
                         self._tail_unterminated()
                     return None
                 self._needs_separator = False
+                self.path_error = None
             self._seq += 1
             if len(self._events) == MAX_MEMORY_EVENTS:
                 # The append below evicts the oldest mirror
@@ -393,8 +611,8 @@ class EventSink:
                 self.evicted += 1
             # Mirror and caller each get their own (shallow)
             # copy: mutating a returned or snapshot event
-            # must not rewrite the sink's history (#296).
-            # Nested values stay shared with the caller's
+            # must not rewrite the sink history (#296).
+            # Nested values stay shared with the caller
             # original event.
             self._events.append(dict(stamped))
             self.emitted += 1
@@ -430,99 +648,169 @@ class EventSink:
             return {"file": self.path, "emitted": self.emitted,
                     "dropped": self.dropped,
                     "evicted": self.evicted,
+                    "fsync_failures": self.fsync_failures,
+                    "partial_writes": self.partial_writes,
+                    "seq_out_of_order": self.seq_out_of_order,
+                    "path_error": self.path_error,
                     "mirrored": len(self._events),
                     "mirror_cap": MAX_MEMORY_EVENTS,
                     "last_seq": self._seq}
 
 
-def qualify_chat(config, entry):
+def _capped_name(value):
+    """(name-or-None, truncated?) with the name length
+    bounded (#362); non-str reads as None."""
+    if not isinstance(value, str):
+        return None, False
+    if len(value) > MAX_NAME_CHARS:
+        return value[:MAX_NAME_CHARS], True
+    return value, False
+
+
+def qualify_chat(config, entry, own_object_id=None):
     """Decide whether one parsed chat entry (the dict the
     session recorder stores: channel, minor, speaker_id,
     speaker_name, speaker_name2, text, position?, unparsed?)
     is an event for this seat. Returns the event dict (the
-    sink stamps seq/ts/seat) or None.
+    sink stamps seq/ts/seat) or None. own_object_id, where
+    the caller knows it, suppresses the seat own echo even
+    when the speaker name did not parse (#362).
 
     Rules, in order:
-    - the seat's own speech (its shout echo) never qualifies;
+    - the seat own speech (its shout echo) never qualifies;
     - a channel in always_channels qualifies on arrival,
       even when the body did not parse (a tell that reached
       the seat IS news, parseable or not);
     - otherwise, with mention enabled, any channel whose
       text names the seat qualifies.
     """
-    if config is None or not isinstance(entry, dict):
+    if not isinstance(config, SeatEventConfig) \
+            or not isinstance(entry, dict):
         return None
     # Malformed recorder fields are a no-match, never a
-    # raise into the recorder (#296). None speaker/text is
-    # legitimate (server tell, unparsed body); a present
-    # non-str value is not.
+    # raise into the recorder (#296, #362). None speaker/
+    # text is legitimate (server tell, unparsed body); a
+    # present value of the wrong type or range refuses
+    # HERE, where the cause is nameable, instead of riding
+    # into the event and dying as a sink-side drop.
     for key in ("speaker_name", "speaker_name2", "text"):
         value = entry.get(key)
         if value is not None and not isinstance(value, str):
             return None
-    if config.is_self_name(entry.get("speaker_name"),
-                           entry.get("speaker_name2")):
-        return None
     channel = entry.get("channel")
+    if not isinstance(channel, str) or not channel:
+        return None
+    minor = entry.get("minor")
+    if minor is not None and not _valid_int(minor, 0, 255):
+        return None
+    speaker_id = entry.get("speaker_id")
+    if speaker_id is not None and not _valid_int(
+            speaker_id, 0, 0xFFFFFFFF):
+        return None
+    if config.is_self_name(entry.get("speaker_name"),
+                           entry.get("speaker_name2"),
+                           speaker_id=speaker_id,
+                           own_object_id=own_object_id):
+        return None
     text = entry.get("text")
-    if isinstance(channel, str) \
-            and channel in config.always_channels:
+    if channel in config.always_channels:
         reason = "addressed"
     elif config.mention and config.mentions_seat(text):
         reason = "mention"
     else:
         return None
+    speaker, speaker_trunc = _capped_name(
+        entry.get("speaker_name"))
     ev = {"seat": config.seat, "kind": "chat",
-          "channel": channel, "minor": entry.get("minor"),
-          "speaker": entry.get("speaker_name"),
-          "speaker_id": entry.get("speaker_id"),
+          "channel": channel, "minor": minor,
+          "speaker": speaker,
+          "speaker_id": speaker_id,
           "text": text, "reason": reason}
-    if entry.get("unparsed"):
+    if speaker_trunc:
+        ev["speaker_truncated"] = True
+    if text is not None and len(text) > MAX_CHAT_TEXT_CHARS:
+        ev["text"] = text[:MAX_CHAT_TEXT_CHARS]
+        ev["text_truncated"] = True
+        ev["text_len"] = len(text)
+    if entry.get("unparsed") is True:
         ev["unparsed"] = True
     pos = entry.get("position")
-    if isinstance(pos, (tuple, list)) and pos:
-        # Capped to 3 finite numbers (#296): a dict used to
-        # iterate its keys, a long list wrote an unbounded
-        # line, and inf/nan coordinates passed rounding
-        # through into invalid JSONL.
+    if isinstance(pos, (tuple, list)) and len(pos) == 3:
+        # Exactly 3 finite numbers (#296, #362): partial
+        # coordinates and silent truncation both misstate
+        # where the speaker stood, inf/nan passed rounding
+        # into invalid JSONL, and a huge-int coordinate
+        # raised OverflowError out of float() into the
+        # recorder. Bad position drops the field, not the
+        # wake.
         coords = []
-        for v in pos[:3]:
+        for v in pos:
             if isinstance(v, bool) or not isinstance(
-                    v, (int, float)) \
-                    or not math.isfinite(float(v)):
+                    v, (int, float)):
                 coords = None
                 break
-            coords.append(round(float(v), 2))
+            try:
+                fv = float(v)
+            except OverflowError:
+                coords = None
+                break
+            if not math.isfinite(fv):
+                coords = None
+                break
+            coords.append(round(fv, 2))
         if coords:
             ev["position"] = coords
     return ev
 
 
-def join_event(config, entry):
+def join_event(config, entry, own_object_id=None):
     """The event for one newly-seen roster entry (a PlayModule
     (31, 03) push for a character this seat had not recorded
-    before), or None when joins are disabled for the seat."""
-    if config is None or not config.emit_joins \
+    before), or None when joins are disabled for the seat.
+    Field contracts match qualify_chat (#362): a present
+    object_id/class_id of the wrong type or range refuses
+    here instead of dying as a sink-side drop."""
+    if not isinstance(config, SeatEventConfig) \
+            or not config.emit_joins \
             or not isinstance(entry, dict):
         return None
-    name = entry.get("name")
-    return {"seat": config.seat, "kind": "join",
-            "character": name if isinstance(name, str) else None,
-            "object_id": entry.get("object_id"),
-            "class_id": entry.get("class_id"),
-            # Fall back to the joined name: an entry carrying
-            # only `name` used to report self=False for the
-            # seat's own join (#296).
-            "self": config.is_self_name(
-                entry.get("first_name"),
-                entry.get("last_name"))
-            or config.is_self_name(name)}
+    object_id = entry.get("object_id")
+    if object_id is not None and not _valid_int(
+            object_id, 0, 0xFFFFFFFF):
+        return None
+    class_id = entry.get("class_id")
+    if class_id is not None and not _valid_int(
+            class_id, 0, 255):
+        return None
+    name, name_trunc = _capped_name(entry.get("name"))
+    ev = {"seat": config.seat, "kind": "join",
+          "character": name,
+          "object_id": object_id,
+          "class_id": class_id,
+          # Fall back to the joined name: an entry carrying
+          # only `name` used to report self=False for the
+          # seat own join (#296). Oid self-check where the
+          # caller supplies it (#362).
+          "self": config.is_self_name(
+              entry.get("first_name"),
+              entry.get("last_name"),
+              speaker_id=object_id,
+              own_object_id=own_object_id)
+          or config.is_self_name(entry.get("name"))}
+    if name_trunc:
+        ev["character_truncated"] = True
+    return ev
 
 
 def party_event(config, major, minor, body):
     """The event for one incoming party-traffic record, or
-    None when party events are disabled for the seat."""
-    if config is None or not config.emit_party:
+    None when party events are disabled for the seat.
+    major/minor are wire bytes, validated here (#362)."""
+    if not isinstance(config, SeatEventConfig) \
+            or not config.emit_party:
+        return None
+    if not _valid_int(major, 0, 255) \
+            or not _valid_int(minor, 0, 255):
         return None
     if not isinstance(body, (bytes, bytearray, memoryview)):
         # A non-bytes body used to pass through raw and die
@@ -530,27 +818,39 @@ def party_event(config, major, minor, body):
         # event silently lost); refuse it here instead
         # (#296). Bytes-like bodies coerce via bytes().
         return None
-    raw = bytes(body)
+    # Slice before copy (#362): bytes(body) materialized the
+    # whole oversize body before the cap that exists to
+    # bound it. A memoryview slice copies only the cap.
+    view = memoryview(body)
+    body_len = len(view)
     ev = {"seat": config.seat, "kind": "party",
           "major": major, "minor": minor,
-          "body": raw[:MAX_PARTY_BODY_BYTES].hex()}
-    if len(raw) > MAX_PARTY_BODY_BYTES:
+          "body": view[:MAX_PARTY_BODY_BYTES].tobytes().hex()}
+    if body_len > MAX_PARTY_BODY_BYTES:
         ev["body_truncated"] = True
-        ev["body_len"] = len(raw)
+        ev["body_len"] = body_len
     return ev
 
 
 def _split_names(raw):
-    if not raw:
+    if raw is None:
         return ()
+    if not isinstance(raw, str):
+        raise TypeError(
+            f"names list must be str, got {raw!r}")
     return tuple(n.strip() for n in raw.split(",") if n.strip())
 
 
 def _split_channels(raw, default):
-    if not raw or not raw.strip():
-        # Whitespace-only is unset, not an explicit empty
-        # set: it used to replace the defaults with the
-        # empty frozenset and deafen the seat (#306).
+    if raw is not None and not isinstance(raw, str):
+        raise TypeError(
+            f"channels list must be str, got {raw!r}")
+    if not raw or not raw.strip().strip(",").strip():
+        # Whitespace-only AND commas-only are unset, not an
+        # explicit empty set (#306, #362): both used to
+        # replace the defaults with the empty frozenset and
+        # deafen the seat. An explicit clear lives on the
+        # connect-argument path, not in env spelling.
         return frozenset(default)
     channels = set()
     for part in raw.split(","):
@@ -609,18 +909,43 @@ def config_from_env(prefix, seat_default, dm):
     seats treat the DM channels as addressed; player seats
     never receive them at all.
     """
-    path = (os.environ.get(f"{prefix}_EVENTS_FILE")
-            or "").strip() or None
-    if not path:
+    _check_env_args(prefix, seat_default, dm)
+    raw_path = os.environ.get(f"{prefix}_EVENTS_FILE")
+    # Whitespace-only is unset; any other spelling is the
+    # path verbatim (#362: stripping mangled a real filename
+    # with leading/trailing spaces). EventSink absolutizes.
+    if raw_path is None or not raw_path.strip():
         return None, None
     return (config_fields_from_env(prefix, seat_default, dm),
-            EventSink(path))
+            EventSink(raw_path))
+
+
+def _check_env_args(prefix, seat_default, dm):
+    """prefix/seat_default/dm are programmer inputs; refuse
+    wrong types by name instead of letting any truthy dm
+    select DM channels (#362)."""
+    if not isinstance(prefix, str) or not prefix.strip():
+        raise TypeError(
+            f"env prefix must be a non-blank str, got "
+            f"{prefix!r}")
+    if not isinstance(seat_default, str) \
+            or not seat_default.strip():
+        raise TypeError(
+            f"seat_default must be a non-blank str, got "
+            f"{seat_default!r}")
+    if not isinstance(dm, bool):
+        raise TypeError(f"dm must be bool, got {dm!r}")
 
 
 def parse_always_channels(raw, dm):
     """Parse an always_channels comma list (connect arg)
     against the known channel set; unknown names refuse
-    with ValueError, exactly as the env spelling does."""
+    with ValueError, exactly as the env spelling does.
+    Commas-only/blank spelling is unset (defaults), never
+    a deafening empty set (#362); the connect layer owns
+    explicit-clear spelling before calling this."""
+    if not isinstance(dm, bool):
+        raise TypeError(f"dm must be bool, got {dm!r}")
     return _split_channels(
         raw, DM_ALWAYS_CHANNELS if dm
         else PLAYER_ALWAYS_CHANNELS)
@@ -639,13 +964,18 @@ def config_fields_from_env(prefix, seat_default, dm):
     makedirs-ed) a file that was then thrown away (#306).
     Whitespace-only env values are unset, never values.
     """
+    _check_env_args(prefix, seat_default, dm)
     seat = (os.environ.get(f"{prefix}_SEAT_NAME")
             or "").strip() or seat_default
     own = _split_names(os.environ.get(f"{prefix}_OWN_NAMES"))
     mentions = _split_names(
         os.environ.get(f"{prefix}_MENTION_NAMES"))
-    if not mentions and f"{prefix}_MENTION_NAMES" \
-            not in os.environ:
+    if not mentions:
+        # Blank/commas-only MENTION_NAMES is unset, not an
+        # explicit empty set (#362): a templating accident
+        # that blanks the variable used to deafen mention
+        # matching instead of falling back to own names,
+        # unlike every other whitespace-is-unset spelling.
         mentions = own
     always = _split_channels(
         os.environ.get(f"{prefix}_ALWAYS_CHANNELS"),
