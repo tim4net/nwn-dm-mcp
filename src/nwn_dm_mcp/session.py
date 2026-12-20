@@ -27,7 +27,7 @@ import traceback
 import uuid
 import time
 import zlib
-from collections import deque
+from collections import Counter, deque
 
 from . import hydrogen
 from .events import join_event, party_event, qualify_chat
@@ -1996,6 +1996,11 @@ class DMSession:
         # only meaningful if eviction cannot hide one).
         self.object_update_events = deque(maxlen=100)
         self.object_update_events_total = 0
+        # Monotonic witness seq (#361): unlike the total,
+        # never reset on reconnect, so an attack-witness
+        # baseline taken at queue time cannot be re-crossed
+        # by a fresh connection reusing low seqs.
+        self._object_update_seq = 0
         # Delete tombstones (#281): a popped entry alone
         # cannot witness a disappearance - stealth
         # perceiver lose/reacquire and a detectable
@@ -3592,7 +3597,12 @@ class DMSession:
                             (v,) = struct.unpack_from(
                                 "<I", raw, i)
                             oids.add(v & 0x7FFFFFFF)
+                        self._object_update_seq = getattr(
+                            self, "_object_update_seq", 0) + 1
                         self.object_update_events.append({
+                            "seq": self._object_update_seq,
+                            "generation": getattr(
+                                self, "_witness_generation", 0),
                             "received_at": now,
                             "object_id": rec["object_id"],
                             "mask": rec["mask"],
@@ -4430,6 +4440,34 @@ def _witness_timeout(timeout, cap=60.0):
     return float(timeout)
 
 
+def _session_target_oid(name, value):
+    """Validated targeted-verb oid (#361): bool/float/str,
+    the module object (0 and its 0x80000000 alias) and
+    OBJECT_INVALID are refused before any send, instead of
+    queueing a silent no-op frame or aliasing through mask
+    arithmetic (bool -> oid 1, -1 -> 0x7FFFFFFF). Returns
+    the packed u32; the roster-form target is packed &
+    0x7FFFFFFF."""
+    if isinstance(value, bool) \
+            or not isinstance(value, int) \
+            or not -1 <= value <= 0xFFFFFFFF:
+        raise SessionError(
+            f"{name} must be a target object id, "
+            f"got {value!r}")
+    packed = value & 0xFFFFFFFF
+    if packed == 0xFFFFFFFF or packed & 0x7FFFFFFF == 0:
+        raise SessionError(
+            f"{name} must name a target object, not the "
+            f"module object or OBJECT_INVALID, got {value!r}")
+    return packed
+
+
+#: Sentinel for examine_witnessed(previous_reply=...):
+#: not supplied (use latest same-target history) vs an
+#: explicit None (no baseline) vs a caller-bound dict.
+_BASELINE_UNSET = object()
+
+
 def _strict_bool(name, value):
     """Strict session bool (#357): truthiness let the
     string "false" lock/accept a trade and open windows."""
@@ -4717,6 +4755,14 @@ class PlayerSession(DMSession):
         self._examine_seq = 0
         self._census_seq = 0
         self._witness_generation = 0
+        # Witnessed attack/examine calls serialize (#361):
+        # the wire reply carries no per-call correlation
+        # beyond the target oid, so two concurrent calls
+        # for one target would both claim the same reply.
+        # Serializing makes each call send after the prior
+        # watch closes, so its seq baseline is its own.
+        self._attack_witness_lock = threading.Lock()
+        self._examine_witness_lock = threading.Lock()
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -4806,6 +4852,24 @@ class PlayerSession(DMSession):
                 raise SessionError(
                     f"cannot {what} while session is {self.state}")
 
+    def _queue_in_world(self, what: str, frame: bytes):
+        """Queue `frame` iff still in-world, atomically
+        (#361): the old check-then-queue released the state
+        lock before the put, so a disconnect/reconnect
+        between the two queued the verb onto the next
+        connection. Returns the queued receipt - queued is
+        not sent (the hold loop sends on its next tick)
+        and not witnessed."""
+        with self._state_lock:
+            if self.state != "in-world":
+                raise SessionError(
+                    f"cannot {what} while session is "
+                    f"{self.state}")
+            self._raw_queue.put(frame)
+            return {"queued": True, "state": self.state,
+                    "generation": getattr(
+                        self, "_witness_generation", 0)}
+
     def party_invite(self, object_id: int):
         """Invite the in-world character with this game object
         id to your party (wire (14, 9); protocol.py). The
@@ -4813,7 +4877,8 @@ class PlayerSession(DMSession):
         when it accepts. Object ids come from the roster
         (roster_snapshot)."""
         self._check_in_world("invite to a party")
-        self._raw_queue.put(build_party_invite(object_id))
+        return self._queue_in_world(
+            "invite to a party", build_party_invite(object_id))
 
     def party_accept(self, object_id: int):
         """Accept a party invitation from the character with
@@ -4821,14 +4886,17 @@ class PlayerSession(DMSession):
         is 11, not 12; 12 is decline. Live-pinned 2026-12-02,
         see protocol.py's party notes)."""
         self._check_in_world("accept a party invitation")
-        self._raw_queue.put(build_party_accept(object_id))
+        return self._queue_in_world(
+            "accept a party invitation",
+            build_party_accept(object_id))
 
     def party_list(self):
         """Request the party list (wire (14, 2)). The answer
         (SendServerToPlayerParty_List) lands in the incoming
         party recorder; read it via party_snapshot."""
         self._check_in_world("request the party list")
-        self._raw_queue.put(build_party_list())
+        return self._queue_in_world(
+            "request the party list", build_party_list())
 
     def party_remove(self, object_id: int):
         """Remove attempt (wire (14, 7), AttemptRemove) on
@@ -4836,32 +4904,37 @@ class PlayerSession(DMSession):
         member's oid is a kick attempt. Desk-pinned, not
         yet live-fired; witness via party list / chat."""
         self._check_in_world("remove a party member")
-        self._raw_queue.put(build_party_remove(object_id))
+        return self._queue_in_world(
+            "remove a party member",
+            build_party_remove(object_id))
 
     def party_transfer(self, object_id: int):
         self._check_in_world("transfer party leadership")
-        self._raw_queue.put(build_party_transfer(object_id))
+        return self._queue_in_world(
+            "transfer party leadership",
+            build_party_transfer(object_id))
 
     def follow(self, object_id: int):
         """FollowMe (wire (6, 27)) on the named character.
         Builder desk-pinned (protocol.py); not yet
         live-verified - witness is own position closing on
         the target, not a reply frame."""
+        _session_target_oid("object_id", object_id)
         self._check_in_world("follow a character")
-        self._raw_queue.put(build_input_follow(object_id))
+        return self._queue_in_world(
+            "follow a character", build_input_follow(object_id))
 
     def respawn(self):
         """DeathRespawn (wire (0x25, 0x01)) from a dead seat.
         Live-proven 2026-12-10; witness is server-side
         (location row / reconnect alive), the seat streams
-        no confirmation. No in-world check beyond a live
-        session: the dead seat is the intended caller."""
-        with self._state_lock:
-            if self.state == "disconnected":
-                raise SessionError(
-                    "cannot respawn while session is "
-                    "disconnected")
-        self._raw_queue.put(build_death_respawn())
+        no confirmation. In-world only (#361): the dead
+        seat is still an in-world session, while connecting
+        / login / character-select states queued a respawn
+        the server could only drop or misapply."""
+        self._check_in_world("respawn")
+        return self._queue_in_world(
+            "respawn", build_death_respawn())
 
     def party_say(self, text: str):
         """Send party chat (wire (9, 6)). Only party members
@@ -4869,7 +4942,8 @@ class PlayerSession(DMSession):
         (party_snapshot) witnesses the formed party."""
         _check_encodable_text(text, "party chat text")
         self._check_in_world("send party chat")
-        self._raw_queue.put(build_party_chat(text))
+        return self._queue_in_world(
+            "send party chat", build_party_chat(text))
 
     def quickchat(self, voice_id: int):
         """Send a QuickChat voice line (wire (22, 0)).
@@ -4878,7 +4952,8 @@ class PlayerSession(DMSession):
         table candidates. Id range is enforced at the
         tool layer; the builder guards the WORD."""
         self._check_in_world("send quickchat")
-        self._raw_queue.put(build_player_quickchat(voice_id))
+        return self._queue_in_world(
+            "send quickchat", build_player_quickchat(voice_id))
 
     def shout(self, text: str):
         """Send a shout (wire (9, 2)). The server delivers
@@ -4888,7 +4963,8 @@ class PlayerSession(DMSession):
         source of its own position (perception_snapshot)."""
         _check_encodable_text(text, "shout text")
         self._check_in_world("shout")
-        self._raw_queue.put(build_chat_shout(text))
+        return self._queue_in_world(
+            "shout", build_chat_shout(text))
 
     def tell(self, player_id: int, text: str):
         """Send a tell (wire (9, 4)) to the connection
@@ -4900,7 +4976,8 @@ class PlayerSession(DMSession):
         tell and the server logs CHAT [ch 4]."""
         _check_encodable_text(text, "tell text")
         self._check_in_world("send a tell")
-        self._raw_queue.put(build_chat_tell(player_id, text))
+        return self._queue_in_world(
+            "send a tell", build_chat_tell(player_id, text))
 
     # ------------------------------------------------------------ interaction
 
@@ -4914,58 +4991,150 @@ class PlayerSession(DMSession):
         (5, 1) stream (object_stream_snapshot); a target
         the seat never streamed (the R6 oak gibberlings)
         needs its oid from a DM-side inspect first."""
+        _session_target_oid("object_id", object_id)
         self._check_in_world("attack an object")
-        self._raw_queue.put(build_input_attack(object_id))
+        return self._queue_in_world(
+            "attack an object", build_input_attack(object_id))
 
     def attack_witnessed(self, object_id: int,
                          timeout: float = 6.0) -> dict:
-        """Attack and watch for the queue witness: a
-        (5, 1) UpdateObject for the acting creature whose
-        embedded oids name the target - the same action-
-        state record use_object_witnessed reads (INTERACT
-        pass 3), here UNPROVEN for attack until the first
-        live send. Returns {"witnessed": bool, "witness":
-        {...} or None, "elapsed_s"}. No witness is NOT
-        proof of failure: acceptance is server-side, the
-        record is only broadcast for actions the stream
-        carries, and a target outside the seat's stream
-        may queue silently. The combat witness proper is
-        (18, x) combat-chat traffic + the target's HP in
-        the stream / server log - record those alongside
-        on the live check."""
+        """Attack and watch for the queue witness (#361).
+
+        Validation (finite timeout, target oid) runs BEFORE
+        any send. The baseline is the object-update seq at
+        queue time, not wall clock: pre-queue traffic naming
+        the target never witnesses, and elapsed/deadline run
+        on the monotonic clock.
+
+        Evidence strength is named, because the attack
+        action shape is still undecoded: witnessed=True
+        only for a mask-0x40 record whose DECODED action
+        target names the target and whose actor is the
+        known own oid. A census-fallback match (any aligned
+        dword masking to the target), an unknown-mask-bit
+        record, or a decoded match while the own oid is
+        unknown is weak evidence - reported in
+        weak_witnesses, never witnessed=True. A record by a
+        different known actor is not evidence at all.
+
+        No witness is NOT proof of failure: acceptance is
+        server-side, the record is only broadcast for
+        actions the stream carries, and a target outside
+        the seat's stream may queue silently. The combat
+        witness proper is (18, x) combat-chat traffic +
+        the target's HP in the stream / server log."""
+        timeout = _witness_timeout(timeout)
+        packed = _session_target_oid("object_id", object_id)
+        target = packed & 0x7FFFFFFF
+        lock = getattr(self, "_attack_witness_lock", None)
+        if lock is None:
+            lock = self._attack_witness_lock = threading.Lock()
+        with lock:
+            return self._attack_witnessed_locked(
+                object_id, target, timeout)
+
+    def _attack_witnessed_locked(self, object_id, target,
+                                 timeout):
         self._check_in_world("attack an object")
         own = self._own_object_id()
-        target = object_id & 0x7FFFFFFF
-        t0 = time.time()
-        self.attack(object_id)
-        deadline = t0 + max(0.0, timeout)
+        with self._state_lock:
+            # Stamp direct-appended events so only arrivals
+            # after this baseline read as fresh.
+            for e in list(self.object_update_events):
+                if isinstance(e, dict) and "seq" not in e:
+                    self._object_update_seq = getattr(
+                        self, "_object_update_seq", 0) + 1
+                    e["seq"] = self._object_update_seq
+            baseline = getattr(self, "_object_update_seq", 0)
+            generation = getattr(
+                self, "_witness_generation", 0)
+            events_id = id(self.object_update_events)
+        receipt = self.attack(object_id)
+        t0 = time.monotonic()
+        deadline = t0 + timeout
+        weak = []
+        weak_seqs = set()
         while True:
             with self._state_lock:
-                events = [e for e in self.object_update_events
-                          if e["received_at"] >= t0]
-            for e in events:
-                if _event_names_target(e, target) \
-                        and (own is None
-                             or e["object_id"] == own):
-                    return {
-                        "witnessed": True,
-                        "witness": {
-                            "actor_oid": e["object_id"],
-                            "mask": e["mask"],
-                            "age_s": round(
-                                time.time()
-                                - e["received_at"], 1),
-                            "header_hex":
-                                e.get("header_hex"),
-                            "raw_hex":
-                                e.get("raw_hex")},
-                        "elapsed_s": round(
-                            time.time() - t0, 1)}
-            if time.time() >= deadline:
+                reset = generation != getattr(
+                    self, "_witness_generation", 0) \
+                    or id(self.object_update_events) \
+                    != events_id
+                events = [e for e in
+                          list(self.object_update_events)
+                          if isinstance(e, dict)
+                          and e.get("seq", baseline + 1)
+                          > baseline]
+            if reset:
                 return {"witnessed": False, "witness": None,
+                        "evidence_strength": "none",
+                        "weak_witnesses": weak,
+                        "reset": True, "receipt": receipt,
                         "elapsed_s": round(
-                            time.time() - t0, 1)}
-            time.sleep(0.1)
+                            time.monotonic() - t0, 3)}
+            for e in events:
+                mask = e.get("mask") or 0
+                decoded = e.get("action_target_id")
+                actor = e.get("object_id")
+                if own is not None and actor != own:
+                    continue
+                if decoded is not None:
+                    if decoded != target:
+                        continue
+                    if mask & 0x40 and own is not None:
+                        return {
+                            "witnessed": True,
+                            "evidence_strength": "decoded",
+                            "witness": {
+                                "actor_oid": actor,
+                                "mask": mask,
+                                "evidence":
+                                    "decoded_action_target",
+                                "age_s": round(
+                                    time.time()
+                                    - e.get("received_at",
+                                            time.time()), 1),
+                                "header_hex":
+                                    e.get("header_hex"),
+                                "raw_hex": e.get("raw_hex")},
+                            "weak_witnesses": weak,
+                            "receipt": receipt,
+                            "elapsed_s": round(
+                                time.monotonic() - t0, 3)}
+                    evidence = (
+                        "decoded target but own oid unknown, "
+                        "actor unbound" if own is None else
+                        "decoded target without mask 0x40 "
+                        "action group")
+                elif target in e.get("oids", ()):
+                    evidence = (
+                        "census fallback under mask 0x40, "
+                        "action group undecoded"
+                        if mask & 0x40 else
+                        "unknown mask bit, census only, "
+                        "no 0x40 action group")
+                    if own is None:
+                        evidence += "; own oid unknown"
+                else:
+                    continue
+                seq = e.get("seq")
+                if seq not in weak_seqs:
+                    weak_seqs.add(seq)
+                    weak.append({
+                        "actor_oid": actor, "mask": mask,
+                        "evidence": evidence,
+                        "header_hex": e.get("header_hex"),
+                        "raw_hex": e.get("raw_hex")})
+            if time.monotonic() >= deadline:
+                return {
+                    "witnessed": False, "witness": None,
+                    "evidence_strength":
+                        "weak" if weak else "none",
+                    "weak_witnesses": weak,
+                    "receipt": receipt,
+                    "elapsed_s": round(
+                        time.monotonic() - t0, 3)}
+            time.sleep(0.05)
 
     #: Witness rings are bounded (#357); seq marks make
     #: eviction safe for in-flight witnesses.
@@ -5015,70 +5184,128 @@ class PlayerSession(DMSession):
         protocol.parse_examine_reply). No action is queued
         and the creature does not walk. Object ids come
         from the (5, 1) stream (object_stream_snapshot)."""
+        _session_target_oid("object_id", object_id)
         self._check_in_world("examine an object")
-        self._raw_queue.put(build_input_examine(object_id))
+        return self._queue_in_world(
+            "examine an object", build_input_examine(object_id))
 
     def examine_witnessed(self, object_id: int,
-                          timeout: float = 4.0) -> dict:
+                          timeout: float = 4.0,
+                          previous_reply=_BASELINE_UNSET) -> dict:
         """Examine an object and wait for its ExamineGui
-        reply (major 0x1B). Returns {"replied": bool,
-        "reply": parsed reply dict or None, "elapsed_s",
-        "seen": new replies observed in the window,
-        "previous_reply": latest earlier reply for the
-        same target or None, "strings_changed": bool or
-        None when there is no previous reply,
-        "strings_added"/"strings_removed": panel string
-        diff vs that previous reply}.
+        reply (major 0x1B) (#361).
+
+        Timeout and target oid validate BEFORE any send.
+        Calls serialize: the reply carries no per-call
+        correlation beyond the target oid, so concurrent
+        calls would both claim one reply. The baseline is
+        a seq mark plus generation taken under the state
+        lock (bounded ring, #357); a reconnect mid-wait
+        reads reset=True, never a silent replied=False.
+
+        previous_reply binds the identify baseline: omit
+        it for the latest earlier same-target reply (its
+        age/seq/generation ride the result, so a stale or
+        prior-incarnation baseline is visible), pass a
+        parsed reply dict to bind that exact baseline, or
+        None for no baseline. The strings diff is a
+        multiset diff plus a reorder flag: a duplicated,
+        dropped-duplicate, or reordered panel string flips
+        strings_changed (the #105 lore witness).
 
         A reply matches when its target oid equals the
-        requested id modulo the wire high bit (the stream
-        carries 0x7FFFFFF5-style ids, reply bodies the
-        0xFFFFFFF5 form). Creature and item replies carry
-        the parsed "panel" (protocol.parse_examine_reply);
-        other kinds carry their extracted strings and raw
-        hex. The strings diff is the lore-identify
-        witness (#105): UseLoreOnItem runs server-side
-        before ItemData, so a pass flips the item panel
-        strings vs the baseline examine -- no identified
-        flag offset is pinned, and none is invented.
-        No reply in the window is reported honestly
-        as replied=False - it is not proof the send
+        requested id modulo the wire high bit. No reply in
+        the window is replied=False - not proof the send
         failed (the frame queues on the hold loop), but
-        examine replies are immediate when they come:
-        non-self examine proved 3/3 live 2026-12-07
-        (INTERACT.md pass 14)."""
+        examine replies are immediate when they come."""
         timeout = _witness_timeout(timeout)
+        packed = _session_target_oid("object_id", object_id)
+        if previous_reply is not _BASELINE_UNSET \
+                and previous_reply is not None \
+                and not isinstance(previous_reply, dict):
+            raise SessionError(
+                "previous_reply must be a parsed reply dict "
+                f"or None, got {previous_reply!r}")
+        lock = getattr(self, "_examine_witness_lock", None)
+        if lock is None:
+            lock = self._examine_witness_lock = threading.Lock()
+        with lock:
+            return self._examine_witnessed_locked(
+                object_id, packed & 0x7FFFFFFF, timeout,
+                previous_reply)
+
+    def _examine_witnessed_locked(self, object_id, want,
+                                  timeout, previous_reply):
         self._check_in_world("examine an object")
-        mark = self._event_mark(
-            self.examine_replies, "_examine_seq")
-        want = object_id & 0x7FFFFFFF
+        now = time.time()
+        with self._state_lock:
+            mark = self._event_mark(
+                self.examine_replies, "_examine_seq")
+            history = list(self.examine_replies)
+            generation = getattr(
+                self, "_witness_generation", 0)
         previous = None
-        for rec in reversed(list(self.examine_replies)):
-            payload = (b"P\x1b" + bytes([rec["minor"]])
-                       + struct.pack(
-                           "<I", 6 + len(rec["body"]))
-                       + rec["body"])
-            parsed = parse_examine_reply(payload)
-            if parsed is not None and parsed.get(
-                    "target_oid", 0) & 0x7FFFFFFF == want:
-                previous = parsed
-                break
-        t0 = time.time()
-        self.examine(object_id)
+        previous_age_s = None
+        previous_seq = None
+        previous_generation = None
+        if previous_reply is _BASELINE_UNSET:
+            for rec in reversed(history):
+                if not isinstance(rec, dict) \
+                        or "minor" not in rec \
+                        or "body" not in rec:
+                    continue
+                payload = (b"P\x1b" + bytes([rec["minor"]])
+                           + struct.pack(
+                               "<I", 6 + len(rec["body"]))
+                           + rec["body"])
+                parsed = parse_examine_reply(payload)
+                if parsed is not None and parsed.get(
+                        "target_oid", 0) & 0x7FFFFFFF == want:
+                    previous = parsed
+                    at = rec.get("at")
+                    if isinstance(at, (int, float)) \
+                            and not isinstance(at, bool):
+                        previous_age_s = round(now - at, 1)
+                    previous_seq = rec.get("seq")
+                    previous_generation = rec.get(
+                        "generation", generation)
+                    break
+        elif previous_reply is not None:
+            previous = previous_reply
+        receipt = self.examine(object_id)
+        t0 = time.monotonic()
         deadline = t0 + timeout
+
+        def result(replied, reply, seen, changed, added,
+                   removed, reordered=False, reset=False):
+            return {
+                "replied": replied, "reply": reply,
+                "elapsed_s": round(
+                    time.monotonic() - t0, 3),
+                "seen": seen, "reset": reset,
+                "receipt": receipt,
+                "previous_reply": previous,
+                "previous_age_s": previous_age_s,
+                "previous_seq": previous_seq,
+                "previous_generation": previous_generation,
+                "generation": generation,
+                "strings_changed": changed,
+                "strings_reordered": reordered,
+                "strings_added": added,
+                "strings_removed": removed}
+
         while True:
-            fresh, reset = self._fresh_events(
-                self.examine_replies, mark)
+            with self._state_lock:
+                fresh, reset = self._fresh_events(
+                    self.examine_replies, mark)
             if reset:
-                return {"replied": False, "reply": None,
-                        "elapsed_s": round(
-                            time.time() - t0, 3),
-                        "seen": 0, "reset": True,
-                        "previous_reply": previous,
-                        "strings_changed": None,
-                        "strings_added": [],
-                        "strings_removed": []}
-            for rec in fresh:
+                return result(False, None, 0, None, [], [],
+                              reset=True)
+            for index, rec in enumerate(fresh):
+                if not isinstance(rec, dict) \
+                        or "minor" not in rec \
+                        or "body" not in rec:
+                    continue
                 payload = (b"P\x1b" + bytes([rec["minor"]])
                            + struct.pack(
                                "<I", 6 + len(rec["body"]))
@@ -5091,35 +5318,27 @@ class PlayerSession(DMSession):
                     new_strings = [t for _o, t in
                                    parsed.get("strings", [])]
                     if previous is None:
-                        changed = None
-                        added, removed = [], []
-                    else:
-                        old_strings = [
-                            t for _o, t in
-                            previous.get("strings", [])]
-                        added = [t for t in new_strings
-                                 if t not in old_strings]
-                        removed = [t for t in old_strings
-                                   if t not in new_strings]
-                        changed = bool(added or removed)
-                    return {
-                        "replied": True, "reply": parsed,
-                        "elapsed_s": round(
-                            time.time() - t0, 1),
-                        "seen": len(fresh),
-                        "previous_reply": previous,
-                        "strings_changed": changed,
-                        "strings_added": added,
-                        "strings_removed": removed}
-            if time.time() >= deadline:
-                return {"replied": False, "reply": None,
-                        "elapsed_s": round(
-                            time.time() - t0, 1),
-                        "seen": len(fresh),
-                        "previous_reply": previous,
-                        "strings_changed": None,
-                        "strings_added": [],
-                        "strings_removed": []}
+                        return result(
+                            True, parsed, index + 1, None,
+                            [], [])
+                    old_strings = [
+                        t for _o, t in
+                        previous.get("strings", [])]
+                    added = list(
+                        (Counter(new_strings)
+                         - Counter(old_strings)).elements())
+                    removed = list(
+                        (Counter(old_strings)
+                         - Counter(new_strings)).elements())
+                    reordered = not added and not removed \
+                        and new_strings != old_strings
+                    return result(
+                        True, parsed, index + 1,
+                        bool(added or removed or reordered),
+                        added, removed, reordered)
+            if time.monotonic() >= deadline:
+                return result(False, None, len(fresh), None,
+                              [], [])
             time.sleep(0.05)
 
     #: Kinds that arrive on their own cadence in-world and
@@ -7880,12 +8099,15 @@ class PlayerSession(DMSession):
             if d != 0x50 or maj != 0x1B:
                 continue
             if mino in (0x02, 0x03, 0x04, 0x05, 0x06):
-                self.examine_replies.append({
-                    "minor": mino,
-                    "body": payload[off + 7:off + total],
-                    "seq": self._next_seq("_examine_seq"),
-                    "at": time.time()})
-                self._trim_ring(self.examine_replies)
+                with self._state_lock:
+                    self.examine_replies.append({
+                        "minor": mino,
+                        "body": payload[off + 7:off + total],
+                        "seq": self._next_seq("_examine_seq"),
+                        "generation": getattr(
+                            self, "_witness_generation", 0),
+                        "at": time.time()})
+                    self._trim_ring(self.examine_replies)
 
     def _record_loot(self, payload: bytes):
         """Record the loot/store-family replies: (25, 1)

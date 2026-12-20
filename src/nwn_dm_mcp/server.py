@@ -2583,11 +2583,24 @@ def tool_player_attack(args):
         w = res["witness"]
         lines.append(
             f"Queue witness: a (5, 1) UpdateObject mask "
-            f"0x{w['mask']:02x} for this creature naming "
-            f"the target arrived within {res['elapsed_s']} "
+            f"0x{w['mask']:02x} for this creature with a "
+            f"decoded action target naming the target "
+            f"arrived within {res['elapsed_s']} "
             "s of the send - the server accepted the "
             "message, resolved the target, and queued "
             "the action.")
+    elif res.get("weak_witnesses"):
+        for w in res["weak_witnesses"]:
+            lines.append(
+                f"Weak evidence only (not a queue witness): "
+                f"a (5, 1) UpdateObject mask "
+                f"0x{w['mask']:02x} by actor "
+                f"0x{w['actor_oid']:08x} - {w['evidence']}. "
+                "The attack action shape is undecoded, so "
+                "this does not prove the server queued the "
+                "attack; witness the effect instead: "
+                "(18, x) combat-chat traffic, the target "
+                "HP, the server log.")
     else:
         lines.append(
             f"No queue witness within {timeout:g} s: no "
@@ -4557,26 +4570,43 @@ def tool_player_party_list(args):
         CTX.player.party_list()
     except SessionError as e:
         raise ToolError(str(e))
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        if CTX.player.party_messages_total > before:
+    # Bound to the list reply minor (#361): the recorder
+    # counts any major-14 or party-chat traffic, so
+    # unrelated party traffic in the window used to read
+    # as the list reply. Only (14, 3) - the
+    # SendServerToPlayerParty_List answer - witnesses;
+    # anything else is reported as unrelated.
+    t0 = time.monotonic()
+    new = []
+    while True:
+        new = CTX.player.party_snapshot(since_seq=before)
+        if any(m["major"] == 0x0E and m["minor"] == 0x03
+               for m in new):
             break
-        time.sleep(0.25)
-    new = CTX.player.party_snapshot(since_seq=before)
+        if time.monotonic() - t0 >= timeout:
+            break
+        time.sleep(0.05)
+    replies = [m for m in new if m["major"] == 0x0E
+               and m["minor"] == 0x03]
+    unrelated = [m for m in new if m not in replies]
     lines = ["Party-list request queued (wire message "
              "14/2, sent on the next hold-loop tick)."]
-    if new:
-        for m in new:
+    if replies:
+        for m in replies:
             lines.append(
-                f"Incoming party traffic: major "
-                f"{m['major']} minor {m['minor']} body "
-                f"{m['body']}")
+                f"Party-list reply: major {m['major']} "
+                f"minor {m['minor']} body {m['body']}")
     else:
         lines.append(
             f"No party-list reply recorded within "
             f"{timeout:g} s - the request is queued "
             "regardless; check party_snapshot via "
             "perception later.")
+    for m in unrelated:
+        lines.append(
+            f"Unrelated party traffic in the window "
+            f"(not the list reply): major {m['major']} "
+            f"minor {m['minor']} body {m['body']}")
     return _text("\n".join(lines))
 
 

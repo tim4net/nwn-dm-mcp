@@ -125,17 +125,18 @@ def main():
     assert q[3] == build_input_change_door_state(OID, 1), \
         q[3].hex()
 
-    # attack_witnessed: a (5, 1) event naming the target
-    # (high bit masked, as the stream records it) is the
-    # queue witness; silence is an honest no-witness.
+    # attack_witnessed (#361): seq baseline at queue time,
+    # so a pre-queue event naming the target never
+    # witnesses; a census-only match is weak evidence, not
+    # witnessed; only a decoded action target by the known
+    # own actor witnesses.
     import time as _time
+    s._pinned_own_oid = 0x2222
     s.object_update_events.append({
         "received_at": _time.time() + 60,
         "object_id": 0x2222, "mask": 0x42,
-        "oids": [OID]})
-    # Future-dated event must not witness a send before it:
-    # use a short timeout and a target it does not name.
-    res = s.attack_witnessed(0x9999, timeout=0.2)
+        "action_target_id": OID, "oids": [OID]})
+    res = s.attack_witnessed(OID, timeout=0.2)
     assert res["witnessed"] is False, res
     s._raw_queue.get_nowait()
     import threading as _threading
@@ -143,6 +144,15 @@ def main():
         "received_at": _time.time(),
         "object_id": 0x2222, "mask": 0x42,
         "oids": [OID]})).start()
+    res = s.attack_witnessed(OID | 0x80000000, timeout=0.4)
+    assert res["witnessed"] is False, res
+    assert res["evidence_strength"] == "weak", res
+    assert s._raw_queue.get_nowait() == \
+        build_input_attack(OID | 0x80000000)
+    _threading.Timer(0.05, lambda: s.object_update_events.append({
+        "received_at": _time.time(),
+        "object_id": 0x2222, "mask": 0x42,
+        "action_target_id": OID, "oids": [OID]})).start()
     res = s.attack_witnessed(OID | 0x80000000, timeout=1.0)
     assert res["witnessed"] is True, res
     assert res["witness"]["mask"] == 0x42, res

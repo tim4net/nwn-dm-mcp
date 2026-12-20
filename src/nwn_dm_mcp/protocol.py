@@ -885,7 +885,10 @@ def _target_oid_field(name, value, allow_module=False) -> int:
     if oid == 0xFFFFFFFF:
         raise ValueError(
             f"{name} must not be OBJECT_INVALID, got {value!r}")
-    if oid == 0 and not allow_module:
+    if oid & 0x7FFFFFFF == 0 \
+            and not (allow_module and oid == 0):
+        # 0 is the module object and 0x80000000 is its
+        # high-bit alias: neither names a target (#361).
         raise ValueError(
             f"{name} must name a target object, not the "
             f"module object 0")
@@ -3274,7 +3277,8 @@ def build_input_follow(object_id: int) -> bytes:
     parameter). Length-fielded with the trailing zero
     byte, like the other input builders. Not yet
     live-verified (see the family note above)."""
-    body = (struct.pack("<I", _oid_field('object_id', object_id))
+    body = (struct.pack(
+                "<I", _target_oid_field('object_id', object_id))
             + struct.pack("<i", -5))
     return build_message(0x06, 0x1B, body + b"\x00")
 
@@ -3388,9 +3392,11 @@ def build_input_attack(object_id: int) -> bytes:
     state record naming the target, then combat-chat
     (18, x) traffic) is the live check owed at a free
     seat, INTERACT.md pass 28."""
-    return build_message(0x06, 0x02,
-                         struct.pack("<I", _oid_field('object_id', object_id))
-                         + b"\x00")
+    return build_message(
+        0x06, 0x02,
+        struct.pack(
+            "<I", _target_oid_field('object_id', object_id))
+        + b"\x00")
 
 
 def build_input_examine(object_id: int) -> bytes:
@@ -3402,9 +3408,11 @@ def build_input_examine(object_id: int) -> bytes:
     no action is queued and the creature does not walk.
     Length-fielded with the trailing zero byte; the byte
     is structural (examine reads no bits from it)."""
-    return build_message(0x06, 0x05,
-                         struct.pack("<I", _oid_field('object_id', object_id))
-                         + b"\x00")
+    return build_message(
+        0x06, 0x05,
+        struct.pack(
+            "<I", _target_oid_field('object_id', object_id))
+        + b"\x00")
 
 
 def build_input_dialog(object_id: int) -> bytes:
