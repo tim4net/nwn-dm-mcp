@@ -116,7 +116,15 @@ def main(argv):
         if not RESTYPE_RE.match(argv[4]):
             fail("restype %r is not a plain decimal integer"
                  % argv[4])
-        restype_want = int(argv[4])
+        # Strip leading zeros before int(): an argv restype with
+        # thousands of digits otherwise trips the interpreter
+        # int-string conversion limit and tracebacks instead of
+        # failing cleanly. More than five significant digits is
+        # necessarily outside 0..65535.
+        significant = argv[4].lstrip("0") or "0"
+        if len(significant) > 5:
+            fail("restype outside 0..65535")
+        restype_want = int(significant)
         if not 0 <= restype_want <= 0xFFFF:
             fail("restype %d outside 0..65535" % restype_want)
     else:

@@ -249,6 +249,22 @@ def test_bad_restype_forms_clean():
         assert "Traceback" not in proc.stderr, proc.stderr
 
 
+def test_huge_restype_digits_clean_no_traceback():
+    # Thousands of digits trip the interpreter int-string limit
+    # if passed straight to int(); must fail cleanly instead.
+    proc, data = run(build(GOOD), restype="9" * 5000)
+    assert proc.returncode != 0, proc.stdout
+    assert data is None, data
+    assert "restype" in proc.stderr.lower(), proc.stderr
+    assert "Traceback" not in proc.stderr, proc.stderr
+
+
+def test_zero_padded_huge_restype_still_extracts():
+    proc, data = run(build(GOOD), restype="0" * 5000 + "2014")
+    assert proc.returncode == 0, proc.stderr
+    assert data == b"AAAA", data
+
+
 def test_non_ascii_key_never_matches():
     def mutate(blob, offkey, offres, data_off):
         blob[offkey:offkey + 16] = b"\xff" + b"\x00" * 15
