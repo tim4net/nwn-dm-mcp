@@ -4413,6 +4413,32 @@ def _movement_number(name, value, positive=False,
     return float(value)
 
 
+def _witness_timeout(timeout, cap=60.0):
+    """Finite witness timeout, validated BEFORE any send
+    (#357): NaN parked the barter/loot poll loops forever
+    with the verb already queued, inf never expired, and a
+    string raised TypeError after the frame was sent.
+    Same shape as the dialog/movement validators."""
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) \
+            or timeout < 0 or timeout > cap:
+        raise SessionError(
+            "timeout must be a finite number of seconds "
+            f">= 0 and <= {cap:g} (0 checks once without "
+            f"waiting), got {timeout!r}")
+    return float(timeout)
+
+
+def _strict_bool(name, value):
+    """Strict session bool (#357): truthiness let the
+    string "false" lock/accept a trade and open windows."""
+    if not isinstance(value, bool):
+        raise SessionError(
+            f"{name} must be a bool, got {value!r}")
+    return value
+
+
 def _movement_position(value):
     """(x, y, z) from a position sample, or None when
     malformed (#353): strings/dicts are never iterated
@@ -4681,6 +4707,16 @@ class PlayerSession(DMSession):
         # non-baseline kinds in this census rather than a
         # pinned reply major.
         self.message_events = deque(maxlen=1000)
+        # Witness event rings (#357): monotonic seq per
+        # ring + a generation bumped on reconnect, so
+        # witness marks are seq values, never list lengths
+        # (length marks slice a fresh list at a stale
+        # offset after reconnect / ring eviction).
+        self._loot_seq = 0
+        self._barter_seq = 0
+        self._examine_seq = 0
+        self._census_seq = 0
+        self._witness_generation = 0
 
     def connect(self, host: str, port: int, account: str,
                 public_id: str, password: str, cdkey: str,
@@ -4711,6 +4747,15 @@ class PlayerSession(DMSession):
         # non-baseline kinds in this census rather than a
         # pinned reply major.
         self.message_events = deque(maxlen=1000)
+        # New witness generation (#357): a witness spanning
+        # this reset reports reset, never unwitnessed. Seq
+        # counters stay monotonic across reconnects.
+        self._witness_generation = getattr(
+            self, "_witness_generation", 0) + 1
+        for _attr in ("_loot_seq", "_barter_seq",
+                      "_examine_seq", "_census_seq"):
+            if not hasattr(self, _attr):
+                setattr(self, _attr, 0)
         return super().connect(host, port, account, public_id,
                                password, cdkey, flood_frames,
                                in_world_timeout, character=character)
@@ -4922,6 +4967,46 @@ class PlayerSession(DMSession):
                             time.time() - t0, 1)}
             time.sleep(0.1)
 
+    #: Witness rings are bounded (#357); seq marks make
+    #: eviction safe for in-flight witnesses.
+    WITNESS_RING_CAP = 1000
+
+    def _next_seq(self, attr):
+        value = getattr(self, attr, 0) + 1
+        setattr(self, attr, value)
+        return value
+
+    def _stamp_pending(self, events, attr):
+        # Direct-appended events (rigs/tests) carry no seq;
+        # stamp everything present at mark time so only
+        # arrivals after the mark read as fresh.
+        for e in list(events):
+            if isinstance(e, dict) and "seq" not in e:
+                e["seq"] = self._next_seq(attr)
+
+    def _event_mark(self, events, attr):
+        self._stamp_pending(events, attr)
+        return (getattr(self, attr, 0),
+                getattr(self, "_witness_generation", 0),
+                id(events))
+
+    def _fresh_events(self, events, mark):
+        """(post-mark events, reset?) - reset when the ring
+        was replaced or the generation bumped mid-witness."""
+        seq, generation, events_id = mark
+        if generation != getattr(
+                self, "_witness_generation", 0) \
+                or id(events) != events_id:
+            return [], True
+        return [e for e in list(events)
+                if isinstance(e, dict)
+                and e.get("seq", seq + 1) > seq], False
+
+    def _trim_ring(self, events):
+        excess = len(events) - self.WITNESS_RING_CAP
+        if excess > 0:
+            del events[:excess]
+
     def examine(self, object_id: int):
         """Examine a world object (wire (6, 5); INTERACT.md).
         The reply is immediate: an ExamineGui frame on major
@@ -4962,11 +5047,13 @@ class PlayerSession(DMSession):
         examine replies are immediate when they come:
         non-self examine proved 3/3 live 2026-12-07
         (INTERACT.md pass 14)."""
+        timeout = _witness_timeout(timeout)
         self._check_in_world("examine an object")
-        mark = len(self.examine_replies)
+        mark = self._event_mark(
+            self.examine_replies, "_examine_seq")
         want = object_id & 0x7FFFFFFF
         previous = None
-        for rec in reversed(self.examine_replies[:mark]):
+        for rec in reversed(list(self.examine_replies)):
             payload = (b"P\x1b" + bytes([rec["minor"]])
                        + struct.pack(
                            "<I", 6 + len(rec["body"]))
@@ -4978,9 +5065,19 @@ class PlayerSession(DMSession):
                 break
         t0 = time.time()
         self.examine(object_id)
-        deadline = t0 + max(0.0, timeout)
+        deadline = t0 + timeout
         while True:
-            fresh = list(self.examine_replies[mark:])
+            fresh, reset = self._fresh_events(
+                self.examine_replies, mark)
+            if reset:
+                return {"replied": False, "reply": None,
+                        "elapsed_s": round(
+                            time.time() - t0, 3),
+                        "seen": 0, "reset": True,
+                        "previous_reply": previous,
+                        "strings_changed": None,
+                        "strings_added": [],
+                        "strings_removed": []}
             for rec in fresh:
                 payload = (b"P\x1b" + bytes([rec["minor"]])
                            + struct.pack(
@@ -6244,12 +6341,14 @@ class PlayerSession(DMSession):
     def barter_lock_list(self, locked: bool = True):
         """Lock/unlock own offer list (wire (35, 7)).
         Both sides lock before either can accept."""
+        locked = _strict_bool("locked", locked)
         self._check_in_world("lock a trade list")
         self._raw_queue.put(build_barter_lock_list(locked))
 
     def barter_accept(self, accepted: bool = True):
         """Accept the trade (wire (35, 9)). The item
         transfer fires when both sides locked+accepted."""
+        accepted = _strict_bool("accepted", accepted)
         self._check_in_world("accept a trade")
         self._raw_queue.put(build_barter_accept(accepted))
 
@@ -6260,31 +6359,63 @@ class PlayerSession(DMSession):
 
     def barter_window(self, open_: bool = True):
         """Barter window notice (wire (35, 12))."""
+        open_ = _strict_bool("open", open_)
         self._check_in_world("signal the trade window")
         self._raw_queue.put(build_barter_window(open_))
 
-    def _barter_witnessed(self, minors, send, timeout):
-        """Send, then watch barter_events for a fresh
-        reply in minors. Silence is reported honestly:
-        add/remove/move have no dedicated reply, and a
-        gated start may draw only the (35, 11) reject."""
+    def _barter_witnessed(self, minors, send, timeout,
+                          judge):
+        """Send, then watch barter_events for a fresh reply
+        in minors that judge(event) binds to this verb
+        (#357). judge returns (verdict, witnessed) or None
+        for foreign/unbound traffic, which never witnesses
+        and is reported in other_replies. A named negative
+        verdict (refused is witnessed=True - it is the
+        server verdict on our start; closed/lock_mismatch
+        are witnessed=False) returns promptly instead of
+        posing as the verb it is not. Timeout is validated
+        before send; the mark is a seq taken at send."""
+        timeout = _witness_timeout(timeout)
         self._check_in_world("trade")
-        seen = len(self.barter_events)
+        mark = self._event_mark(
+            self.barter_events, "_barter_seq")
         t0 = time.time()
         send()
-        deadline = t0 + max(0.0, timeout)
+        deadline = t0 + timeout
+        other = []
         while True:
-            for e in self.barter_events[seen:]:
-                if e["minor"] in minors:
-                    return {"witnessed": True,
-                            "witness": e,
-                            "elapsed_s": round(
-                                time.time() - t0, 1)}
-            if time.time() >= deadline:
-                return {"witnessed": False,
-                        "witness": None,
+            fresh, reset = self._fresh_events(
+                self.barter_events, mark)
+            if reset:
+                return {"witnessed": False, "witness": None,
+                        "verdict": "reset", "reset": True,
+                        "other_replies": other,
                         "elapsed_s": round(
-                            time.time() - t0, 1)}
+                            time.time() - t0, 3)}
+            other = []
+            for e in fresh:
+                if e.get("minor") not in minors:
+                    continue
+                judged = judge(e)
+                if judged is None:
+                    other.append({
+                        "major": e.get("major"),
+                        "minor": e.get("minor"),
+                        "parsed": e.get("parsed")})
+                    continue
+                verdict, witnessed = judged
+                return {"witnessed": witnessed,
+                        "witness": e, "verdict": verdict,
+                        "reset": False,
+                        "other_replies": other,
+                        "elapsed_s": round(
+                            time.time() - t0, 3)}
+            if time.time() >= deadline:
+                return {"witnessed": False, "witness": None,
+                        "verdict": None, "reset": False,
+                        "other_replies": other,
+                        "elapsed_s": round(
+                            time.time() - t0, 3)}
             time.sleep(0.05)
 
     def barter_start_witnessed(
@@ -6292,63 +6423,177 @@ class PlayerSession(DMSession):
             initiator_id: int = OBJECT_INVALID,
             timeout: float = 6.0) -> dict:
         """Start + watch for (35, 2) start or (35, 11)
-        reject; either is a server verdict."""
+        reject bound to recipient_id (#357): a partner-
+        initiated or foreign start, and a reject naming a
+        different recipient, never witness our start.
+        verdict is "started" or "refused"."""
+        recipient = recipient_id & 0xFFFFFFFF
+
+        def judge(e):
+            parsed = e.get("parsed") or {}
+            if e["minor"] == 2:
+                if recipient in (parsed.get("object_id"),
+                                 parsed.get("other_id")):
+                    return ("started", True)
+                return None
+            if parsed.get("object_id") == recipient:
+                return ("refused", True)
+            return None
         return self._barter_witnessed(
             (2, 11),
             lambda: self.barter_start(recipient_id,
                                       initiator_id),
-            timeout)
+            timeout, judge)
 
     def barter_lock_witnessed(self, locked: bool = True,
                               timeout: float = 6.0) -> dict:
+        """Lock/unlock + watch (35, 8); the reply BOOL is
+        checked against the requested state (#357) - a
+        mismatch verdicts "lock_mismatch", unwitnessed."""
+        locked = _strict_bool("locked", locked)
+
+        def judge(e):
+            parsed = e.get("parsed") or {}
+            flags = parsed.get("flags") or []
+            if not flags:
+                return None
+            if flags[0] is locked:
+                return ("locked" if locked else "unlocked",
+                        True)
+            return ("lock_mismatch", False)
         return self._barter_witnessed(
             (8,), lambda: self.barter_lock_list(locked),
-            timeout)
+            timeout, judge)
 
     def barter_accept_witnessed(
             self, accepted: bool = True,
             timeout: float = 6.0) -> dict:
+        """Accept + watch (35, 10). A (35, 4) close in the
+        window verdicts "closed", witnessed=False (#357):
+        a cancel never witnesses an accept."""
+        accepted = _strict_bool("accepted", accepted)
+
+        def judge(e):
+            if e["minor"] == 4:
+                return ("closed", False)
+            return ("accepted" if accepted
+                    else "accept_withdrawn", True)
         return self._barter_witnessed(
             (10, 4), lambda: self.barter_accept(accepted),
-            timeout)
+            timeout, judge)
 
     def barter_close_witnessed(
             self, timeout: float = 6.0) -> dict:
         return self._barter_witnessed(
-            (4,), self.barter_close, timeout)
+            (4,), self.barter_close, timeout,
+            lambda e: ("closed", True))
 
     # ------------------------------------------------------------ loot
 
+    def _store_gold_baseline(self):
+        """Latest store gold named by a (7, 3) confirm or
+        (7, 4) panel this connection, or None (#357)."""
+        gold = None
+        for e in list(self.loot_events):
+            if e.get("major") == 0x07 and e.get(
+                    "minor") in (0x03, 0x04):
+                parsed = e.get("parsed") or {}
+                if isinstance(parsed.get("store_gold"), int):
+                    gold = parsed["store_gold"]
+        return gold
+
     def _loot_witnessed(self, major, minor, object_id,
-                        send, timeout):
+                        send, timeout, direction=None):
+        """Send, then watch loot_events for a fresh reply
+        naming object_id EXACTLY (#357): the old top-bit
+        masking aliased two oids differing only in bit 31.
+        The mark is a seq taken at send, so pre-send
+        traffic never witnesses and reconnect/eviction
+        cannot shift the window. direction="buy"/"sell"
+        (store confirms) is judged against the pre-send
+        store-gold baseline where readable: gold up is a
+        sell, gold down is a buy, and the wrong direction
+        never witnesses; no baseline (or unlimited gold)
+        witnesses with direction "unknown", named. The
+        fragment flag and verdict kind (confirmed /
+        cancelled for the even inventory minors) are named
+        in the result. Timeout validated before send."""
+        timeout = _witness_timeout(timeout)
         self._check_in_world("loot")
+        minors = (minor if isinstance(minor, tuple)
+                  else (minor,))
+        want = object_id & 0xFFFFFFFF
+        gold_before = (self._store_gold_baseline()
+                       if direction else None)
+        mark = self._event_mark(self.loot_events, "_loot_seq")
         t0 = time.time()
         send()
-        deadline = t0 + max(0.0, timeout)
+        deadline = t0 + timeout
         while True:
-            minors = (minor if isinstance(minor, tuple)
-                      else (minor,))
-            events = [e for e in self.loot_events
-                      if e["at"] >= t0
-                      and e["major"] == major
-                      and e["minor"] in minors]
+            fresh, reset = self._fresh_events(
+                self.loot_events, mark)
+            if reset:
+                return {"witnessed": False, "reply": None,
+                        "verdict": "reset", "reset": True,
+                        "direction": direction,
+                        "flag": None, "other_replies": [],
+                        "elapsed_s": round(
+                            time.time() - t0, 3)}
+            events = [e for e in fresh
+                      if e.get("major") == major
+                      and e.get("minor") in minors]
+            other = []
             for e in events:
-                parsed = e["parsed"] or {}
-                if parsed.get("object_id") in (
-                        object_id & 0xFFFFFFFF,
-                        object_id & 0x7FFFFFFF):
-                    return {"witnessed": True,
-                            "minor": e["minor"],
-                            "reply": parsed,
-                            "elapsed_s": round(
-                                time.time() - t0, 1)}
+                parsed = e.get("parsed") or {}
+                if parsed.get("object_id") != want:
+                    other.append({
+                        "major": e.get("major"),
+                        "minor": e.get("minor"),
+                        "parsed": e.get("parsed")})
+                    continue
+                seen_direction = None
+                if direction:
+                    gold = parsed.get("store_gold")
+                    if gold_before is None or gold is None \
+                            or gold < 0 or gold_before < 0 \
+                            or gold == gold_before:
+                        seen_direction = "unknown"
+                    elif gold > gold_before:
+                        seen_direction = "sell"
+                    else:
+                        seen_direction = "buy"
+                    if seen_direction not in (
+                            direction, "unknown"):
+                        other.append({
+                            "major": e.get("major"),
+                            "minor": e.get("minor"),
+                            "parsed": e.get("parsed"),
+                            "direction": seen_direction})
+                        continue
+                verdict = ("cancelled"
+                           if major == 0x0C
+                           and e["minor"] in (0x02, 0x04,
+                                              0x08, 0x0A)
+                           else "confirmed")
+                return {"witnessed": True,
+                        "minor": e["minor"],
+                        "reply": parsed,
+                        "verdict": verdict,
+                        "reset": False,
+                        "direction": seen_direction,
+                        "flag": parsed.get("flag"),
+                        "other_replies": other,
+                        "elapsed_s": round(
+                            time.time() - t0, 3)}
             if time.time() >= deadline:
                 return {"witnessed": False, "reply": None,
+                        "verdict": None, "reset": False,
+                        "direction": direction,
+                        "flag": None,
+                        "other_replies": other,
                         "elapsed_s": round(
-                            time.time() - t0, 1),
-                        "other_replies": [
-                            e["parsed"] for e in events]}
-            time.sleep(0.1)
+                            time.time() - t0, 3)}
+            time.sleep(0.05)
 
     def container_open_witnessed(self, object_id: int,
                                  timeout: float = 4.0) -> dict:
@@ -6367,6 +6612,7 @@ class PlayerSession(DMSession):
     def container_page(self, next_page: bool = True):
         """Turn the open container's page (wire
         (25, 2)/(25, 3)). No direct reply pinned."""
+        next_page = _strict_bool("next_page", next_page)
         self._check_in_world("turn a container page")
         self._raw_queue.put(
             build_gui_container_page(next_page))
@@ -6411,7 +6657,7 @@ class PlayerSession(DMSession):
             0x07, 0x03, item_id,
             lambda: self._raw_queue.put(
                 build_store_buy(item_id, x, y, target_id)),
-            timeout)
+            timeout, direction="buy")
 
     def store_sell_witnessed(self, item_id: int,
                              timeout: float = 4.0) -> dict:
@@ -6423,7 +6669,7 @@ class PlayerSession(DMSession):
             0x07, 0x03, item_id,
             lambda: self._raw_queue.put(
                 build_store_sell(item_id)),
-            timeout)
+            timeout, direction="sell")
 
     def store_close(self):
         """Close the open store (wire (7, 6))."""
@@ -6484,16 +6730,24 @@ class PlayerSession(DMSession):
         not proof of failure: no store open,
         insufficient gold, already identified and a
         wrong oid are all silent candidates."""
+        timeout = _witness_timeout(timeout)
         self._check_in_world("identify at a store")
+        # Marks are seq values taken immediately before the
+        # queue (#357): length marks broke across reconnect
+        # and census eviction, and unlocked gaps let
+        # pre-send traffic count as identify traffic.
         with self._state_lock:
             text_mark = self.server_messages_total
-        loot_mark = len(self.loot_events)
-        examine_mark = len(self.examine_replies)
-        census_mark = len(self.message_events)
+        loot_mark = self._event_mark(
+            self.loot_events, "_loot_seq")
+        examine_mark = self._event_mark(
+            self.examine_replies, "_examine_seq")
+        census_mark = self._event_mark(
+            self.message_events, "_census_seq")
         repo_before = self._repository_item_bracket(item_id)
         t0 = time.time()
         self._raw_queue.put(build_store_identify(item_id))
-        deadline = t0 + max(0.0, timeout)
+        deadline = t0 + timeout
         while time.time() < deadline:
             time.sleep(0.05)
         with self._state_lock:
@@ -6516,38 +6770,77 @@ class PlayerSession(DMSession):
                     if fb.get("text"):
                         entry["feedback_text"] = fb["text"]
             texts.append(entry)
+        # Loot replies labelled by major (#357): only
+        # major-7 replies are store replies; container /
+        # inventory traffic is reported separately and
+        # never sets traffic_seen.
+        fresh_loot, loot_reset = self._fresh_events(
+            self.loot_events, loot_mark)
         store_replies = [{
             "major": e["major"], "minor": e["minor"],
             "parsed": e["parsed"]}
-            for e in self.loot_events[loot_mark:]]
+            for e in fresh_loot if e.get("major") == 0x07]
+        other_loot = [{
+            "major": e["major"], "minor": e["minor"],
+            "parsed": e["parsed"]}
+            for e in fresh_loot if e.get("major") != 0x07]
+        # Examine panels bound to the item (#357): a panel
+        # for another target is ambient, reported apart.
+        want = item_id & 0x7FFFFFFF
+        fresh_examine, examine_reset = self._fresh_events(
+            self.examine_replies, examine_mark)
         examine_replies = []
-        for rec in self.examine_replies[examine_mark:]:
+        unbound_panels = []
+        for rec in fresh_examine:
             payload = (b"P\x1b" + bytes([rec["minor"]])
                        + struct.pack(
                            "<I", 6 + len(rec["body"]))
                        + rec["body"])
             parsed = parse_examine_reply(payload)
-            if parsed is not None:
+            if parsed is None:
+                continue
+            if parsed.get("target_oid", 0) \
+                    & 0x7FFFFFFF == want:
                 examine_replies.append(parsed)
+            else:
+                unbound_panels.append(parsed)
+        fresh_census, census_reset = self._fresh_events(
+            self.message_events, census_mark)
         kinds = {}
-        for e in list(self.message_events)[census_mark:]:
+        for e in fresh_census:
             kind = (e["major"], e["minor"])
             if kind in self.DIALOG_BASELINE_KINDS:
                 continue
             key = f"{kind[0]},{kind[1]}"
             kinds[key] = kinds.get(key, 0) + 1
         repo_after = self._repository_item_bracket(item_id)
+        repo_delta = repo_before != repo_after
+        # traffic_seen counts only evidence bound to this
+        # send (#357): store-major replies, item-bound
+        # panels, new message kinds, repository delta.
+        # Ambient server text / unbound panels / other-major
+        # loot are named in ambient_traffic_seen instead of
+        # posing as attributable traffic; a kinds-only or
+        # repository-only window is not silence.
         return {
             "traffic_seen": bool(
-                texts or store_replies or examine_replies),
+                store_replies or examine_replies
+                or kinds or repo_delta),
+            "ambient_traffic_seen": bool(
+                texts or other_loot or unbound_panels),
+            "reset": bool(loot_reset or examine_reset
+                          or census_reset),
             "success": None,
-            "elapsed_s": round(time.time() - t0, 1),
+            "elapsed_s": round(time.time() - t0, 3),
             "new_server_texts": texts,
             "new_store_replies": store_replies,
+            "new_other_loot_replies": other_loot,
             "new_examine_replies": examine_replies,
+            "new_unbound_examine_replies": unbound_panels,
             "message_kinds": kinds,
             "repository_before": repo_before,
             "repository_after": repo_after,
+            "repository_delta": repo_delta,
             "item_present_before": any(
                 v for v in repo_before.values()),
             "item_present_after": any(
@@ -6578,6 +6871,41 @@ class PlayerSession(DMSession):
         (never the origin - see build_inventory_drop);
         with neither given nor perceived it raises
         SessionError instead of sending."""
+        # Strict argument handling (#357): unknown kwargs
+        # used to vanish into defaults, an unhashable
+        # action raised a bare TypeError, and
+        # repository_move without repository_id a bare
+        # KeyError. All named before anything queues.
+        _witness_timeout(timeout)
+        allowed = {
+            "equip": {"slot", "creature_id"},
+            "drop": {"x", "y", "z"},
+            "unequip": {"x", "y", "creature_id"},
+            "repository_move": {"repository_id", "x", "y"},
+            "learn_scroll": set(),
+        }
+        if not isinstance(action, str) \
+                or action not in allowed:
+            raise ValueError(
+                f"unknown inventory action {action!r}")
+        unknown = sorted(set(kw) - allowed[action])
+        if unknown:
+            raise SessionError(
+                f"inventory {action} got unknown "
+                f"argument(s) {unknown}; allowed: "
+                f"{sorted(allowed[action]) or 'none'}")
+        if action == "repository_move" \
+                and "repository_id" not in kw:
+            raise SessionError(
+                "repository_move needs repository_id= "
+                "(the destination repository oid, "
+                "OBJECT_INVALID for own inventory)")
+        if action == "drop" and ("x" in kw) != ("y" in kw):
+            raise SessionError(
+                "drop position must be all-explicit (x and "
+                "y) or all-perceived (neither); one explicit "
+                "coordinate mixed with perceived is a "
+                "position nobody chose")
         if action == "drop" and ("x" not in kw
                                   or "y" not in kw):
             perceived = self._own_perceived_position()
@@ -6612,9 +6940,6 @@ class PlayerSession(DMSession):
                              lambda: build_inventory_learn_scroll(
                                  item_id)),
         }
-        if action not in forms:
-            raise ValueError(
-                f"unknown inventory action {action!r}")
         minors, build = forms[action]
         return self._loot_witnessed(
             0x0C, minors, item_id,
@@ -6674,10 +6999,28 @@ class PlayerSession(DMSession):
             else:
                 position, source = perceived
         if position is not None:
-            position = tuple(float(v) for v in position)
-            if len(position) != 3:
+            # Strict (#357): a string iterated per character
+            # ("123" -> (1, 2, 3)), dicts iterated keys, and
+            # bool/NaN/inf coordinates queued unchecked.
+            if isinstance(position, (str, bytes, bytearray,
+                                     dict)):
                 raise SessionError(
-                    "use_item position must be [x, y, z]")
+                    "use_item position must be [x, y, z] "
+                    f"numbers, got {position!r}")
+            try:
+                items = list(position)
+            except TypeError:
+                raise SessionError(
+                    "use_item position must be [x, y, z] "
+                    f"numbers, got {position!r}")
+            if len(items) != 3 or any(
+                    isinstance(v, bool)
+                    or not isinstance(v, (int, float))
+                    or not math.isfinite(v) for v in items):
+                raise SessionError(
+                    "use_item position must be [x, y, z] "
+                    f"finite numbers, got {position!r}")
+            position = tuple(float(v) for v in items)
         self._raw_queue.put(build_input_use_item(
             item_id, property_index, subproperty,
             target_id, position))
@@ -6696,6 +7039,8 @@ class PlayerSession(DMSession):
         #42). Contents ride the decoded (5, 1)
         repository stream (tags R inventory / I
         equipped slots; inventory_read surfaces them)."""
+        open_ = _strict_bool("open", open_)
+        flag = _strict_bool("flag", flag)
         self._check_in_world("open the inventory GUI")
         if panel is None:
             self._raw_queue.put(
@@ -6739,37 +7084,50 @@ class PlayerSession(DMSession):
         pre-refresh baseline. refreshed=False on timeout
         means the snapshot returned is the cached one -
         say so, never present it as fresh."""
+        timeout = _witness_timeout(timeout)
+        refresh = _strict_bool("refresh", refresh)
         self._check_in_world("read the inventory")
         if not refresh:
             return {**self.inventory_snapshot(),
-                    "refreshed": False, "waited_s": 0.0}
+                    "refreshed": False,
+                    "refreshed_tags": {"R": False,
+                                       "I": False},
+                    "waited_s": 0.0}
+        # Per-tag baselines (#357): either-tag-newer used
+        # to pose as a full refresh with the other tag
+        # stale or absent. refreshed means every tag that
+        # had streamed at baseline re-streamed (both, when
+        # neither had); refreshed_tags names each tag.
         with self._state_lock:
-            baseline = max(
-                (self.repository_items_by_tag[tag]
-                 ["received_at"]
-                 for tag in ("R", "I")
-                 if tag in self.repository_items_by_tag),
-                default=0.0)
+            baseline = {
+                tag: self.repository_items_by_tag[tag][
+                    "received_at"]
+                for tag in ("R", "I")
+                if tag in self.repository_items_by_tag}
+        targets = set(baseline) or {"R", "I"}
         self.gui_inventory(open_=False)
         self.gui_inventory(open_=True)
         t0 = time.time()
-        refreshed = False
-        while time.time() - t0 < timeout:
+        refreshed_tags = {"R": False, "I": False}
+        while True:
             with self._state_lock:
-                newest = max(
-                    (self.repository_items_by_tag[tag]
-                     ["received_at"]
-                     for tag in ("R", "I")
-                     if tag in
-                     self.repository_items_by_tag),
-                    default=0.0)
-            if newest > baseline:
-                refreshed = True
+                for tag in ("R", "I"):
+                    slot = self.repository_items_by_tag.get(
+                        tag)
+                    if slot is not None and slot[
+                            "received_at"] > baseline.get(
+                                tag, 0.0):
+                        refreshed_tags[tag] = True
+            if all(refreshed_tags[tag] for tag in targets):
+                break
+            if time.time() - t0 >= timeout:
                 break
             time.sleep(0.05)
         return {**self.inventory_snapshot(),
-                "refreshed": refreshed,
-                "waited_s": round(time.time() - t0, 1)}
+                "refreshed": all(
+                    refreshed_tags[tag] for tag in targets),
+                "refreshed_tags": refreshed_tags,
+                "waited_s": round(time.time() - t0, 3)}
 
     # ------------------------------------------------------------ cast + rest
 
@@ -7525,7 +7883,9 @@ class PlayerSession(DMSession):
                 self.examine_replies.append({
                     "minor": mino,
                     "body": payload[off + 7:off + total],
+                    "seq": self._next_seq("_examine_seq"),
                     "at": time.time()})
+                self._trim_ring(self.examine_replies)
 
     def _record_loot(self, payload: bytes):
         """Record the loot/store-family replies: (25, 1)
@@ -7554,7 +7914,10 @@ class PlayerSession(DMSession):
             self.loot_events.append({
                 "major": maj, "minor": mino,
                 "parsed": parsers[(maj, mino)](body),
-                "body": body, "at": time.time()})
+                "body": body,
+                "seq": self._next_seq("_loot_seq"),
+                "at": time.time()})
+            self._trim_ring(self.loot_events)
 
     def _record_barter(self, payload: bytes):
         """Record server barter replies (major 35):
@@ -7569,7 +7932,10 @@ class PlayerSession(DMSession):
             self.barter_events.append({
                 "major": maj, "minor": mino,
                 "parsed": parse_barter_reply(mino, body),
-                "body": body, "at": time.time()})
+                "body": body,
+                "seq": self._next_seq("_barter_seq"),
+                "at": time.time()})
+            self._trim_ring(self.barter_events)
 
     def _record_message_census(self, payload: bytes):
         """Census every server->client message (major, minor,
@@ -7582,6 +7948,7 @@ class PlayerSession(DMSession):
             self.message_events.append({
                 "major": maj, "minor": mino,
                 "body": payload[off + 7:off + total][:8192],
+                "seq": self._next_seq("_census_seq"),
                 "at": time.time()})
 
     def _record_login_replies(self, payload: bytes):
