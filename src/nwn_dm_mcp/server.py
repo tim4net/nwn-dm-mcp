@@ -4176,56 +4176,114 @@ def tool_player_examine(args):
     return _text("\n".join(lines))
 
 
+def _real_int(value):
+    return isinstance(value, int) \
+        and not isinstance(value, bool)
+
+
+def _real_number(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and value == value
+            and abs(value) != float("inf"))
+
+
 def _dialog_escape_text(value):
-    """Dialog text as one tool-output line (#349):
-    embedded newlines are escaped so entry/reply/echo
-    text cannot forge frame or parse_error lines."""
+    """Server/dialog text as one tool-output line
+    (#349, #367): backslash/CR/LF/tab, C0/C1 controls,
+    DEL, and bidi/zero-width controls are escaped so
+    entry/reply/echo/witness text cannot forge output
+    lines or hide/reorder rendered text."""
     if value is None:
         return "<missing>"
-    text = str(value)
-    return (text.replace("\\", "\\\\")
-            .replace("\r", "\\r")
-            .replace("\n", "\\n")
-            .replace("\t", "\\t"))
+    out = []
+    for ch in str(value):
+        o = ord(ch)
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ch == '"':
+            out.append('\\"')
+        elif o < 0x20 or 0x7F <= o <= 0x9F:
+            out.append(f"\\x{o:02x}")
+        elif o in (0x061C, 0x200E, 0x200F, 0x202A,
+                   0x202B, 0x202C, 0x202D, 0x202E,
+                   0x2066, 0x2067, 0x2068, 0x2069,
+                   0xFEFF):
+            out.append(f"\\u{o:04x}")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _fmt_field(value, hexfmt=False):
+    """Validated int field for post-send rendering
+    (#367): bool/str/None shape drift renders named,
+    never verbatim (True is not oid 1 / slot True)."""
+    if value is None:
+        return "<missing>"
+    if not _real_int(value):
+        return "<invalid>"
+    return f"0x{value:08x}" if hexfmt else str(value)
+
+
+_DIALOG_HEX_CAP = 512
 
 
 def _dialog_frame_lines(f):
-    """One dialog-watch frame as tool output lines: the
-    raw body (always - it is the witness) plus the
-    canonical parse when the session attached one
-    (passes 19-23): entry text, replies with their
-    full-RepliesList slot indices, or the (9,12)
-    reply-accepted echo text. Defensive (#349): a
-    shape drift names the missing field instead of
-    KeyErroring the whole tool reply after a
-    successful verb, rendered text is newline-escaped,
-    and odd-length/non-hex body_hex is named invalid
-    instead of silently flooring the byte count."""
+    """One dialog-watch frame as tool output lines
+    (#349, #367). Defensive: shape drift names the
+    missing/invalid field instead of KeyErroring the
+    whole tool reply after a successful verb, all
+    rendered text is control-escaped, header fields
+    are type-checked before interpolation, body_bytes
+    is validated, and rendered hex is capped."""
     if not isinstance(f, dict):
-        return [f"  <malformed frame record: {f!r}>"]
+        return ["  <malformed frame record: "
+                + _dialog_escape_text(repr(f)) + ">"]
     body_hex = f.get("body_hex")
+    body_bytes = f.get("body_bytes")
     if isinstance(body_hex, str) and body_hex \
             and len(body_hex) % 2 == 0:
         try:
             byte_count = len(bytes.fromhex(body_hex))
         except ValueError:
             byte_count = None
-    elif body_hex == "":
-        byte_count = f.get("body_bytes")
+    elif body_hex == "" and _real_int(body_bytes) \
+            and body_bytes >= 0:
+        byte_count = body_bytes
     else:
         byte_count = None
     if byte_count is None:
-        size = "invalid body_hex"
+        size = "invalid body_hex/body_bytes"
     else:
         size = f"{byte_count} bytes"
         if f.get("body_truncated"):
-            size += (f" shown of "
-                     f"{f.get('body_bytes')} total, "
+            total = (str(body_bytes)
+                     if _real_int(body_bytes)
+                     and body_bytes >= 0 else "<invalid>")
+            size += (f" shown of {total} total, "
                      "truncated")
+    if isinstance(body_hex, str):
+        shown_hex = body_hex[:_DIALOG_HEX_CAP]
+        if len(body_hex) > _DIALOG_HEX_CAP:
+            shown_hex += (
+                f"...<truncated, {len(body_hex)} "
+                "hex chars total>")
+    else:
+        shown_hex = "<missing>"
+    at_s = f.get("at_s")
+    at_txt = (f"{at_s:g}" if _real_number(at_s)
+              else "<invalid>")
     lines = [
-        f"  ({f.get('major')}, {f.get('minor')}) at "
-        f"+{f.get('at_s')} s, {size}: "
-        f"{body_hex if isinstance(body_hex, str) else '<missing>'}"]
+        f"  ({_fmt_field(f.get('major'))}, "
+        f"{_fmt_field(f.get('minor'))}) at "
+        f"+{at_txt} s, {size}: {shown_hex}"]
     if f.get("bound") is False:
         lines.append(
             "    unbound: identity does not match this "
@@ -4241,11 +4299,9 @@ def _dialog_frame_lines(f):
             "    entry: "
             + _dialog_escape_text(parsed.get("entry_text")))
     if "replies" in parsed:
-        entry_index = parsed.get("entry_index")
         lines.append(
             "    replies for entry "
-            + ("<missing>" if entry_index is None
-               else str(entry_index))
+            + _fmt_field(parsed.get("entry_index"))
             + " (slot_index = full-RepliesList index):")
         replies = parsed.get("replies")
         if not isinstance(replies, list):
@@ -4256,31 +4312,89 @@ def _dialog_frame_lines(f):
                     lines.append(
                         "      <malformed reply record>")
                     continue
-                slot = r.get("slot_index")
                 lines.append(
                     "      ["
-                    + ("<missing>" if slot is None
-                       else str(slot))
+                    + _fmt_field(r.get("slot_index"))
                     + "] "
                     + _dialog_escape_text(r.get("text")))
     if (f.get("major"), f.get("minor")) == (9, 12) \
             and parsed:
-        speaker = parsed.get("speaker_oid")
-        target = parsed.get("target_oid")
         lines.append(
             "    echo: "
             + _dialog_escape_text(parsed.get("text"))
             + " (speaker "
-            + ("<missing>" if not isinstance(speaker, int)
-               else f"0x{speaker:08x}")
+            + _fmt_field(parsed.get("speaker_oid"),
+                         hexfmt=True)
             + ", target "
-            + ("<missing>" if not isinstance(target, int)
-               else f"0x{target:08x}")
+            + _fmt_field(parsed.get("target_oid"),
+                         hexfmt=True)
             + ")")
     if f.get("parse_error"):
         lines.append(
             "    parse_error: "
             + _dialog_escape_text(f.get("parse_error")))
+    return lines
+
+
+def _dialog_result_parts(res, verb):
+    """Guarded (frames, missing-field lines) for a
+    dialog result (#367): the verb already sent, so
+    shape drift must render, never raise and invite a
+    re-send that advances twice."""
+    if not isinstance(res, dict):
+        return [], [f"Result record malformed "
+                    f"({type(res).__name__}); the {verb} "
+                    "was already sent - do not retry "
+                    "blindly, witness state first."]
+    frames = res.get("frames")
+    notes = []
+    if frames is None:
+        notes.append("Result missing 'frames' field; "
+                     f"the {verb} was already sent - "
+                     "do not retry blindly.")
+        frames = []
+    elif not isinstance(frames, list):
+        notes.append("Result 'frames' field invalid "
+                     f"({type(frames).__name__}); the "
+                     f"{verb} was already sent - do not "
+                     "retry blindly.")
+        frames = []
+    return frames, notes
+
+
+def _dialog_kinds_txt(res):
+    kinds = res.get("kinds") if isinstance(res, dict) \
+        else None
+    if kinds is None:
+        return "missing 'kinds' field"
+    if not isinstance(kinds, (list, tuple)):
+        return "invalid 'kinds' field"
+    return _dialog_escape_text(
+        ", ".join(str(k) for k in kinds)) or "none"
+
+
+def _dialog_elapsed_txt(res):
+    elapsed = res.get("elapsed_s") \
+        if isinstance(res, dict) else None
+    return (f"{elapsed:g}" if _real_number(elapsed)
+            else "<missing/invalid elapsed_s>")
+
+
+def _dialog_tail_lines(res, frames):
+    lines = []
+    if isinstance(res, dict) and res.get("partial"):
+        lines.append(
+            "Partial witness: a bound entry or "
+            "replies frame arrived without its "
+            "pair; that is not a complete open/advance.")
+    for f in frames:
+        lines.extend(_dialog_frame_lines(f))
+    truncated = res.get("truncated_frames") \
+        if isinstance(res, dict) else None
+    if _real_int(truncated) and truncated > 0:
+        lines.append(
+            f"{truncated} further frame(s) truncated "
+            "from this result.")
     return lines
 
 
@@ -4299,34 +4413,37 @@ def tool_player_dialog(args):
         "creature completes silently and never opens its "
         "conversation (INTERACT.md pass 15; Celie probe "
         "2026-12-08)."]
-    if not res["opened"]:
+    frames, notes = _dialog_result_parts(res, "dialog")
+    opened = res.get("opened") \
+        if isinstance(res, dict) else None
+    if not isinstance(opened, bool):
+        lines.append(
+            "Result missing/invalid 'opened' field; "
+            "the dialog was already sent - do not "
+            "retry blindly, witness state first.")
+        lines.extend(notes)
+        lines.extend(_dialog_tail_lines(res, frames))
+        return _text("\n".join(lines))
+    if not opened:
         lines.append(
             f"No conversation opened within {timeout:g} s "
-            f"(new message kinds: {res['kinds'] or 'none'}). "
+            f"(new message kinds: "
+            f"{_dialog_kinds_txt(res)}). "
             "That is not proof the send failed - it queues "
             "on the hold loop; check the object id is a "
             "live, in-range, dialog-bearing creature and "
             "retry. (The verb itself is live-proven: "
             "Celie opened 0.06 s after the send, "
             "2026-12-08.)")
-        if res.get("partial"):
-            lines.append(
-                "Partial witness: a bound entry or "
-                "replies frame arrived without its "
-                "pair; that is not a complete open.")
-        for f in res.get("frames") or []:
-            lines.extend(_dialog_frame_lines(f))
-        if res.get("truncated_frames"):
-            lines.append(
-                f"{res['truncated_frames']} further "
-                "frame(s) truncated from this result.")
+        lines.extend(notes)
+        lines.extend(_dialog_tail_lines(res, frames))
         return _text("\n".join(lines))
     lines.append(
         f"Conversation traffic arrived within "
-        f"{res['elapsed_s']} s: {len(res['frames'])} "
+        f"{_dialog_elapsed_txt(res)} s: {len(frames)} "
         "non-baseline frame(s).")
-    for f in res["frames"]:
-        lines.extend(_dialog_frame_lines(f))
+    lines.extend(notes)
+    lines.extend(_dialog_tail_lines(res, frames))
     lines.append(
         "Choose a reply with player_dialog_reply - "
         "reply_index is the index in the entry's FULL "
@@ -4362,50 +4479,60 @@ def tool_player_dialog_reply(args):
         f"(wire message 20/03, target object "
         f"0x{oid:08x}, reply full-index {reply_index} "
         f"of entry {entry_index})."]
-    if not res["advanced"]:
+    frames, notes = _dialog_result_parts(
+        res, "dialog reply")
+    advanced = res.get("advanced") \
+        if isinstance(res, dict) else None
+    if not isinstance(advanced, bool):
+        lines.append(
+            "Result missing/invalid 'advanced' field; "
+            "the reply was already sent - do not "
+            "retry blindly (a re-send advances twice), "
+            "witness state first.")
+        lines.extend(notes)
+        lines.extend(_dialog_tail_lines(res, frames))
+        return _text("\n".join(lines))
+    if not advanced:
         lines.append(
             f"No dialog advance within {timeout:g} s "
             f"(new message kinds: "
-            f"{res['kinds'] or 'none'}). That is not "
+            f"{_dialog_kinds_txt(res)}). That is not "
             "proof the send failed; check a conversation "
             "is open with this target and that the "
             "indices are the full-RepliesList index and "
             "current entry, then retry.")
-        if res.get("partial"):
-            lines.append(
-                "Partial witness: a bound entry or "
-                "replies frame arrived without its "
-                "pair; that is not a complete advance.")
-        for f in res.get("frames") or []:
-            lines.extend(_dialog_frame_lines(f))
-        if res.get("truncated_frames"):
-            lines.append(
-                f"{res['truncated_frames']} further "
-                "frame(s) truncated from this result.")
+        lines.extend(notes)
+        lines.extend(_dialog_tail_lines(res, frames))
         return _text("\n".join(lines))
+    entry_text = res.get("entry_text")
+    replies = res.get("replies")
+    # Empty entry + empty replies is an echo/close
+    # shape, not a live dialog (#367).
     has_dialog = bool(
-        res.get("entry_text") is not None
-        and res.get("replies") is not None) or any(
+        isinstance(entry_text, str) and entry_text
+        and isinstance(replies, list) and replies) or any(
             isinstance(f, dict)
             and (f.get("major"), f.get("minor"))
             in ((20, 1), (20, 2))
             and f.get("bound") is True
-            and f.get("parsed")
-            for f in res.get("frames") or [])
+            and isinstance(f.get("parsed"), dict)
+            and (bool(f["parsed"].get("entry_text"))
+                 or bool(f["parsed"].get("replies")))
+            for f in frames)
     if res.get("echo_witnessed") and not has_dialog:
         lines.append(
             f"Reply accepted within "
-            f"{res['elapsed_s']} s: the (9,12) "
+            f"{_dialog_elapsed_txt(res)} s: the (9,12) "
             "reply-accepted echo arrived with no "
             "(20,x) pair after it - the conversation "
             "likely closed (exit reply). "
-            f"{len(res['frames'])} non-baseline "
+            f"{len(frames)} non-baseline "
             "frame(s) follow.")
     else:
         lines.append(
             f"Conversation advanced within "
-            f"{res['elapsed_s']} s: "
-            f"{len(res['frames'])} non-baseline "
+            f"{_dialog_elapsed_txt(res)} s: "
+            f"{len(frames)} non-baseline "
             "frame(s)"
             + ("; the (9,12) reply-accepted echo "
                "is among them"
@@ -4414,52 +4541,112 @@ def tool_player_dialog_reply(args):
             "- a visible-position index advances to "
             "the wrong entry instead of failing "
             "(pass 18).")
-    for f in res["frames"]:
-        lines.extend(_dialog_frame_lines(f))
+    lines.extend(notes)
+    lines.extend(_dialog_tail_lines(res, frames))
     return _text("\n".join(lines))
 
 
 def _server_text_mark(texts):
     """Highest server-text seq in a snapshot (#360).
     Entries without a seq (stub sessions) fall back to
-    list position, which is append-ordered."""
+    list position, which is append-ordered. Bool seqs
+    and malformed entries never mint a mark (#367)."""
     mark = 0
+    if not isinstance(texts, list):
+        return mark
     for i, t in enumerate(texts):
+        if not isinstance(t, dict):
+            continue
         seq = t.get("seq")
-        mark = max(mark, seq if isinstance(seq, int)
+        mark = max(mark, seq if _real_int(seq)
                    else i + 1)
     return mark
 
 
-def _watch_server_text(timeout, baseline, match=None):
-    """First server text with seq past `baseline` (the
-    queue-time mark from the session receipt, #360), or
-    None. Seq baselining counts identical repeats and
-    excludes text that arrived before the verb queued
-    (e.g. during a cast settle) - the old text-set
-    baseline did neither. `match` optionally binds the
-    text; without it the caller must name the result
-    unbound, never a verb witness."""
-    t0 = time.time()
+def _snapshot_server_texts():
+    """Validated server_texts list, or ValueError
+    naming the drift (#367)."""
+    snap = CTX.player.perception_snapshot()
+    if not isinstance(snap, dict):
+        raise ValueError(
+            "perception_snapshot returned "
+            f"{type(snap).__name__}, not a dict")
+    texts = snap.get("server_texts")
+    if not isinstance(texts, list):
+        raise ValueError(
+            "perception_snapshot missing/invalid "
+            "'server_texts' list")
+    return texts
+
+
+def _fallback_text_mark(tool):
+    """Pre-send baseline mark. A snapshot failure here
+    refuses BEFORE the verb queues (#367) - the same
+    failure after the send must instead report
+    sent-but-unwitnessed, never raise into a retry."""
+    try:
+        return _server_text_mark(_snapshot_server_texts())
+    except Exception as e:
+        raise ToolError(
+            f"{tool}: server-text snapshot failed "
+            f"before send ({_dialog_escape_text(e)}); "
+            "nothing was sent")
+
+
+def _watch_server_texts(timeout, baseline, match=None):
+    """(texts, error) for server texts with seq past
+    `baseline` (#360 queue-time mark, #367): ALL
+    matching texts present when the watch first sees
+    any (identical repeats count by seq; later texts
+    in the same snapshot are not dropped), escaped by
+    the caller. Monotonic deadline - wall-clock steps
+    cannot stretch/shrink the window. A snapshot
+    failure returns ([], error) instead of raising:
+    the verb already queued, and an escaping error
+    invites a double-cast/re-rest retry. `match`
+    optionally binds the text; without it the caller
+    must name the result unbound."""
+    deadline = time.monotonic() + timeout
     while True:
-        texts = CTX.player.perception_snapshot()[
-            "server_texts"]
+        try:
+            texts = _snapshot_server_texts()
+        except Exception as e:
+            return [], str(e)
+        seen = []
         for i, t in enumerate(texts):
+            if not isinstance(t, dict):
+                continue
+            text = t.get("text")
+            if not isinstance(text, str):
+                continue
             seq = t.get("seq")
-            if not isinstance(seq, int):
+            if not _real_int(seq):
                 seq = i + 1
             if seq > baseline and (
-                    match is None or match(t["text"])):
-                return t["text"]
-        if time.time() - t0 >= timeout:
-            return None
-        time.sleep(0.25)
+                    match is None or match(text)):
+                seen.append(text)
+        if seen:
+            return seen, None
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return [], None
+        time.sleep(min(0.25, remaining))
 
 
 def _receipt_mark(receipt, fallback):
     seq = (receipt or {}).get("server_text_seq") \
         if isinstance(receipt, dict) else None
-    return seq if isinstance(seq, int) else fallback
+    return seq if _real_int(seq) else fallback
+
+
+def _unwitnessed_line(watch_err):
+    return (
+        "Sent but unwitnessed: the server-text "
+        "snapshot failed during the watch ("
+        + _dialog_escape_text(watch_err)
+        + "); the verb already queued - do not retry "
+        "blindly (a retry double-sends), witness "
+        "state first.")
 
 
 def tool_player_rest(args):
@@ -4468,15 +4655,14 @@ def tool_player_rest(args):
     # queued. Validate first, like every verb here.
     timeout = _tail_timeout(args, "player_rest",
                             default=3.0)
-    fallback = _server_text_mark(
-        CTX.player.perception_snapshot()["server_texts"])
+    fallback = _fallback_text_mark("player_rest")
     try:
         receipt = CTX.player.rest()
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     # Pinned rest match (#360): the live-proven line,
     # not any substring lookalike (forest/arrested).
-    seen = _watch_server_text(
+    seen, watch_err = _watch_server_texts(
         timeout, _receipt_mark(receipt, fallback),
         match=lambda text: text.strip().lower()
         == "you have begun to rest")
@@ -4485,9 +4671,14 @@ def tool_player_rest(args):
         "6/0D, empty body). Live-proven 2026-12-06: the "
         "spike answered \"You have begun to rest\" "
         "(INTERACT.md)."]
-    if seen:
-        lines.append(f"Server witness: \"{seen}\" "
-                     "arrived within the watch window.")
+    if watch_err:
+        lines.append(_unwitnessed_line(watch_err))
+    elif seen:
+        for text in seen:
+            lines.append(
+                "Server witness: \""
+                + _dialog_escape_text(text)
+                + "\" arrived within the watch window.")
     else:
         lines.append(
             f"No rest server text within {timeout:g} s - "
@@ -4499,20 +4690,37 @@ def tool_player_rest(args):
     return _text("\n".join(lines))
 
 
+# Pinned ChangeDoorState selectors (#324 builder,
+# #367 tool): 21 opens; 0/1/2/3/204/205/206 are the
+# live-probed close-or-nothing values. Every other
+# WORD used to queue close, so a typo (22, 210)
+# closed the door the operator meant to open.
+_DOOR_ANIMATIONS = (0, 1, 2, 3, 21, 204, 205, 206)
+
+
 def tool_player_door_state(args):
     oid = _tail_oid(args, "player_door_state")
     animation = _require_int(
         args, "animation", "player_door_state",
         0, 0xFFFF)
+    if animation not in _DOOR_ANIMATIONS:
+        raise ToolError(
+            "player_door_state 'animation' must be a "
+            "pinned door selector (21 open; "
+            "0/1/2/3/204/205/206 close), got "
+            f"{animation} - refusing pre-send rather "
+            "than queueing close on a typo")
     try:
         CTX.player.change_door_state(oid, animation)
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
+    action = ("AddOpenDoorAction" if animation == 21
+              else "AddCloseDoorAction")
     return _text(
         "ChangeDoorState sent on the player session "
         f"(wire message 6/03, door object 0x{oid:08x}, "
         f"animation WORD {animation}). The handler "
-        "queues AddOpenDoorAction for WORD 21, AddCloseDoorAction otherwise; "
+        f"queues {action} for this pinned selector; "
         "there is no reply frame and no queue witness. "
         "Witness the door state server-side (bridge "
         "inspect open:/locked:) or in the object "
@@ -4521,44 +4729,100 @@ def tool_player_door_state(args):
         "not close it, so closing rides this verb.")
 
 
+def _stream_ticks(snap):
+    """Validated (54,2) tick count or None (#367)."""
+    if not isinstance(snap, dict):
+        return None
+    stream = snap.get("stream")
+    if not isinstance(stream, dict):
+        return None
+    ticks = stream.get("ticks_54_2")
+    if not _real_int(ticks) or ticks < 0:
+        return None
+    return ticks
+
+
 def tool_player_area_loaded_reanswer(args):
     timeout = _tail_timeout(
         args, "player_area_loaded_reanswer",
         default=10.0)
-    snap = CTX.player.perception_snapshot()["stream"]
-    ticks_before = snap["ticks_54_2"]
+    try:
+        snap = CTX.player.perception_snapshot()
+    except Exception as e:
+        raise ToolError(
+            "player_area_loaded_reanswer: snapshot "
+            "failed before fire ("
+            + _dialog_escape_text(e)
+            + "); nothing was sent")
+    ticks_before = _stream_ticks(snap)
+    if ticks_before is None:
+        raise ToolError(
+            "player_area_loaded_reanswer: snapshot "
+            "missing/invalid 'ticks_54_2' before fire; "
+            "nothing was sent (no baseline, no verdict)")
     answers_before = getattr(
         CTX.player, "area_loaded_answers", None)
     try:
         CTX.player.area_loaded_reanswer()
     except SessionError as e:
         raise ToolError(str(e))
-    t0 = time.time()
+    # Post-fire: guarded reads on a monotonic deadline.
+    # Shape drift here reports sent-but-unwitnessed,
+    # never raises into a re-fire (#367).
     ticks_after = ticks_before
-    while time.time() - t0 < timeout:
-        ticks_after = CTX.player.perception_snapshot(
-            )["stream"]["ticks_54_2"]
+    watch_err = None
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            ticks = _stream_ticks(
+                CTX.player.perception_snapshot())
+        except Exception as e:
+            watch_err = str(e)
+            break
+        if ticks is None:
+            watch_err = ("snapshot missing/invalid "
+                         "'ticks_54_2' during watch")
+            break
+        ticks_after = ticks
         if ticks_after > ticks_before:
             break
-        time.sleep(0.25)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.25, remaining))
     answers_after = getattr(
         CTX.player, "area_loaded_answers", None)
+    after_txt = ("<unwitnessed>" if watch_err
+                 else str(ticks_after))
     lines = [
         "Manual AreaLoaded re-answer sent on the player "
         "session (wire message 4/03, bare form). "
-        f"(54, 2) ticks {ticks_before} -> {ticks_after} "
+        f"(54, 2) ticks {ticks_before} -> {after_txt} "
         f"within {timeout:g} s."]
     if answers_before is not None:
         lines.append(
-            f"area_loaded_answers {answers_before} -> "
-            f"{answers_after}.")
-    if ticks_before > 0:
+            "area_loaded_answers "
+            + _fmt_field(answers_before)
+            + " -> " + _fmt_field(answers_after) + ".")
+    if watch_err:
+        lines.append(
+            "Sent but unwitnessed: "
+            + _dialog_escape_text(watch_err)
+            + "; the (4, 3) already queued - do not "
+            "re-fire blindly, witness state first.")
+    elif ticks_before > 0:
+        movement = (
+            f"ticks advanced {ticks_before} -> "
+            f"{ticks_after} during the watch"
+            if ticks_after > ticks_before else
+            f"no tick advance observed "
+            f"({ticks_before} -> {ticks_after})")
         lines.append(
             "Ticks were already nonzero before the fire; "
             "seat was placed, not in entry limbo, so "
             "this fire is a harmless no-verdict (live "
             "2026-12-12 glimmer seat: answers 2 -> 3, "
-            "ticks kept climbing).")
+            f"ticks kept climbing); {movement}.")
     elif ticks_after > ticks_before:
         lines.append(
             "Tick stream is moving: the server accepted "
@@ -4585,17 +4849,19 @@ def tool_player_cast(args):
     spell_id = _require_int(args, "spell_id",
                             "player_cast",
                             0, 0xFFFFFFFF)
+    # Bounds match the builder caps (#367): wider
+    # tool bounds only raised after the settle wait.
     multi_class = _int_arg(args, "multi_class",
                            "player_cast", default=0,
-                           lo=0, hi=0xFF)
+                           lo=0, hi=2)
     domain_level = _int_arg(args, "domain_level",
                             "player_cast", default=0,
-                            lo=0, hi=0xFF)
+                            lo=0, hi=9)
     meta_type = _int_arg(args, "meta_type",
                          "player_cast", default=0,
-                         lo=0, hi=0xFF)
+                         lo=0, hi=0x3F)
     flags = _int_arg(args, "flags", "player_cast",
-                     default=0, lo=0, hi=0xFF)
+                     default=0, lo=0, hi=0x07)
     spell_target_type = _int_arg(
         args, "spell_target_type", "player_cast",
         default=0, lo=0, hi=0xFFFF)
@@ -4613,8 +4879,16 @@ def tool_player_cast(args):
     if flags & 0x02 and position is None:
         raise ToolError("player_cast flags HAS_POSITION "
                         "(0x2) needs 'position' - [x, y, z]")
-    fallback = _server_text_mark(
-        CTX.player.perception_snapshot()["server_texts"])
+    # Reverse checks (#367): target/position without
+    # their flag would be dropped off the wire; refuse
+    # pre-send, not in the builder after the settle.
+    if target is not None and not flags & 0x01:
+        raise ToolError("player_cast 'target' needs "
+                        "flags HAS_TARGET (0x1)")
+    if position is not None and not flags & 0x02:
+        raise ToolError("player_cast 'position' needs "
+                        "flags HAS_POSITION (0x2)")
+    fallback = _fallback_text_mark("player_cast")
     try:
         settle = CTX.player.cast_spell(
             spell_id, multi_class, domain_level, meta_type,
@@ -4623,9 +4897,12 @@ def tool_player_cast(args):
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
-    waited = (settle or {}).get("waited_s") or 0.0
-    age = (settle or {}).get("age_s")
-    seen = _watch_server_text(
+    settle = settle if isinstance(settle, dict) else {}
+    waited = settle.get("waited_s")
+    waited = waited if _real_number(waited) else 0.0
+    age = settle.get("age_s")
+    age = age if _real_number(age) else None
+    seen, watch_err = _watch_server_texts(
         timeout, _receipt_mark(settle, fallback))
     lines = [
         f"Cast sent on the player session (wire message "
@@ -4641,13 +4918,19 @@ def tool_player_cast(args):
             f"Post-login settle: waited {waited:.1f} s "
             f"before sending, so the cast went out "
             f"{age_txt} (bisected threshold (12, 15] s; "
-            f"20 s with margin, cast-only).")
-    if seen:
-        lines.append(
-            f"New server text within the watch window "
-            f"(unbound - not bound to this verb; any "
-            f"post-queue text reads this way): "
-            f"\"{seen}\".")
+            f"20 s with margin, cast-only). The watch "
+            f"window is {timeout:g} s after queue, so "
+            f"total elapsed is settle plus watch.")
+    if watch_err:
+        lines.append(_unwitnessed_line(watch_err))
+    elif seen:
+        for text in seen:
+            lines.append(
+                "New server text within the watch "
+                "window (unbound - not bound to this "
+                "verb; any post-queue text reads this "
+                "way): \""
+                + _dialog_escape_text(text) + "\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4670,7 +4953,7 @@ def tool_player_cast_spell_like(args):
         lo=1, hi=60)
     flags = _int_arg(args, "flags",
                      "player_cast_spell_like",
-                     default=0, lo=0, hi=0xFF)
+                     default=0, lo=0, hi=0x03)
     target = None
     if args.get("target") is not None:
         target = _tail_oid(
@@ -4688,8 +4971,16 @@ def tool_player_cast_spell_like(args):
         raise ToolError("player_cast_spell_like flags "
                         "HAS_POSITION (0x2) needs "
                         "'position' - [x, y, z]")
-    fallback = _server_text_mark(
-        CTX.player.perception_snapshot()["server_texts"])
+    if target is not None and not flags & 0x01:
+        raise ToolError("player_cast_spell_like "
+                        "'target' needs flags "
+                        "HAS_TARGET (0x1)")
+    if position is not None and not flags & 0x02:
+        raise ToolError("player_cast_spell_like "
+                        "'position' needs flags "
+                        "HAS_POSITION (0x2)")
+    fallback = _fallback_text_mark(
+        "player_cast_spell_like")
     try:
         settle = CTX.player.cast_spell_like_ability(
             spell_id, caster_level, flags, target,
@@ -4698,9 +4989,12 @@ def tool_player_cast_spell_like(args):
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
-    waited = (settle or {}).get("waited_s") or 0.0
-    age = (settle or {}).get("age_s")
-    seen = _watch_server_text(
+    settle = settle if isinstance(settle, dict) else {}
+    waited = settle.get("waited_s")
+    waited = waited if _real_number(waited) else 0.0
+    age = settle.get("age_s")
+    age = age if _real_number(age) else None
+    seen, watch_err = _watch_server_texts(
         timeout, _receipt_mark(settle, fallback))
     lines = [
         f"Spell-like cast sent on the player session "
@@ -4719,13 +5013,20 @@ def tool_player_cast_spell_like(args):
         lines.append(
             f"Post-login settle: waited {waited:.1f} s "
             f"before sending, so the cast went out "
-            f"{age_txt} (cast-family threshold).")
-    if seen:
-        lines.append(
-            f"New server text within the watch window "
-            f"(unbound - not bound to this verb; any "
-            f"post-queue text reads this way): "
-            f"\"{seen}\".")
+            f"{age_txt} (cast-family threshold). The "
+            f"watch window is {timeout:g} s after "
+            f"queue, so total elapsed is settle plus "
+            f"watch.")
+    if watch_err:
+        lines.append(_unwitnessed_line(watch_err))
+    elif seen:
+        for text in seen:
+            lines.append(
+                "New server text within the watch "
+                "window (unbound - not bound to this "
+                "verb; any post-queue text reads this "
+                "way): \""
+                + _dialog_escape_text(text) + "\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4744,20 +5045,19 @@ def tool_player_memorize(args):
                             0, 0xFFFFFFFF)
     spell_slot = _require_int(args, "spell_slot",
                               "player_memorize",
-                              0, 0xFF)
+                              0, 63)
     multi_class = _int_arg(args, "multi_class",
                            "player_memorize",
-                           default=0, lo=0, hi=0xFF)
+                           default=0, lo=0, hi=2)
     domain_level = _int_arg(args, "domain_level",
                             "player_memorize",
-                            default=0, lo=0, hi=0xFF)
+                            default=0, lo=0, hi=9)
     meta_type = _int_arg(args, "meta_type",
                          "player_memorize",
-                         default=0, lo=0, hi=0xFF)
+                         default=0, lo=0, hi=0x3F)
     timeout = _tail_timeout(args, "player_memorize",
                             default=4.0)
-    fallback = _server_text_mark(
-        CTX.player.perception_snapshot()["server_texts"])
+    fallback = _fallback_text_mark("player_memorize")
     try:
         receipt = CTX.player.memorize_spell(
             spell_id, spell_slot, multi_class,
@@ -4766,7 +5066,7 @@ def tool_player_memorize(args):
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
-    seen = _watch_server_text(
+    seen, watch_err = _watch_server_texts(
         timeout, _receipt_mark(receipt, fallback))
     lines = [
         f"Memorize sent on the player session (wire "
@@ -4775,12 +5075,16 @@ def tool_player_memorize(args):
         f"Spec-pinned (CAST_REST_RESEARCH.md); the "
         f"memorize is NOT yet live-proven - this tool "
         f"is the probe vehicle."]
-    if seen:
-        lines.append(
-            f"New server text within the watch window "
-            f"(unbound - not bound to this verb; any "
-            f"post-queue text reads this way): "
-            f"\"{seen}\".")
+    if watch_err:
+        lines.append(_unwitnessed_line(watch_err))
+    elif seen:
+        for text in seen:
+            lines.append(
+                "New server text within the watch "
+                "window (unbound - not bound to this "
+                "verb; any post-queue text reads this "
+                "way): \""
+                + _dialog_escape_text(text) + "\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4966,23 +5270,22 @@ def tool_player_follow(args):
 def tool_player_unmemorize(args):
     spell_level = _require_int(
         args, "spell_level", "player_unmemorize",
-        0, 0xFF)
+        0, 9)
     spell_slot = _require_int(
         args, "spell_slot", "player_unmemorize",
-        0, 0xFF)
+        0, 63)
     multi_class = _int_arg(
         args, "multi_class", "player_unmemorize",
-        default=0, lo=0, hi=0xFF)
+        default=0, lo=0, hi=2)
     timeout = _tail_timeout(args, "player_unmemorize",
                             default=4.0)
-    fallback = _server_text_mark(
-        CTX.player.perception_snapshot()["server_texts"])
+    fallback = _fallback_text_mark("player_unmemorize")
     try:
         receipt = CTX.player.unmemorize_spell(
             spell_level, spell_slot, multi_class)
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
-    seen = _watch_server_text(
+    seen, watch_err = _watch_server_texts(
         timeout, _receipt_mark(receipt, fallback))
     lines = [
         f"Unmemorize sent on the player session (wire "
@@ -4990,12 +5293,16 @@ def tool_player_unmemorize(args):
         f"{spell_slot}, class index {multi_class}). "
         "Witness the saved .bic after logout (the entry "
         "leaving the list), not on the wire."]
-    if seen:
-        lines.append(
-            f"New server text within the watch window "
-            f"(unbound - not bound to this verb; any "
-            f"post-queue text reads this way): "
-            f"\"{seen}\".")
+    if watch_err:
+        lines.append(_unwitnessed_line(watch_err))
+    elif seen:
+        for text in seen:
+            lines.append(
+                "New server text within the watch "
+                "window (unbound - not bound to this "
+                "verb; any post-queue text reads this "
+                "way): \""
+                + _dialog_escape_text(text) + "\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -6982,10 +7289,10 @@ TOOLS = [
                    "message 6/03, ChangeDoorState: "
                    "OBJECTID + WORD animation "
                    "selector, queued server-side "
-                   "as AddOpenDoorAction (WORD 21) or AddCloseDoorAction (any other WORD); issue "
+                   "as AddOpenDoorAction (WORD 21) or AddCloseDoorAction (pinned WORDs 0/1/2/3/204/205/206 only; any other WORD refuses pre-send, #367); issue "
                    "#12). 'object_id' is the "
                    "door's game object id; "
-                   "'animation' is the raw WORD "
+                   "'animation' is the pinned WORD "
                    "selector (open/close enum "
                    "probe-settled, INTERACT.md). "
                    "player_use on an already-open "
