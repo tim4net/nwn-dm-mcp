@@ -141,12 +141,27 @@ def main():
                     f"{fn.__name__} accepted {args!r}")
         assert stub.calls == [], stub.calls
 
-        # Omitted action still defaults; ceilings stay
-        # legal (grid/panel 255, slot/player_id DWORD
-        # max, panel minors 4 and 5).
+        # Omitted action: container still defaults to
+        # open; store/inventory refuse (#365, omission
+        # bought/equipped). Ceilings stay legal
+        # (grid/panel 255, slot/player_id DWORD max,
+        # panel minors 4 and 5).
         server.tool_player_container({"object_id": 7})
-        server.tool_player_store({"item_id": 7})
-        server.tool_player_inventory({"item_id": 7})
+        for fn in (server.tool_player_store,
+                   server.tool_player_inventory):
+            try:
+                fn({"item_id": 7})
+            except server.ToolError:
+                pass
+            else:
+                raise AssertionError(
+                    f"{fn.__name__} defaulted action")
+        server.tool_player_store(
+            {"action": "buy", "item_id": 7,
+             "x": 1, "y": 1})
+        server.tool_player_inventory(
+            {"action": "equip", "item_id": 7,
+             "slot": 1})
         server.tool_player_pickup(
             {"item_id": 7, "x": 255, "y": 0})
         server.tool_player_store(

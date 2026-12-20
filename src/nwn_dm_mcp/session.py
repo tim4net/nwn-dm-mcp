@@ -7147,13 +7147,19 @@ class PlayerSession(DMSession):
                 "coordinate mixed with perceived is a "
                 "position nobody chose")
         if action == "drop" and ("x" not in kw
-                                  or "y" not in kw):
+                                  or "y" not in kw
+                                  or "z" not in kw):
+            # Any omitted coordinate fills from perceived
+            # (#365): explicit x/y with z omitted used to
+            # send z=0.0, a hybrid position nobody chose
+            # and not the promised perceived default.
             perceived = self._own_perceived_position()
             if perceived is None:
                 raise SessionError(
-                    "drop needs x/y (drop position): no own "
-                    "perceived position to default to, and "
-                    "the origin default is banned")
+                    "drop needs x/y/z (drop position): no "
+                    "own perceived position to fill the "
+                    "omitted coordinate(s) from, and the "
+                    "origin/z=0 default is banned")
             (px, py, pz), _src = perceived
             kw.setdefault("x", px)
             kw.setdefault("y", py)

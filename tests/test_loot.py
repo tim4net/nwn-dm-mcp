@@ -139,19 +139,32 @@ def main():
         assert "Status reply" in text, text
         assert "Contents are NOT" in text, text
         server.tool_player_container(
-            {"object_id": CONTAINER, "action": "close"})
+            {"action": "close"})
         assert stub.calls[-1] == ("open", OBJECT_INVALID, 4.0)
         server.tool_player_container(
-            {"object_id": CONTAINER, "action": "next"})
+            {"action": "next"})
         assert stub.calls[-1] == ("page", True)
     with_stub(t_container)
 
     def t_pickup(stub):
+        # Contained pickup refuses pre-send (#365):
+        # ground items only, container take is
+        # repository_move.
+        try:
+            server.tool_player_pickup(
+                {"item_id": ITEM,
+                 "container_id": CONTAINER,
+                 "x": 1, "y": 2})
+        except server.ToolError:
+            pass
+        else:
+            raise AssertionError(
+                "contained pickup accepted")
+        assert stub.calls == []
         out = server.tool_player_pickup(
-            {"item_id": ITEM, "container_id": CONTAINER,
-             "x": 1, "y": 2})
+            {"item_id": ITEM, "x": 1, "y": 2})
         assert stub.calls == [
-            ("pickup", ITEM, CONTAINER, 1, 2, 8.0)]
+            ("pickup", ITEM, OBJECT_INVALID, 1, 2, 8.0)]
         text = out["content"][0]["text"]
         assert "Pickup reply" in text, text
         server.tool_player_pickup({"item_id": ITEM})

@@ -2299,6 +2299,30 @@ _USE_FORMS = {"left_click": 0xA8, "radial": 0xA0,
               "close_inventory": 0xB0}
 
 
+def _strict_int(value):
+    # Bare int() accepted alias spellings (#365):
+    # whitespace-padded, signed-plus, underscore-grouped,
+    # leading-zero, -0, and non-ASCII-digit strings all
+    # parsed, so the value that shipped was not always
+    # the spelling the caller sent. Numeric strings stay
+    # legal in canonical ASCII decimal only.
+    if isinstance(value, bool):
+        raise TypeError("bool is not an int here")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        body = value[1:] if value.startswith("-") \
+            else value
+        if body and body.isascii() and body.isdigit() \
+                and (body == "0" and value == "0"
+                     or not body.startswith("0")):
+            return int(value)
+        raise ValueError(
+            f"non-canonical integer spelling {value!r}")
+    raise TypeError(
+        f"not an integer: {type(value).__name__}")
+
+
 def _int_arg(args, key, tool, default=None, lo=None,
              hi=None):
     # Grid/slot/index ints on the capstone-feeding
@@ -2315,7 +2339,7 @@ def _int_arg(args, key, tool, default=None, lo=None,
             f"{tool} '{key}' must be an integer, "
             f"got {value!r}")
     try:
-        out = int(value)
+        out = _strict_int(value)
     except (TypeError, ValueError):
         raise ToolError(
             f"{tool} '{key}' must be an integer, "
@@ -2349,7 +2373,7 @@ def _int_value(value, what, lo, hi):
             f"{what} must be an integer {lo}..{hi}, "
             f"got {value!r}")
     try:
-        out = int(value)
+        out = _strict_int(value)
     except (TypeError, ValueError):
         raise ToolError(
             f"{what} must be an integer {lo}..{hi}, "
@@ -2652,7 +2676,7 @@ def _tail_oid(args, tool, key="object_id"):
             f"got {value!r} - a bool/float oid would "
             "silently target a different object")
     try:
-        oid = int(value)
+        oid = _strict_int(value)
     except (TypeError, ValueError):
         raise ToolError(f"{tool} needs integer "
                         f"'{key}' - the target game "
@@ -2681,7 +2705,7 @@ def _tail_sub_id(args, key, hi, tool):
             f"{tool} '{key}' must be an integer "
             f"0..{hi}, got {value!r}")
     try:
-        sub = int(value)
+        sub = _strict_int(value)
     except (TypeError, ValueError):
         raise ToolError(
             f"{tool} '{key}' must be an integer "
@@ -3259,7 +3283,7 @@ def tool_player_use(args):
                        lo=-0x80000000, hi=0x7FFFFFFF)
         if raw not in _USE_FORMS.values():
             raise ToolError(
-                f"bit_byte 0x{raw & 0xFF:02x} is refused: "
+                f"bit_byte {raw!r} is refused: "
                 "only the fragment forms 0xa0 (radial) / "
                 "0xa8 (left_click) / 0xb0 "
                 "(close_inventory) are named use forms; "
@@ -3331,7 +3355,7 @@ def _loot_oid(args, key, tool):
             f"{value!r} - a bool/float oid would "
             "silently target a different object")
     try:
-        oid = int(value)
+        oid = _strict_int(value)
     except (TypeError, ValueError):
         raise ToolError(f"{tool} needs integer '{key}' - "
                         "the game object id (from "
@@ -3346,14 +3370,23 @@ def _loot_oid(args, key, tool):
     return oid
 
 
-def _action_arg(args, default, actions):
+def _action_arg(args, default, actions, tool=None):
     # action=0/False/""/[] silently defaulted via
     # `or` (container opened, store BOUGHT, inventory
     # equipped) - the player_use form trap (#166) on
     # the three action-defaulting verbs. Only
-    # omission (None) takes the default.
+    # omission (None) takes the default. default=None
+    # means the action is REQUIRED (#365): omission
+    # on store/inventory bought/equipped, the most
+    # mutating verb, instead of refusing.
     action = args.get("action")
     if action is None:
+        if default is None:
+            raise ToolError(
+                f"{tool or 'tool'} needs explicit "
+                "'action' (" + " / ".join(actions)
+                + "); omission does not default to a "
+                "mutating verb")
         return default
     if action not in actions:
         raise ToolError(
@@ -3362,11 +3395,60 @@ def _action_arg(args, default, actions):
     return action
 
 
+def _check_action_args(args, tool, action, allowed):
+    # Per-action argument discipline (#365): irrelevant
+    # args used to vanish silently (equip +
+    # repository_id, sell + grid, gui_panel owner_id
+    # validated then discarded), and a typo key
+    # defaulted instead of refusing on verbs whose
+    # flat witness reads as silent refusal. Dispatch
+    # already refuses unknown keys; this refuses
+    # known-but-irrelevant ones at the handler too.
+    extra = sorted(
+        k for k, v in args.items()
+        if v is not None and k not in allowed)
+    if extra:
+        where = f" for action {action!r}" if action \
+            else ""
+        raise ToolError(
+            f"{tool}{where} does not take "
+            f"argument(s) {extra}; allowed: "
+            f"{sorted(allowed)}")
+
+
+def _panel_string_texts(strings):
+    # Defensive panel-string extraction (#365):
+    # entries are assumed (offset, str) pairs; a
+    # shape drift crashed rendering after a
+    # successful verb. Returns (texts, malformed).
+    texts = []
+    malformed = 0
+    if not isinstance(strings, (list, tuple)):
+        return texts, 1 if strings is not None else 0
+    for entry in strings:
+        if isinstance(entry, (list, tuple)) \
+                and len(entry) >= 2 \
+                and isinstance(entry[1], str):
+            if entry[1].strip():
+                texts.append(entry[1])
+        else:
+            malformed += 1
+    return texts, malformed
+
+
 def tool_player_container(args):
-    oid = _loot_oid(args, "object_id", "player_container")
     action = _action_arg(
         args, "open",
         ("open", "close", "next", "previous"))
+    # object_id is open-only (#365): page turns ignored
+    # it and close replaced it with OBJECT_INVALID, yet
+    # the schema required it for all three.
+    _check_action_args(
+        args, "player_container", action,
+        {"action", "timeout"}
+        | ({"object_id"} if action == "open" else set()))
+    oid = _loot_oid(args, "object_id", "player_container") \
+        if action == "open" else None
     timeout = _tail_timeout(args, "player_container",
                             default=4.0)
     try:
@@ -3406,12 +3488,28 @@ def tool_player_container(args):
 
 
 def tool_player_pickup(args):
+    _check_action_args(
+        args, "player_pickup", None,
+        {"item_id", "container_id", "x", "y", "timeout"})
     item = _loot_oid(args, "item_id", "player_pickup")
     container = _loot_oid(
         {"container_id": args.get("container_id")
          if args.get("container_id") is not None
          else 0x7F000000},
         "container_id", "player_pickup")
+    # One story (#365): the schema invited container_id
+    # for contained loot while the handler text says
+    # ground items only and contained pickup fails
+    # silently. Refuse pre-send; container take is
+    # player_inventory repository_move.
+    if container != 0x7F000000:
+        raise ToolError(
+            "player_pickup is ground items only: "
+            f"container_id 0x{container:08x} would fail "
+            "silently (possessor is the container); "
+            "container take is player_inventory "
+            "repository_move to OBJECT_INVALID at a "
+            "free grid cell")
     # BYTE grid: 256/-1 passed the tool and died as
     # a bare builder ValueError (only SessionError
     # is wrapped here); refuse pre-send, like the
@@ -3464,8 +3562,18 @@ def tool_player_pickup(args):
 
 def tool_player_store(args):
     action = _action_arg(
-        args, "buy",
-        ("buy", "sell", "close", "identify", "panel"))
+        args, None,
+        ("buy", "sell", "close", "identify", "panel"),
+        tool="player_store")
+    _check_action_args(
+        args, "player_store", action,
+        {"action", "timeout"} | {
+            "buy": {"item_id", "x", "y", "target_id"},
+            "sell": {"item_id"},
+            "close": set(),
+            "identify": {"item_id"},
+            "panel": {"minor", "value"},
+        }[action])
     timeout = _tail_timeout(args, "player_store",
                             default=4.0)
     try:
@@ -3497,27 +3605,58 @@ def tool_player_store(args):
                 "is implicit - it must already be open "
                 "server-side (script/dialog; no client "
                 "open verb)."]
-            for e in res.get("new_server_texts", []):
+            # Escaped, defensive rendering (#365): raw
+            # server/panel text could forge result lines,
+            # and a shape drift KeyErrored the reply.
+            for e in res.get("new_server_texts", []) or []:
+                if not isinstance(e, dict):
+                    lines.append(
+                        "Server text <malformed entry: "
+                        f"{_dialog_escape_text(repr(e))}>")
+                    continue
                 fid = e.get("feedback_id")
                 lines.append(
                     "Server text"
                     + (f" feedback {fid}"
-                       + (f" {e['feedback_name']}"
+                       + (f" {_dialog_escape_text(e['feedback_name'])}"
                           if e.get("feedback_name")
                           else "")
                        if fid is not None else "")
-                    + f": {e.get('text', '')}")
-            for e in res.get("new_store_replies", []):
+                    + f": {_dialog_escape_text(e.get('text', ''))}")
+            for e in res.get("new_store_replies", []) or []:
+                if not isinstance(e, dict):
+                    lines.append(
+                        "Store reply <malformed entry: "
+                        f"{_dialog_escape_text(repr(e))}>")
+                    continue
                 lines.append(
-                    f"Store reply ({e['major']}, "
-                    f"{e['minor']}): {e.get('parsed')}")
-            for e in res.get("new_examine_replies", []):
+                    f"Store reply ({e.get('major')}, "
+                    f"{e.get('minor')}): "
+                    f"{_dialog_escape_text(repr(e.get('parsed')))}")
+            for e in res.get(
+                    "new_examine_replies", []) or []:
+                if not isinstance(e, dict):
+                    lines.append(
+                        "Examine panel <malformed entry: "
+                        f"{_dialog_escape_text(repr(e))}>")
+                    continue
+                texts, malformed = _panel_string_texts(
+                    e.get("strings", []))
+                target = e.get("target_oid")
                 lines.append(
-                    f"Examine panel {e.get('kind')} for "
-                    f"0x{e.get('target_oid', 0):08x}: "
-                    + " | ".join(
-                        t for _o, t in e.get("strings", [])
-                        if t.strip()))
+                    f"Examine panel "
+                    f"{_dialog_escape_text(e.get('kind'))} "
+                    f"for "
+                    + (f"0x{target:08x}"
+                       if isinstance(target, int)
+                       and not isinstance(target, bool)
+                       else "<missing/invalid target_oid>")
+                    + ": " + " | ".join(
+                        _dialog_escape_text(t)
+                        for t in texts)
+                    + (f" (+{malformed} malformed "
+                       "string entries)"
+                       if malformed else ""))
             lines.append(
                 f"Item in streamed repository: before="
                 f"{res.get('item_present_before')} after="
@@ -3576,6 +3715,15 @@ def tool_player_store(args):
              "(script/dialog; no client open verb). "
              "Desk-pinned, not yet live-verified "
              "(census #40)."]
+    if action == "buy" and (
+            args.get("x") is None or args.get("y") is None):
+        # Same occupied-(0,0) silent-cancel risk pickup
+        # and repository_move already warn about (#365).
+        lines.append(
+            "WARNING: x/y omitted, destination grid "
+            "defaulted to (0, 0); pass an explicit free "
+            "cell from the [R] grids in player_perception "
+            "if (0, 0) is occupied (issue #107).")
     if res["witnessed"]:
         direction = res.get("direction") or "unknown"
         lines.append(
@@ -3602,7 +3750,29 @@ def tool_player_inventory(args):
                "repository_move", "learn_scroll",
                "toggle", "itemuse", "use_item",
                "gui_open", "gui_close", "gui_panel")
-    action = _action_arg(args, "equip", actions)
+    action = _action_arg(args, None, actions,
+                         tool="player_inventory")
+    _check_action_args(
+        args, "player_inventory", action,
+        {"action", "timeout"} | {
+            "read": {"refresh"},
+            "equip": {"item_id", "slot", "creature_id"},
+            "drop": {"item_id", "x", "y", "z"},
+            "unequip": {"item_id", "x", "y",
+                        "creature_id"},
+            "repository_move": {"item_id",
+                                "repository_id",
+                                "x", "y"},
+            "learn_scroll": {"item_id"},
+            "toggle": {"item_id", "swap_id"},
+            "itemuse": {"item_id"},
+            "use_item": {"item_id", "property_index",
+                         "subproperty", "target_id",
+                         "position"},
+            "gui_open": {"owner_id"},
+            "gui_close": {"owner_id"},
+            "gui_panel": {"panel", "flag"},
+        }[action])
     timeout = _tail_timeout(args, "player_inventory",
                             default=4.0)
     try:
@@ -3827,6 +3997,18 @@ def tool_player_inventory(args):
             "container, 8-item inventory, take silent). "
             "Read the [R] grids in player_perception and "
             "pass an explicit free x/y.")
+    if action == "unequip" and (
+            args.get("x") is None or args.get("y") is None):
+        lines.append(
+            "WARNING: x/y omitted, destination grid "
+            "defaulted to (0, 0); pass an explicit free "
+            "cell from the [R] grids in player_perception "
+            "if (0, 0) is occupied (issue #107).")
+    if action == "equip" and args.get("slot") is None:
+        lines.append(
+            "WARNING: slot omitted, equip defaulted to "
+            "slot 0; pass an explicit slot if that is "
+            "not the intended equipment slot.")
     if res["witnessed"]:
         lines.append(
             f"Reply (12, {res.get('minor')}) naming the "
@@ -3845,6 +4027,9 @@ def tool_player_inventory(args):
 
 
 def tool_player_examine(args):
+    _check_action_args(
+        args, "player_examine", None,
+        {"object_id", "timeout"})
     oid = _tail_oid(args, "player_examine")
     timeout = _tail_timeout(args, "player_examine",
                             default=4.0)
@@ -3853,18 +4038,24 @@ def tool_player_examine(args):
             oid, timeout=timeout)
     except SessionError as e:
         raise ToolError(str(e))
+    if not isinstance(res, dict):
+        res = {"replied": False, "seen": 0}
     lines = [
         f"Examine sent on the player session (wire "
         f"message 6/05, target object 0x{oid:08x}). "
         "No action is queued and the creature does not "
         "walk; the reply is an ExamineGui frame "
         "(major 0x1B)."]
-    if not res["replied"]:
+    if not res.get("replied"):
+        seen = res.get("seen")
+        if not isinstance(seen, int) \
+                or isinstance(seen, bool):
+            seen = 0
         lines.append(
             f"No matching examine reply within "
-            f"{timeout:g} s ({res['seen']} new examine "
+            f"{timeout:g} s ({seen} new examine "
             "repl"
-            + ("y" if res["seen"] == 1 else "ies")
+            + ("y" if seen == 1 else "ies")
             + " seen in the window). That is not proof "
             "the send failed - it queues on the hold "
             "loop - but replies are immediate when they "
@@ -3872,34 +4063,89 @@ def tool_player_examine(args):
             "INTERACT.md pass 14); check the object id "
             "is live in the stream and retry.")
         return _text("\n".join(lines))
-    reply = res["reply"]
+    # Escaped, defensive rendering (#365, like
+    # _dialog_frame_lines #349): panel/server text
+    # cannot forge result lines, odd hex is named
+    # invalid instead of floored, and a shape drift
+    # names the missing field instead of KeyErroring
+    # the whole reply after a successful verb.
+    reply = res.get("reply")
+    if not isinstance(reply, dict):
+        lines.append(
+            "Reply: <missing/malformed reply record> "
+            f"arrived within {res.get('elapsed_s')} s.")
+        return _text("\n".join(lines))
+    kind = reply.get("kind")
+    minor = reply.get("minor")
+    target = reply.get("target_oid")
     lines.append(
-        f"Reply: {reply['kind']} panel (minor "
-        f"0x{reply['minor']:02x}) for target "
-        f"0x{reply.get('target_oid', 0):08x}, arrived "
-        f"within {res['elapsed_s']} s.")
+        f"Reply: {_dialog_escape_text(kind)} panel "
+        "(minor "
+        + (f"0x{minor:02x}"
+           if isinstance(minor, int)
+           and not isinstance(minor, bool)
+           else "<missing/invalid minor>")
+        + ") for target "
+        + (f"0x{target:08x}"
+           if isinstance(target, int)
+           and not isinstance(target, bool)
+           else "<missing/invalid target_oid>")
+        + f", arrived within {res.get('elapsed_s')} s.")
     panel = reply.get("panel")
-    if panel and panel.get("name"):
-        lines.append(f"Name: {panel['name']}")
-    if panel and panel.get("description"):
+    if not isinstance(panel, dict):
+        panel = {}
+    if panel.get("name"):
         lines.append(
-            f"Description: {panel['description']}")
-    if panel and panel.get("portrait"):
+            f"Name: {_dialog_escape_text(panel['name'])}")
+    if panel.get("description"):
         lines.append(
-            f"Portrait: {panel['portrait']} "
-            f"(marker 0x{panel['marker']:04x}, tail "
-            f"{panel.get('tail_hex', '')} - tail "
-            "semantics open, INTERACT.md pass 13)")
-    if not (panel and panel.get("name")):
-        strings = [t for _off, t in reply.get("strings", [])
-                   if t.strip()]
-        if strings:
-            lines.append("Panel text: "
-                         + " | ".join(strings))
+            "Description: "
+            f"{_dialog_escape_text(panel['description'])}")
+    if panel.get("portrait"):
+        marker = panel.get("marker")
         lines.append(
-            f"Raw body ({len(reply['raw']) // 2} bytes): "
-            f"{reply['raw']}")
-    if reply.get("kind") == "item":
+            f"Portrait: "
+            f"{_dialog_escape_text(panel['portrait'])} "
+            "(marker "
+            + (f"0x{marker:04x}"
+               if isinstance(marker, int)
+               and not isinstance(marker, bool)
+               else "<missing/invalid marker>")
+            + f", tail "
+            f"{_dialog_escape_text(panel.get('tail_hex', ""))} "
+            "- tail semantics open, INTERACT.md "
+            "pass 13)")
+    if not panel.get("name"):
+        texts, malformed = _panel_string_texts(
+            reply.get("strings", []))
+        if texts:
+            lines.append(
+                "Panel text: " + " | ".join(
+                    _dialog_escape_text(t)
+                    for t in texts))
+        if malformed:
+            lines.append(
+                f"Panel strings: {malformed} malformed "
+                "string entries named, not rendered.")
+        raw = reply.get("raw")
+        if isinstance(raw, str) and raw \
+                and len(raw) % 2 == 0:
+            try:
+                byte_count = len(bytes.fromhex(raw))
+            except ValueError:
+                byte_count = None
+        elif raw == "":
+            byte_count = 0
+        else:
+            byte_count = None
+        if byte_count is None:
+            lines.append(
+                "Raw body: <missing/invalid raw hex: "
+                f"{_dialog_escape_text(repr(raw))}>")
+        else:
+            lines.append(
+                f"Raw body ({byte_count} bytes): {raw}")
+    if kind == "item":
         lines.append(
             "Identified state: undecoded (no ItemData "
             "flag offset pinned, #105) - the panel "
@@ -3910,11 +4156,19 @@ def tool_player_examine(args):
             "No previous panel for this target this "
             "session - this reply is the baseline.")
     elif changed:
+        def _render_changed(value):
+            if isinstance(value, (list, tuple)):
+                return "[" + ", ".join(
+                    "'" + _dialog_escape_text(v) + "'"
+                    if isinstance(v, str) else
+                    _dialog_escape_text(repr(v))
+                    for v in value) + "]"
+            return _dialog_escape_text(repr(value))
         lines.append(
             "Panel strings CHANGED vs previous reply "
-            f"for this target: added="
-            f"{res.get('strings_added')} removed="
-            f"{res.get('strings_removed')}.")
+            "for this target: added="
+            f"{_render_changed(res.get('strings_added'))} removed="
+            f"{_render_changed(res.get('strings_removed'))}.")
     else:
         lines.append(
             "Panel strings unchanged vs previous reply "
@@ -6406,7 +6660,9 @@ TOOLS = [
                        "desk-pinned, not yet "
                        "live-verified). 'action' is "
                        "open (default) / close / next / "
-                       "previous. Open watches for the "
+                       "previous; object_id is open-only "
+                       "(close/next/previous refuse it). "
+                       "Open watches for the "
                        "(25, 1) status reply naming the "
                        "object; contents are NOT in "
                        "that reply - they ride the "
@@ -6422,7 +6678,7 @@ TOOLS = [
                 "action": _STR,
                 "timeout": {"type": "number"},
             },
-            "required": ["object_id"],
+            "additionalProperties": False,
         },
         "handler": tool_player_container,
     },
@@ -6456,6 +6712,7 @@ TOOLS = [
                 "timeout": {"type": "number"},
             },
             "required": ["object_id"],
+            "additionalProperties": False,
         },
         "handler": tool_player_examine,
     },
@@ -6469,10 +6726,13 @@ TOOLS = [
                        "AddPickUpItemActions - the "
                        "creature walks to the item and "
                        "takes it into inventory grid "
-                       "(x, y). container_id defaults "
-                       "to OBJECT_INVALID (ground item, "
-                       "unproven); pass the container/"
-                       "corpse oid for contained loot. "
+                       "(x, y). GROUND items only: "
+                       "container_id must be omitted or "
+                       "OBJECT_INVALID; contained loot "
+                       "refuses pre-send (it would fail "
+                       "silently) - container take is "
+                       "player_inventory repository_move "
+                       "to OBJECT_INVALID. "
                        "Watches for the (12, 5) reply "
                        "naming the item; confirm the "
                        "take in the inventory/.bic. "
@@ -6488,6 +6748,7 @@ TOOLS = [
                 "timeout": {"type": "number"},
             },
             "required": ["item_id"],
+            "additionalProperties": False,
         },
         "handler": tool_player_pickup,
     },
@@ -6514,8 +6775,10 @@ TOOLS = [
                        "brackets feedback/replies/"
                        "repository presence; traffic "
                        "is not a success witness "
-                       "(#105). Requires the "
-                       "player session in-world.",
+                       "(#105). action is REQUIRED (no "
+                       "default buy); irrelevant args "
+                       "for the action refuse. Requires "
+                       "the player session in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -6528,6 +6791,8 @@ TOOLS = [
                 "value": {"type": "integer"},
                 "timeout": {"type": "number"},
             },
+            "required": ["action"],
+            "additionalProperties": False,
         },
         "handler": tool_player_store,
     },
@@ -6578,9 +6843,11 @@ TOOLS = [
                        "refresh=true sends gui_close "
                        "-> gui_open to force a full "
                        "re-send and waits timeout for "
-                       "it; no item_id needed). "
-                       "Requires the player session "
-                       "in-world.",
+                       "it; no item_id needed). action "
+                       "is REQUIRED (no default equip); "
+                       "irrelevant args for the action "
+                       "refuse. Requires the player "
+                       "session in-world.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -6604,6 +6871,8 @@ TOOLS = [
                 "refresh": {"type": "boolean"},
                 "timeout": {"type": "number"},
             },
+            "required": ["action"],
+            "additionalProperties": False,
         },
         "handler": tool_player_inventory,
     },
