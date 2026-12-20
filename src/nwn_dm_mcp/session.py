@@ -7468,7 +7468,10 @@ class PlayerSession(DMSession):
         EMPTY body (disasm @0x5bdb50) - the minor is the
         flag, there is no body byte to read. Returns a
         dict: outcome ("confirmed" / "denied" /
-        "no-verdict" / "no-begin-reply"), confirmation
+        "no-verdict" / "no-begin-reply" /
+        "class-not-offered" - the Begin bitmask covered
+        class_id and its bit was clear, so no submission
+        was queued), confirmation
         ("success" / "failure" / None, from the verdict
         minor), phase ("begin" / "submission" / None -
         which request the verdict answered),
@@ -7513,12 +7516,52 @@ class PlayerSession(DMSession):
         verdict wait is strict: no verdict inside
         `timeout` seconds is reported, never guessed."""
         self._check_in_world("level up")
+        # Validate timeout and build the submission BEFORE
+        # Begin goes out (#322): a builder refusal after
+        # Begin leaves the seat armed mid-level-up with no
+        # submission following, and a negative/NaN timeout
+        # made the Begin deadline already-expired, reporting
+        # no-begin-reply for a Begin still queued and sent.
+        # The builder is pure, so every refusal lands here,
+        # before any wire traffic.
+        if isinstance(timeout, bool) \
+                or not isinstance(timeout, (int, float)) \
+                or not math.isfinite(timeout) \
+                or timeout <= 0:
+            raise ValueError(
+                "level_up timeout must be a positive finite "
+                f"number, got {timeout!r}")
+        submission = build_levelup_submission(
+            class_id, hit_die, skill_changes=skill_changes,
+            skill_points_remaining=skill_points_remaining,
+            feats=feats, spells_added=spells_added,
+            spells_removed=spells_removed,
+            ability_gain=ability_gain,
+            familiar_type=familiar_type,
+            familiar_name=familiar_name,
+            companion_type=companion_type,
+            companion_name=companion_name,
+            domains=domains, school=school)
         t0 = time.time()
         mark = len(self.levelup_events)
 
         def result(outcome, confirmation, phase,
                    submission_sent, verdict_minor,
                    begin_body):
+            # The Begin body is the offered-class bitmask
+            # (bit i = class i may be taken; live sample
+            # ff5f = classes 0-12 and 14, CHARGEN_RESEARCH).
+            # class_offered is None when the body does not
+            # cover class_id (empty body, or a prestige id
+            # past the mask) - no gate is claimed then.
+            offered = None
+            class_offered = None
+            if begin_body:
+                offered = [i for i in range(
+                    8 * len(begin_body))
+                    if begin_body[i // 8] >> (i % 8) & 1]
+                if class_id < 8 * len(begin_body):
+                    class_offered = class_id in offered
             return {"outcome": outcome,
                     "confirmation": confirmation,
                     "phase": phase,
@@ -7526,6 +7569,8 @@ class PlayerSession(DMSession):
                     "verdict_minor": verdict_minor,
                     "applied": None,
                     "begin_reply": begin_body,
+                    "offered_classes": offered,
+                    "class_offered": class_offered,
                     "events": self.levelup_events[mark:],
                     "elapsed_s": round(time.time() - t0, 1)}
 
@@ -7552,17 +7597,18 @@ class PlayerSession(DMSession):
         if begin_body is None:
             return result("no-begin-reply", None, None,
                           False, None, None)
-        submission = build_levelup_submission(
-            class_id, hit_die, skill_changes=skill_changes,
-            skill_points_remaining=skill_points_remaining,
-            feats=feats, spells_added=spells_added,
-            spells_removed=spells_removed,
-            ability_gain=ability_gain,
-            familiar_type=familiar_type,
-            familiar_name=familiar_name,
-            companion_type=companion_type,
-            companion_name=companion_name,
-            domains=domains, school=school)
+        # Read the Begin reply, do not just wait for it
+        # (#322): if the offered-class bitmask covers
+        # class_id and its bit is clear, the server just
+        # said this class is not takeable - submitting
+        # anyway arms a denial at best. Out-of-mask ids
+        # (prestige classes past a short body) are not
+        # gated: the mask cannot speak for them.
+        probe = result("probe", None, "begin", False, None,
+                       begin_body)
+        if probe["class_offered"] is False:
+            return result("class-not-offered", None, "begin",
+                          False, None, begin_body)
         # Only verdicts recorded after this mark can
         # answer the submission; anything earlier
         # answered the Begin (or nothing we sent).

@@ -226,7 +226,7 @@ def main():
     player = PlayerSession()
     sent = []
     player._send_data = lambda f, p: sent.append(p)
-    player._want_upload = b"FAKEBIC" * 10
+    player._want_upload = b"BIC V3.2" + b"\x00" * 100
     player._handle_data_payload(char_list([good, broken]))
     assert sent == [] and not player._upload_sent, sent
     player._handle_data_payload(char_list([]))

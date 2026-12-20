@@ -118,7 +118,7 @@ def main():
     # Creation path: the upload does not arm ModuleLoaded
     # (unprobed route; conservative).
     s = FakePlayer()
-    s._want_upload = b"BICX" + b"\x00" * 64
+    s._want_upload = b"BIC V3.2" + b"\x00" * 64
     s._handle_data_payload(char_list([]))
     assert s._upload_sent
     assert s._module_loaded_due_at is None

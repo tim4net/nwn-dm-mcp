@@ -1956,8 +1956,9 @@ def tool_player_level_up(args):
         body = res["begin_reply"]
         lines.append(
             f"Begin reply (1D, 04): {len(body)} bytes, "
-            f"valid-class count byte "
-            f"{body[0] if body else '?'}, raw {body.hex()}")
+            f"offered classes {res.get('offered_classes')}, "
+            f"class_offered {res.get('class_offered')}, "
+            f"raw {body.hex()}")
     elif res.get("phase") == "begin":
         lines.append("Begin reply (1D, 04): none - the "
                      "Begin itself was denied (1D, 02); "
