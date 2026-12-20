@@ -241,7 +241,7 @@ def main():
         s.state = "in-world"
         s.in_world_at = 1000.0
         res = s.cast_spell(MAGE_ARMOR, 0)
-        assert res == {"waited_s": 20.0, "age_s": 20.0}, res
+        assert res["waited_s"] == 20.0 and res["age_s"] == 20.0 and res["queued"], res
         assert clock.sleeps, "fresh cast did not sleep"
         assert abs(sum(clock.sleeps) - 20.0) < 1e-9
         assert clock.now >= 1020.0
@@ -255,7 +255,7 @@ def main():
         s.state = "in-world"
         s.in_world_at = 970.0
         res = s.cast_spell(MAGE_ARMOR, 0)
-        assert res == {"waited_s": 0.0, "age_s": 50.0}, res
+        assert res["waited_s"] == 0.0 and res["age_s"] == 50.0 and res["queued"], res
         assert clock.sleeps == [], clock.sleeps
         s._raw_queue.get_nowait()
 
@@ -277,7 +277,7 @@ def main():
         s = PlayerSession()
         s.state = "in-world"
         res = s.cast_spell(MAGE_ARMOR, 0)
-        assert res == {"waited_s": 0.0, "age_s": None}, res
+        assert res["waited_s"] == 0.0 and res["age_s"] is None and res["queued"], res
         assert clock.sleeps == [], clock.sleeps
         s._raw_queue.get_nowait()
     finally:

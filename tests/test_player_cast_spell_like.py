@@ -140,7 +140,7 @@ def test_sla_session_queue():
     s.connected_at = None
     s._check_in_world = lambda what: None
     res = s.cast_spell_like_ability(MAGE_ARMOR, 5, 1, TARGET)
-    assert res == {"waited_s": 0.0, "age_s": None}, res
+    assert res["waited_s"] == 0.0 and res["age_s"] is None and res["queued"], res
     sent = s._raw_queue.get_nowait()
     assert sent == build_input_cast_spell_like_ability(
         MAGE_ARMOR, 5, 1, TARGET), sent.hex()
