@@ -25,44 +25,28 @@ Scope:
 
 Usage: python3 deploy/port_bundled_add.py
        <xps1-src-dir> <out-dir>
-Anchors asserted; ported names must not pre-exist.
+Anchors checked by name; ported names must not pre-exist.
 """
 import os
 import sys
 
-
-def extract_before(text, start, end_marker, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit(f"extract {name}: start missing")
-    j = text.find(end_marker, i + len(start))
-    if j < 0:
-        raise SystemExit(f"extract {name}: end missing")
-    return text[i:j].rstrip("\n")
-
-
-def replace_n(text, old, new, name, want=1):
-    n = text.count(old)
-    if n != want:
-        raise SystemExit(
-            f"replace {name}: anchor occurs {n} times, "
-            f"want {want}")
-    return text.replace(old, new)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _portlib import (extract, extract_before, replace_n,
+                      replace_once, parse_port_args,
+                      read_text, require_absent,
+                      require_present, write_outputs)
 
 def main():
     repo = os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))
-    xps1_dir, out_dir = sys.argv[1], sys.argv[2]
+    xps1_dir, out_dir = parse_port_args("port_bundled_add.py")
 
     def repo_src(name):
-        with open(os.path.join(
-                repo, "src", "nwn_dm_mcp", name)) as f:
-            return f.read()
+        return read_text(os.path.join(
+                repo, "src", "nwn_dm_mcp", name))
 
     def xps1_src(name):
-        with open(os.path.join(xps1_dir, name)) as f:
-            return f.read()
+        return read_text(os.path.join(xps1_dir, name))
 
     add_fn = extract_before(
         repo_src("protocol.py"),
@@ -71,9 +55,9 @@ def main():
         "_bundled_add_records")
 
     p = xps1_src("protocol.py")
-    assert "_bundled_add_records" not in p
-    assert "playerupdate_body_len" in p, (
-        "run port_playerupdate_split.py first")
+    require_absent(p, "_bundled_add_records", "protocol.py")
+    require_present(p, "playerupdate_body_len", "protocol.py",
+                    "run port_playerupdate_split.py first")
     p = replace_n(
         p,
         "def parse_object_update(payload: bytes):",
@@ -93,7 +77,7 @@ def main():
         "protocol 0x49 bundled call")
 
     s = xps1_src("session.py")
-    assert "bundled_add" not in s
+    require_absent(s, "bundled_add", "session.py")
     s = replace_n(
         s,
         "                        if rec[\"kind\"] == "
@@ -134,7 +118,7 @@ def main():
         "session bundled_add entry")
 
     v = xps1_src("server.py")
-    assert "o.get(\"name\")" not in v
+    require_absent(v, "o.get(\"name\")", "server.py")
     v = replace_n(
         v,
         "            label = names.get(o[\"object_id\"])\n",
@@ -142,16 +126,9 @@ def main():
         "or o.get(\"name\")\n",
         "server label fallback", want=2)
 
-    os.makedirs(out_dir, exist_ok=True)
-    for name, text in (("protocol.py", p),
-                       ("session.py", s),
-                       ("server.py", v)):
-        with open(os.path.join(out_dir, name), "w") as f:
-            f.write(text)
-    print("patched: protocol.py session.py server.py -> "
-          + out_dir)
+    write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
+                  [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_bundled_add.py")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

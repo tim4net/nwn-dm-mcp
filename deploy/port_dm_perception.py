@@ -26,55 +26,30 @@ Usage: python3 deploy/port_dm_perception.py <xps1-src-dir>
        <out-dir>
   <xps1-src-dir> is a local copy of the deployed
   src/nwn_dm_mcp tree (fetch the files from xps-1 first);
-  <out-dir> receives the patched tree. The script asserts
+  <out-dir> receives the patched tree. The script refuses by name unless
   every anchor occurs exactly once and that none of the
   ported names already exist in the deployed files.
 """
 import os
 import sys
 
-
-def extract_before(text, start, end_marker, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit(f"extract {name}: start marker missing")
-    j = text.find(end_marker, i + len(start))
-    if j < 0:
-        raise SystemExit(f"extract {name}: end marker missing")
-    return text[i:j].rstrip("\n")
-
-
-def extract(text, start, end, name):
-    i = text.find(start)
-    if i < 0:
-        raise SystemExit(f"extract {name}: start marker missing")
-    j = text.find(end, i + len(start))
-    if j < 0:
-        raise SystemExit(f"extract {name}: end marker missing")
-    return text[i:j + len(end)]
-
-
-def replace_once(text, old, new, name):
-    n = text.count(old)
-    if n != 1:
-        raise SystemExit(
-            f"replace {name}: anchor occurs {n} times, want 1")
-    return text.replace(old, new)
-
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _portlib import (extract, extract_before, replace_n,
+                      replace_once, parse_port_args,
+                      read_text, require_absent,
+                      require_present, write_outputs)
 
 def main():
     repo = os.path.dirname(os.path.dirname(
         os.path.abspath(__file__)))
-    xps1_dir, out_dir = sys.argv[1], sys.argv[2]
+    xps1_dir, out_dir = parse_port_args("port_dm_perception.py")
 
     def repo_src(name):
-        with open(os.path.join(repo, "src", "nwn_dm_mcp",
-                               name)) as f:
-            return f.read()
+        return read_text(os.path.join(
+            repo, "src", "nwn_dm_mcp", name))
 
     def xps1_src(name):
-        with open(os.path.join(xps1_dir, name)) as f:
-            return f.read()
+        return read_text(os.path.join(xps1_dir, name))
 
     vm_server = repo_src("server.py")
 
@@ -90,7 +65,7 @@ def main():
     # ---- server.py ----
     v = xps1_src("server.py")
     for name in ("tool_dm_perception", '"dm_perception"'):
-        assert name not in v, f"server already has {name}"
+        require_absent(v, name, "server.py")
     v = replace_once(
         v,
         "def tool_dm_chat(args):\n"
@@ -109,12 +84,9 @@ def main():
         '    {\n        "name": "player_connect",',
         "server tool table")
 
-    os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "server.py"), "w") as f:
-        f.write(v)
-    print("patched: server.py -> " + out_dir)
+    write_outputs(out_dir, {"server.py": v},
+                  [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_dm_perception.py")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
