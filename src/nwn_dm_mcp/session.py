@@ -4423,7 +4423,11 @@ class PlayerSession(DMSession):
                     "replies": [
                         {"slot_index": idx, "text": txt}
                         for idx, txt in replies],
-                    "gated": gated, "tail_byte": tail}
+                    "gated": len(gated),
+                    "gated_replies": [
+                        {"slot_index": idx, "text": txt}
+                        for idx, txt in gated],
+                    "tail_byte": tail}
         speaker, text, resref, target, tail = \
             parse_dialog_reply_echo_frame(body)
         return {"speaker_oid": speaker, "text": text,

@@ -89,7 +89,7 @@ def main():
     # Root (20, 2): the regression case for the pass-17 shift.
     ei, replies, gated, tail = parse_dialog_replies_frame(ROOT_20_2)
     assert ei == 0, (ei, replies)
-    assert gated == 0, gated
+    assert gated == [], gated
     assert tail == 0x40, tail
     # Pass 22 fragment decode: the tail byte IS frag[0] --
     # bitpos 2, header BOOLs 0, 0, locstring BOOLs 0, 0, 0.
@@ -125,7 +125,7 @@ def main():
     # the same slots and the same frag[0] tail byte.
     ei, replies, gated, tail = parse_dialog_replies_frame(
         ROOT_20_2 + "00")
-    assert ei == 0 and gated == 0 and tail == 0x40, (ei, gated, tail)
+    assert ei == 0 and gated == [] and tail == 0x40, (ei, gated, tail)
     assert [i for i, _ in replies] == [0, 2, 3, 4, 6], replies
     # frag[1] is READ, not assumed: 0xC0 sets L[3], L[4].
     bitpos, header, locs = parse_dialog_replies_fragment(
@@ -143,7 +143,7 @@ def main():
     # Topic entry (20, 2): slots [0, 1], tail 0xe0.
     ei, replies, gated, tail = parse_dialog_replies_frame(ENTRY1_20_2)
     assert ei == 1, (ei, replies)
-    assert gated == 0, gated
+    assert gated == [], gated
     assert tail == 0xe0, tail
     # Pass 22 fragment decode: bitpos 7, header BOOLs 0, 0,
     # locstring BOOLs 0, 0, stale bit 0.
@@ -166,7 +166,7 @@ def main():
     # Bytes input works the same as hex.
     ei_b, replies_b, gated_b, tail_b = parse_dialog_replies_frame(
         bytes.fromhex(ROOT_20_2))
-    assert ei_b == 0 and gated_b == 0 and tail_b == 0x40, (
+    assert ei_b == 0 and gated_b == [] and tail_b == 0x40, (
         ei_b, gated_b, tail_b)
     assert [i for i, _ in replies_b] == [0, 2, 3, 4, 6], replies_b
 
