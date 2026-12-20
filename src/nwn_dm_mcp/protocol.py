@@ -4443,125 +4443,172 @@ def parse_inventory_equip_reply(body: bytes):
 # slot early wherever a gated reply precedes it).
 
 
-def parse_dialog_replies_frame(body):
-    """Parse a (20, 2) dialog-replies frame body (pass 19,
-    corrected -- pass 17's parse was shifted one DWORD by a
-    missing header field, which made the per-reply DWORD
-    look like the PREVIOUS visible reply's slot index).
-    Layout (CNWSMessage::SendServerToPlayerDialogReplies
-    @0x5b6280, built by CNWSDialog::SendDialogReplies
-    @0x653970): DWORD entry_index, OBJECTID player, DWORD
-    visible-count, DWORD gated-count, then per visible
-    reply: DWORD len, text bytes, DWORD slot-index -- the
-    reply's index in the entry's FULL RepliesList, i.e.
-    the value the (20, 3) send takes (the array is built
-    as array[k] = slot index of the k-th visible reply,
-    SendDialogReplies @0x653bb3, and the writer emits
-    string-then-DWORD per reply, @0x5b6360). Then the
-    CNWMessage FRAGMENT section (pass 22): for Célie the
-    section is 1 byte -- top 3 bits = bitpos, the next
-    bits are the sender's BOOLs in write order (2 header
-    BOOLs, then 1 locstring BOOL per reply), and the low
-    bits of the last fragment byte are stale padding, never
-    a field. Topic entries (2 replies) read bitpos 7
-    (3 header + 2 + 2): tail 0xe0/0xe1 decodes to header
-    BOOLs 0, 0 and locstring BOOLs 0, 0. The two BOOL fields
-    the writer emits (this+0x6c != 0, this+0xa4) are 1-bit
-    writes into the fragment stream, not bytes -- the header
-    is exactly 16 bytes. Root/hub frames (5 replies) read
-    tail 0x40 = frag[0] exactly (bitpos 2, all BOOLs 0).
-    The second fragment byte frag[1] lives ONE BYTE PAST
-    the declared body end (pass 23): the declared length
-    counts main-body bytes + 1 fragment byte, the physical
-    message carries all fragment bytes, so a 5-reply frame
-    is 284 bytes on the wire but 283 by declaration. This
-    parser accepts either length; the per-reply locstring
-    BOOLs past frag[0] are decoded by
-    parse_dialog_replies_fragment. If gated-count
-    > 0, extra (len, text, slot-index) pairs follow the
-    visible ones (gated replies whose +0x2c is set); Célie
-    carries 0.
-    Accepts bytes or a hex string. Returns
-    (entry_index, [(slot_index, text)], gated,
-    tail_byte). Raises ValueError on a short body."""
+def _dialog_body(body, what):
+    """Shared body coercion for the dialog parsers (#331):
+    bytes-like, or a strict hex string (no whitespace, even
+    length). Anything else is a named ValueError, so callers
+    catching ValueError for malformed frames see every bad
+    input shape, not TypeError/struct.error leaks."""
+    if isinstance(body, (bytes, bytearray, memoryview)):
+        return bytes(body)
     if isinstance(body, str):
-        body = bytes.fromhex(body)
+        if len(body) % 2 or any(
+                c not in "0123456789abcdefABCDEF" for c in body):
+            raise ValueError(
+                "%s body is not strict hex" % what)
+        return bytes.fromhex(body)
+    raise ValueError("%s body is not bytes or hex: %s"
+                     % (what, type(body).__name__))
+
+
+def _dialog_text(raw, what):
+    """Strict UTF-8 for dialog witness text (#331): lossy
+    replacement decoding collapses distinct wire texts to
+    one witness string, so invalid bytes refuse."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("%s text is not valid UTF-8" % what) from exc
+
+
+def _dialog_reply_pairs(body, off, count, what, seen_slots):
+    """Walk count (len, text, slot-index) reply records.
+    Slots must be strictly increasing within the list and
+    distinct across visible+gated (seen_slots): a duplicate
+    aliases the witness text onto another reply send.
+    Empty text refuses. Returns (pairs, new_off)."""
+    pairs = []
+    prev = None
+    for _ in range(count):
+        if off + 4 > len(body):
+            raise ValueError(
+                "dialog replies frame truncated at %s reply" % what)
+        ln = struct.unpack_from("<I", body, off)[0]
+        if off + 8 + ln > len(body):
+            raise ValueError(
+                "dialog replies frame truncated in %s reply text"
+                % what)
+        txt = _dialog_text(body[off + 4:off + 4 + ln],
+                           "dialog %s reply" % what)
+        if not txt:
+            raise ValueError(
+                "dialog %s reply text is empty" % what)
+        idx = struct.unpack_from("<I", body, off + 4 + ln)[0]
+        if prev is not None and idx <= prev:
+            raise ValueError(
+                "dialog %s reply slot indices not increasing: "
+                "%d after %d" % (what, idx, prev))
+        if idx in seen_slots:
+            raise ValueError(
+                "dialog reply slot index %d duplicated" % idx)
+        seen_slots.add(idx)
+        prev = idx
+        pairs.append((idx, txt))
+        off += 8 + ln
+    return pairs, off
+
+
+def _dialog_fragment_len(total_replies):
+    """Fragment bytes the sender wrote for a (20, 2) frame:
+    3 leading bits + 2 header BOOLs + 1 locstring BOOL per
+    stored reply (visible, then gated)."""
+    return (3 + 2 + total_replies + 7) // 8
+
+
+def _dialog_check_tail(body, off, total_replies):
+    """One trailing-length rule for both replies parsers
+    (#331): the declared body carries exactly 1 fragment
+    byte, the extended wire body carries all of them
+    (pass 23). Any other length -- longer, or an
+    intermediate short body that is neither form -- is
+    malformed, never silently ignored or misread as
+    declared-only truncation."""
+    frag_len = len(body) - off
+    need = _dialog_fragment_len(total_replies)
+    if frag_len not in (1, need):
+        raise ValueError(
+            "dialog replies fragment section %d bytes for %d "
+            "stored replies (declared 1, extended %d)"
+            % (frag_len, total_replies, need))
+    return body[off]
+
+
+def parse_dialog_replies_frame(body, expected_player_oid=None):
+    """Parse a (20, 2) dialog-replies frame body (pass 19,
+    corrected -- pass 17 parse was shifted one DWORD by a
+    missing header field). Layout (CNWSMessage::
+    SendServerToPlayerDialogReplies @0x5b6280, built by
+    CNWSDialog::SendDialogReplies @0x653970): DWORD
+    entry_index, OBJECTID player, DWORD visible-count,
+    DWORD gated-count, then per visible reply: DWORD len,
+    text bytes, DWORD slot-index -- the reply index in the
+    entry FULL RepliesList, the value the (20, 3) send
+    takes. Gated replies whose +0x2c is set follow as the
+    same (len, text, slot-index) records (#331: walked and
+    returned, never decoded as fragment bytes). Then the
+    CNWMessage FRAGMENT section (pass 22/23): declared
+    body carries frag[0] only, extended wire body carries
+    every fragment byte; both lengths accept, no other.
+    The header player OID must be nonzero and match
+    expected_player_oid when given, so a frame addressed
+    to another seat never parses as this seat list.
+    Accepts bytes-like or strict hex. Returns
+    (entry_index, [(slot, text)] visible,
+    [(slot, text)] gated, tail_byte frag[0]).
+    Raises ValueError on any malformed body."""
+    body = _dialog_body(body, "dialog replies frame")
     if len(body) < 17:
         raise ValueError("dialog replies frame too short: %d bytes"
                          % len(body))
-    entry_index = struct.unpack_from("<I", body, 0)[0]
-    count = struct.unpack_from("<I", body, 8)[0]
-    gated = struct.unpack_from("<I", body, 12)[0]
-    off = 16
-    replies = []
-    for _ in range(count):
-        if off + 4 > len(body):
-            raise ValueError("dialog replies frame truncated at reply")
-        ln = struct.unpack_from("<I", body, off)[0]
-        if off + 8 + ln > len(body):
-            raise ValueError("dialog replies frame truncated in reply text")
-        txt = body[off + 4:off + 4 + ln].decode("utf-8", "replace")
-        idx = struct.unpack_from("<I", body, off + 4 + ln)[0]
-        replies.append((idx, txt))
-        off += 8 + ln
-    if off + 1 > len(body):
-        raise ValueError("dialog replies frame truncated at tail byte")
-    return entry_index, replies, gated, body[off]
+    entry_index, player, count, gated_count = \
+        struct.unpack_from("<IIII", body, 0)
+    if not player:
+        raise ValueError("dialog replies player oid is zero")
+    if expected_player_oid is not None \
+            and player != expected_player_oid:
+        raise ValueError(
+            "dialog replies player oid %#x does not match "
+            "expected %#x" % (player, expected_player_oid))
+    seen = set()
+    replies, off = _dialog_reply_pairs(
+        body, 16, count, "visible", seen)
+    gated, off = _dialog_reply_pairs(
+        body, off, gated_count, "gated", seen)
+    tail = _dialog_check_tail(body, off, count + gated_count)
+    return entry_index, replies, gated, tail
 
 
 def parse_dialog_replies_fragment(body):
     """Decode the CNWMessage FRAGMENT section of a (20, 2)
-    dialog-replies frame body (pass 23). Fragment stream,
-    in write order: 3 leading zero bits (CreateWriteMessage),
-    2 header BOOLs (H0, H1), then 1 locstring BOOL per
-    visible reply, in reply order. Stream bit s (s >= 3)
-    lives in frag[s // 8] at bit (7 - (s % 8)); frag[0]'s
-    top 3 bits are overwritten with bitpos (B mod 8), so
-    frag[0] bit 4 = H0, bit 3 = H1, bit 2 = L[0], bit 1 =
-    L[1], bit 0 = L[2]; frag[1] bit 7 = L[3], bit 6 = L[4],
-    bit 5 = L[5], and so on. (Pass 22's notes number
-    replies 1-based, so its L1..L5 are L[0]..L[4] here.)
-    The declared body ends at frag[0]: a 5-reply root/hub
-    frame declares 283 bytes, and its frag[1] -- L[3],
-    L[4] -- is one byte past the declared end, present
-    only on the wire (pass 23 binary proof: the declared
-    length counts main-body bytes + 1 fragment byte, the
-    physical message carries all fragment bytes). Pass the
-    284-byte extended body (declared + frag[1]) to read
-    them; with a declared-only body they come back None.
-    Stale low bits of the last fragment byte are never
-    returned -- only the data bits named above.
-    Accepts bytes or a hex string. Returns
-    (bitpos, header_bools, locstring_bools) with
-    locstring_bools[i] the locstring BOOL of replies[i],
-    or None where the bit is past the body's end. Raises
-    ValueError on a short, malformed, or over-long body."""
-    if isinstance(body, str):
-        body = bytes.fromhex(body)
+    dialog-replies frame body (pass 23). Stream: 3 leading
+    zero bits, 2 header BOOLs, then 1 locstring BOOL per
+    stored reply in write order (visible, then gated --
+    #331 accounting covers gated replies, so the bitpos
+    check applies whether or not gated replies are stored).
+    frag[0] top 3 bits are bitpos (B mod 8). Declared-only
+    body (1 fragment byte): BOOLs past its end come back
+    None, named truncation; extended body carries all
+    fragment bytes. Intermediate lengths refuse (see
+    _dialog_check_tail). Returns (bitpos, header_bools,
+    locstring_bools) with locstring_bools for the visible
+    replies. Raises ValueError on a malformed body."""
+    body = _dialog_body(body, "dialog replies frame")
     _, replies, gated, _ = parse_dialog_replies_frame(body)
     count = len(replies)
-    # Walk to frag[0]: header 16 + per-reply (len + text + slot).
+    total = count + len(gated)
     off = 16
-    for _idx, _txt in replies:
+    for _idx, _txt in replies + gated:
         ln = struct.unpack_from("<I", body, off)[0]
         off += 8 + ln
     frag = body[off:]
-    if len(frag) < 1:
-        raise ValueError("dialog replies frame truncated at tail byte")
-    # Fragment bytes the sender wrote: ceil((3 + 2 + count) / 8).
-    # More than that means trailing bytes this frame never had.
-    need = (3 + 2 + count + 7) // 8
-    if len(frag) > need:
-        raise ValueError("dialog replies fragment section too long: "
-                         "%d bytes for %d replies" % (len(frag), count))
+    _dialog_check_tail(body, off, total)
     bitpos = frag[0] >> 5
-    if gated == 0 and bitpos != (3 + 2 + count) % 8:
+    if bitpos != (3 + 2 + total) % 8:
         raise ValueError("dialog replies fragment bitpos mismatch: "
-                         "%d for %d replies" % (bitpos, count))
+                         "%d for %d stored replies"
+                         % (bitpos, total))
 
     def _bit(s):
-        # Stream bit s, or None when it lives in a fragment
-        # byte past the body's end.
         if s // 8 >= len(frag):
             return None
         return (frag[s // 8] >> (7 - (s % 8))) & 1
@@ -4573,74 +4620,105 @@ def parse_dialog_replies_fragment(body):
 
 def parse_dialog_reply_echo_frame(body):
     """Parse a (9, 12) dialog-reply-echo frame body (pass 21,
-    live-verified 2026-12-08: two captured bodies from Célie
-    reply selections, witness
-    ~/tapwork/celie_nine_twelve_body_0535.json on xps-1).
-    Layout (SendServerToPlayerChatMultiLang_Helper @0x5b0ae0,
-    channel 8, heard=1 -- pass 20 desk read, CORRECTED here
-    against the wire): OBJECTID speaker (the dialog player's
-    wire oid -- 0xfffffff5 for the taptest3 seat, identical
-    to the (20, 1) header's third DWORD) written TWICE, then
-    a plain length-prefixed CExoString (u32 len + text bytes;
-    NOT the total-prefixed locstring form -- the desk read
-    named WriteCExoLocStringServer, but the bytes carry no
-    strref/count/lang, just len + the reply text verbatim),
-    then a 16-byte CResRef (empty/zero for Célie's replies),
-    then OBJECTID (the dialog target's oid, high bit set --
-    0x80004dd3 for Célie, identical to the (20, 1) header's
-    first two DWORDs), then 1 trailing byte: the CNWMessage
-    FRAGMENT section (pass 22). The fragment section is one
-    byte here: top 3 bits = bitpos = 5 (3 header bits from
-    CreateWriteMessage + 1 locstring BOOL + 1 Helper BOOL);
-    bit 4 = the locstring BOOL (0 -- the found-string path
-    always writes 0); bit 3 = the Helper BOOL (0 in both
-    captures -- consistent with pass 20's literal
-    WriteBOOL(0); no per-reply variation is visible in the
-    tail); bit 2 is stale padding and is the only bit that
-    differs between the two captures (1 for the bag reply,
-    0 for the hub reply); bits 1..0 are stale
-    fragment-buffer padding, never a field. No separate BOOL
-    byte is visible in the body -- the pass-20 WriteBOOL(0)
-    is the fragment bit above, not a byte. Total length is
-    33 + len(text). Accepts bytes or a hex string. Returns
-    (speaker_oid, text, resref_bytes, target_oid, tail_byte).
-    Raises ValueError on a short body, a length mismatch,
-    or speaker oids that differ."""
-    if isinstance(body, str):
-        body = bytes.fromhex(body)
+    live-verified 2026-12-08 against two Celie captures).
+    Layout (SendServerToPlayerChatMultiLang_Helper
+    @0x5b0ae0, channel 8): OBJECTID speaker written TWICE,
+    plain length-prefixed CExoString (u32 len + reply text
+    verbatim), 16-byte CResRef (empty/zero for Celie
+    replies), OBJECTID target (high bit set), 1 trailing
+    FRAGMENT byte: bitpos 5, locstring BOOL 0, Helper
+    BOOL 0, low bits stale padding. Total 33 + len(text).
+    Documented constants validate (#331): nonzero speaker,
+    high-bit target, nonempty strict-UTF-8 text, resref
+    all-NUL or strict resref charset with NUL padding
+    (junk after the first NUL refuses), tail bitpos/BOOLs.
+    Accepts bytes-like or strict hex. Returns
+    (speaker_oid, text, resref_bytes, target_oid, tail).
+    Raises ValueError on any malformed body."""
+    body = _dialog_body(body, "dialog reply echo frame")
     if len(body) < 33:
         raise ValueError("dialog reply echo frame too short: %d bytes"
                          % len(body))
     oid1, oid2 = struct.unpack_from("<II", body, 0)
     if oid1 != oid2:
         raise ValueError("dialog reply echo speaker oids differ")
+    if not oid1:
+        raise ValueError("dialog reply echo speaker oid is zero")
     (ln,) = struct.unpack_from("<I", body, 8)
     if 8 + 4 + ln + 16 + 4 + 1 != len(body):
         raise ValueError("dialog reply echo length mismatch: "
                          "len field %d, body %d" % (ln, len(body)))
-    text = body[12:12 + ln].decode("utf-8", "replace")
+    text = _dialog_text(body[12:12 + ln], "dialog reply echo")
+    if not text:
+        raise ValueError("dialog reply echo text is empty")
     resref = body[12 + ln:12 + ln + 16]
+    nul = resref.find(b"\x00")
+    head = resref if nul < 0 else resref[:nul]
+    if (nul >= 0 and any(resref[nul:])) or any(
+            chr(c) not in
+            "abcdefghijklmnopqrstuvwxyz"
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+            for c in head):
+        raise ValueError("dialog reply echo resref malformed: %r"
+                         % (resref,))
     (target_oid,) = struct.unpack_from("<I", body, 12 + ln + 16)
+    if not target_oid & 0x80000000:
+        raise ValueError(
+            "dialog reply echo target oid %#x lacks high bit"
+            % target_oid)
     tail = body[12 + ln + 16 + 4]
+    if tail >> 5 != 5 or tail & 0x18:
+        raise ValueError(
+            "dialog reply echo fragment tail %#04x is not "
+            "bitpos 5 with both BOOLs 0" % tail)
     return oid1, text, resref, target_oid, tail
 
 
-def parse_dialog_entry_frame(body):
-    """Parse a (20, 1) dialog-entry frame body: 3x OBJECTID,
-    DWORD len, text bytes, then the CNWMessage FRAGMENT
-    section (pass 22): 1 byte, top 3 bits = bitpos = 4
-    (3 header bits from CreateWriteMessage + 1 locstring
-    BOOL), bit 4 = the locstring BOOL (0), bits 3..0 stale
-    fragment-buffer padding -- 0x80/0x81/0x83/0x84 seen on
-    Célie entries. Accepts bytes or a hex string. Returns the
-    entry text. Raises ValueError on a short body."""
-    if isinstance(body, str):
-        body = bytes.fromhex(body)
+def parse_dialog_entry_frame(body, expected_target_oid=None,
+                             expected_player_oid=None):
+    """Parse a (20, 1) dialog-entry frame body: OBJECTID
+    target twice (high bit set), OBJECTID player, DWORD
+    len, text bytes, 1 FRAGMENT byte (bitpos 4, locstring
+    BOOL 0, low 4 bits stale -- 0x80/0x81/0x83/0x84 seen
+    on Celie entries). Exact length 16 + len + 1 (#331:
+    truncated text and trailing garbage both refuse, the
+    header OIDs validate and bind to the expected values
+    when given). Accepts bytes-like or strict hex.
+    Returns the entry text. Raises ValueError on any
+    malformed body."""
+    body = _dialog_body(body, "dialog entry frame")
     if len(body) < 17:
         raise ValueError("dialog entry frame too short: %d bytes"
                          % len(body))
+    target, target2, player = struct.unpack_from("<III", body, 0)
+    if target != target2:
+        raise ValueError("dialog entry header target oids differ")
+    if not target & 0x80000000:
+        raise ValueError(
+            "dialog entry target oid %#x lacks high bit" % target)
+    if not player:
+        raise ValueError("dialog entry player oid is zero")
+    if expected_target_oid is not None \
+            and target != expected_target_oid:
+        raise ValueError(
+            "dialog entry target oid %#x does not match "
+            "expected %#x" % (target, expected_target_oid))
+    if expected_player_oid is not None \
+            and player != expected_player_oid:
+        raise ValueError(
+            "dialog entry player oid %#x does not match "
+            "expected %#x" % (player, expected_player_oid))
     ln = struct.unpack_from("<I", body, 12)[0]
-    return body[16:16 + ln].decode("utf-8", "replace")
+    if 16 + ln + 1 != len(body):
+        raise ValueError(
+            "dialog entry length mismatch: len field %d, "
+            "body %d" % (ln, len(body)))
+    tail = body[16 + ln]
+    if tail >> 5 != 4 or tail & 0x10:
+        raise ValueError(
+            "dialog entry fragment tail %#04x is not "
+            "bitpos 4 with locstring BOOL 0" % tail)
+    return _dialog_text(body[16:16 + ln], "dialog entry")
 
 
 # ------------------------------------------------------- input / cast + rest
