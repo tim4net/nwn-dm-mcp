@@ -3147,18 +3147,28 @@ def tool_player_trade(args):
             minor = {"add": "05", "remove": "06",
                      "move": "0D"}[action]
             return _text(
-                f"Trade {action} sent for item "
+                f"Trade {action} queued for item "
                 f"0x{oid & 0xFFFFFFFF:08x} at grid "
                 f"({x}, {y}) (wire 35/{minor}). No "
                 "dedicated reply exists; the offer "
                 "lists ride the (5, 1) repository "
                 "stream - confirm via inventory after "
-                "lock + accept on both sides.")
+                "lock + accept on both sides. Queued is "
+                "not a flush witness.")
         if action == "lock":
             locked = _bool_arg(args, "locked",
                                "player_trade", True)
             res = player.barter_lock_witnessed(
                 locked, timeout=timeout)
+            if res.get("verdict") == "lock_mismatch":
+                return _text(
+                    f"Trade list "
+                    f"{'lock' if locked else 'unlock'} "
+                    "sent (wire 35/07); (35/8) lock reply "
+                    "arrived but its BOOL does not match "
+                    "the requested state - the list state "
+                    "is NOT witnessed as requested; read "
+                    "the offer lists before accepting.")
             return _text(
                 f"Trade list {'lock' if locked else 'unlock'} "
                 f"sent (wire 35/07); (35/8) lock reply "
@@ -3171,6 +3181,13 @@ def tool_player_trade(args):
                                  "player_trade", True)
             res = player.barter_accept_witnessed(
                 accepted, timeout=timeout)
+            if res.get("verdict") == "closed":
+                return _text(
+                    f"Trade accept={accepted} sent "
+                    "(wire 35/09); the trade CLOSED "
+                    "(35/4) in the window - that is a "
+                    "cancel/close, not an accept witness. "
+                    "No transfer is witnessed.")
             return _text(
                 f"Trade accept={accepted} sent "
                 f"(wire 35/09); reply "
@@ -3199,7 +3216,9 @@ def tool_player_trade(args):
                 _bool_arg(args, "open",
                           "player_trade", True))
             return _text(
-                "Trade window notice sent (wire 35/0C).")
+                "Trade window notice queued (wire 35/0C); "
+                "no reply exists, queued is not a flush "
+                "witness.")
     except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     raise ToolError(
@@ -3490,10 +3509,19 @@ def tool_player_store(args):
                 f"Item in streamed repository: before="
                 f"{res.get('item_present_before')} after="
                 f"{res.get('item_present_after')}.")
+            if res.get("ambient_traffic_seen"):
+                lines.append(
+                    "Ambient traffic (server text / "
+                    "unbound panels / non-store replies) "
+                    "also landed in the window; it is not "
+                    "bound to this item and does not count "
+                    "as identify traffic.")
             if res.get("traffic_seen"):
                 lines.append(
-                    "Traffic in the window is attributable "
-                    "to this send, but it is NOT a success "
+                    "Item-bound traffic in the window "
+                    "(store reply / item panel / new kinds "
+                    "/ repository delta) followed this "
+                    "send, but it is NOT a success "
                     "witness: identified state and own "
                     "gold are not readable on this surface "
                     "- confirm Identified=1 and the gold "
@@ -3501,7 +3529,8 @@ def tool_player_store(args):
                     "logout (docs/identify-witness.md).")
             else:
                 lines.append(
-                    "No traffic in the window. That is "
+                    "No item-bound traffic in the window. "
+                    "That is "
                     "not proof of failure (no store open, "
                     "insufficient gold, already "
                     "identified, or wrong oid are all "
@@ -3535,11 +3564,15 @@ def tool_player_store(args):
              "Desk-pinned, not yet live-verified "
              "(census #40)."]
     if res["witnessed"]:
+        direction = res.get("direction") or "unknown"
         lines.append(
             f"Confirm reply (7, 3) naming the item "
             f"arrived in {res['elapsed_s']} s: store "
             f"gold={res['reply']['store_gold']} (-1 = "
-            "unlimited). The confirm carries no success "
+            f"unlimited), direction={direction} "
+            "(judged against the pre-send store-gold "
+            "baseline; unknown means no baseline was "
+            "readable). The confirm carries no success "
             "flag - witness the gold/inventory delta "
             "before calling the transaction done.")
     else:
@@ -3576,15 +3609,20 @@ def tool_player_inventory(args):
                     "gui_open forces a full re-send.")
             lines = []
             if args.get("refresh"):
+                tags = res.get("refreshed_tags") or {}
+                partial = [t for t in ("R", "I")
+                           if tags.get(t)]
                 lines.append(
                     "Refresh gui_close -> gui_open: "
                     + (f"full R/I re-send landed in "
                        f"{res['waited_s']} s."
                        if res["refreshed"] else
-                       f"no newer R/I tag within "
-                       f"{timeout:g} s - the listing "
-                       f"below is the CACHED stream, "
-                       f"not fresh."))
+                       f"only {partial or 'no'} tag(s) "
+                       f"re-streamed within "
+                       f"{timeout:g} s (per-tag "
+                       f"refreshed={tags}) - the listing "
+                       f"below is PARTIALLY CACHED, "
+                       f"not a full refresh."))
             labels = {"R": "inventory",
                       "I": "equipped slots"}
             for tag in ("R", "I"):
@@ -3779,8 +3817,10 @@ def tool_player_inventory(args):
     if res["witnessed"]:
         lines.append(
             f"Reply (12, {res.get('minor')}) naming the "
-            f"item arrived in {res['elapsed_s']} s: "
-            f"{res['reply']}. A cancel minor is a "
+            f"item arrived in {res['elapsed_s']} s "
+            f"(verdict={res.get('verdict')}, "
+            f"flag={res.get('flag')}): "
+            f"{res['reply']}. A cancelled verdict is a "
             "witnessed refusal - confirm the state "
             "change in the inventory/.bic.")
     else:
