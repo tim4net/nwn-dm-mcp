@@ -24,6 +24,7 @@ import socket
 import struct
 import threading
 import traceback
+import uuid
 import time
 import zlib
 from collections import deque
@@ -3718,37 +3719,52 @@ class DMSession:
         matches = self._same_name_object_ids()
         return min(matches) if matches else None
 
-    def _own_perceived_position(self):
+    def _own_perceived_position_info(self):
         """Best own-feet position this seat can perceive,
-        as ((x, y, z), source) or None. Sources, freshest
-        first: the (5, 1) object-stream entry for our own
-        oid (event-driven - where we were when it last
-        changed), else the latest (4, 1) ClientArea
-        landing position (stale if we have since moved,
-        still in-area and in spell range of ourselves
-        only if we have not walked far - callers report
-        the source so the operator can judge). An exact
-        (0, 0, 0) reads as unknown: it is the handler's
-        origin default, never a trustworthy own-feet."""
+        as ((x, y, z), source, age_s) or None. Sources,
+        freshest first: the (5, 1) object-stream entry
+        for our own oid (event-driven - where we were
+        when it last changed), else the latest (4, 1)
+        ClientArea landing position (stale if we have
+        since moved). Age rides along (#353) so callers
+        can bound staleness instead of trusting a landing
+        of unknown vintage; a missing stamp reads age
+        None (unknown, not fresh). Positions are shape/
+        finiteness-validated; an exact (0, 0, 0) reads as
+        unknown: it is the handler origin default, never
+        a trustworthy own-feet."""
         own_oid = self._own_object_id()
+        now = time.time()
         with self._state_lock:
             entry = (self.object_stream.get(own_oid)
                      if own_oid is not None else None)
-            pos = entry.get("position") if entry else None
+            entry = dict(entry) if entry else None
             area = (dict(self.current_area)
                     if self.current_area else None)
-        if pos:
-            xyz = (float(pos[0]), float(pos[1]),
-                   float(pos[2]) if len(pos) > 2 else 0.0)
-            if xyz != (0.0, 0.0, 0.0):
-                return xyz, "object_stream"
-        if area and area.get("position"):
-            p = area["position"]
-            xyz = (float(p[0]), float(p[1]),
-                   float(p[2]) if len(p) > 2 else 0.0)
-            if xyz != (0.0, 0.0, 0.0):
-                return xyz, "area_landing"
+        if entry:
+            xyz = _movement_position(entry.get("position"))
+            if xyz is not None and xyz != (0.0, 0.0, 0.0):
+                seen = entry.get("seen_at")
+                age = round(now - seen, 1) if isinstance(
+                    seen, (int, float)) and not isinstance(
+                    seen, bool) else None
+                return xyz, "object_stream", age
+        if area:
+            xyz = _movement_position(area.get("position"))
+            if xyz is not None and xyz != (0.0, 0.0, 0.0):
+                received = area.get("received_at")
+                age = round(now - received, 1) \
+                    if isinstance(received, (int, float)) \
+                    and not isinstance(received, bool) \
+                    else None
+                return xyz, "area_landing", age
         return None
+
+    def _own_perceived_position(self):
+        """((x, y, z), source) or None - see
+        _own_perceived_position_info for the age."""
+        info = self._own_perceived_position_info()
+        return (info[0], info[1]) if info else None
 
     def perception_snapshot(self) -> dict:
         """What this session can currently perceive of the
@@ -4376,6 +4392,76 @@ class DMSession:
         else:
             st["phase"] = self.state
         return st
+
+
+def _movement_number(name, value, positive=False,
+                     nonnegative=False):
+    """Finite movement numeric input (#353): bool, str,
+    NaN, inf, and out-of-range values are refused by
+    name before any send or thread start, instead of
+    firing a verb or mislabelling the outcome stuck."""
+    if isinstance(value, bool) \
+            or not isinstance(value, (int, float)) \
+            or not math.isfinite(value) \
+            or (positive and value <= 0) \
+            or (nonnegative and value < 0):
+        bound = "positive " if positive else \
+            "non-negative " if nonnegative else ""
+        raise SessionError(
+            f"movement {name} must be a finite {bound}"
+            f"number, got {value!r}")
+    return float(value)
+
+
+def _movement_position(value):
+    """(x, y, z) from a position sample, or None when
+    malformed (#353): strings/dicts are never iterated
+    into coordinates, 1-tuples and NaN/inf/bool members
+    are refused, a 2-sequence reads as z=0."""
+    if value is None or isinstance(
+            value, (str, bytes, bytearray, dict)):
+        return None
+    try:
+        items = list(value)
+    except TypeError:
+        return None
+    if len(items) not in (2, 3):
+        return None
+    out = []
+    for v in items:
+        if isinstance(v, bool) \
+                or not isinstance(v, (int, float)) \
+                or not math.isfinite(v):
+            return None
+        out.append(float(v))
+    if len(out) == 2:
+        out.append(0.0)
+    return tuple(out)
+
+
+def _movement_area_oid(value, allow_invalid=False):
+    """Explicit movement area oid (#353): the small
+    server oid only. The raw (4,1) 0x8000xxxx form is
+    masked; a perception area_object record
+    (0x1a560941-style, above the small-oid range) is
+    refused by name instead of queueing nothing
+    silently at the DriveControl gate."""
+    if allow_invalid and value == OBJECT_INVALID:
+        return value
+    if isinstance(value, bool) \
+            or not isinstance(value, int):
+        raise SessionError(
+            f"movement area_oid must be an int oid, "
+            f"got {value!r}")
+    oid = value & 0x7FFFFFFF if value >= 0x80000000 \
+        else value
+    if not 0 < oid <= 0x00FFFFFF:
+        raise SessionError(
+            f"movement area_oid 0x{value:08x} is outside "
+            "the small server area-oid range - perception "
+            "area_object records are not wire oids and a "
+            "wrong oid queues nothing, silently")
+    return oid
 
 
 def _dist2d(a, b) -> float:
@@ -6843,18 +6929,47 @@ class PlayerSession(DMSession):
 
     def _echo_position(self, marker: str, wait_s: float = 8.0):
         """Own position from a shout echo (see shout()):
-        send the marker, wait for the server's echo of it
+        send the marker, wait for the server echo of it
         in the heard-chat ring, return its (x, y, z) or
-        None."""
+        None. The echo is bound (#353): only entries
+        heard after the pre-shout seq baseline, on the
+        shout channel, from this seat when its name is
+        known, newest match wins - a prior probe echo or
+        a foreign seat shouting the same marker cannot
+        witness this probe. wait_s is validated finite
+        and positive before anything is shouted."""
+        wait_s = _movement_number("wait_s", wait_s,
+                                  positive=True)
+        if not isinstance(marker, str) or not marker:
+            raise SessionError(
+                f"echo marker must be a non-empty string, "
+                f"got {marker!r}")
+        baseline = 0
+        for e in self.chat_snapshot(400):
+            seq = e.get("seq")
+            if isinstance(seq, int) and seq > baseline:
+                baseline = seq
+        own_name = self._own_name()
         self.shout(marker)
-        t0 = time.time()
-        while time.time() - t0 < wait_s:
-            for e in self.chat_snapshot(50):
-                if e.get("text") == marker \
-                        and e.get("position") is not None:
-                    return tuple(e["position"])
-            time.sleep(0.5)
-        return None
+        deadline = time.time() + wait_s
+        while True:
+            for e in reversed(self.chat_snapshot(
+                    400, since_seq=baseline)):
+                if e.get("text") != marker:
+                    continue
+                if e.get("channel") != "shout":
+                    continue
+                speaker = e.get("speaker_name")
+                if own_name and speaker \
+                        and speaker != own_name:
+                    continue
+                pos = _movement_position(e.get("position"))
+                if pos is not None:
+                    return pos
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                return None
+            time.sleep(min(0.5, remaining))
 
     def move_to(self, x, y, z=0.0, timeout=30.0,
                 arrive_radius=1.0, area_oid=OBJECT_INVALID,
@@ -6864,21 +6979,33 @@ class PlayerSession(DMSession):
         WalkToWayPoint (6, 1) for a destination, then watch
         own position until arrival, stuck, or timeout -
         blocking-with-timeout, the approved v1 shape (walk
-        only: the run option lives in the body's unpinned
+        only: the run option lives in the body unpinned
         flag group).
 
         Position comes from `position_provider` (a callable
         returning (x, y, z) or None) when given - tests and
         rigs with a ground-truth feed inject one - and
         otherwise from shout echoes, one short probe shout
-        per sample (visible in other clients' chat logs on
+        per sample (visible in other clients chat logs on
         a populated server; prefer a provider there).
 
-        Returns {outcome, from, destination, end,
-        elapsed_s, samples}; outcome is arrived / stuck
-        (no movement for 6 s while still outside the
-        radius) / timeout / unverifiable (no position
-        sample could be read at all).
+        All numeric inputs are validated finite/in-range
+        before any send (#353): a NaN destination, inf
+        timeout, or non-positive poll is refused by name,
+        never misread as stuck. Samples are shape-checked
+        in the watch; malformed samples count as
+        invalid_samples, never raise and never pose as a
+        position. Arrival is planar, plus a z check when
+        the destination z is non-zero (a different floor
+        is not arrived); destination z=0 means ground
+        level, z ignored. Returns {outcome, from,
+        destination, end, end_source, elapsed_s, samples,
+        invalid_samples}; outcome is arrived / stuck /
+        timeout / unverifiable (no valid position sample
+        could be read at all). end_source names whether
+        end is a post-send sample, the pre-send start, or
+        None - a timeout with no post-send sample does not
+        pose the start as a measured end.
 
         LIVE STATUS (spike, 2026-12-03): the send is
         accepted silently and the creature does not move -
@@ -6887,19 +7014,34 @@ class PlayerSession(DMSession):
         FollowMe draw no movement, while TurnOnSpot does
         rotate the creature, so the Input family is
         dispatched but the walk verbs specifically go
-        unanswered (PLAYER.md, Movement). The MCP layer's
+        unanswered (PLAYER.md, Movement). The MCP layer
         player_move therefore drives movement through the
         module bridge when one is configured, and this wire
         verb remains for the day the walk answers."""
+        dest = (_movement_number("x", x),
+                _movement_number("y", y),
+                _movement_number("z", z))
+        timeout = _movement_number("timeout", timeout,
+                                   positive=True)
+        arrive_radius = _movement_number(
+            "arrive_radius", arrive_radius,
+            nonnegative=True)
+        poll_s = _movement_number("poll_s", poll_s,
+                                  positive=True)
+        stuck_after = _movement_number(
+            "stuck_after", stuck_after, positive=True)
+        area_oid = _movement_area_oid(
+            area_oid, allow_invalid=True)
         self._check_in_world("move")
-        dest = (float(x), float(y), float(z))
 
-        def sample():
+        def sample(budget=None):
             if position_provider is not None:
-                p = position_provider()
-                return tuple(p) if p is not None else None
+                return position_provider()
+            wait = 8.0 if budget is None \
+                else max(0.01, min(8.0, budget))
             return self._echo_position(
-                f"pcpos-{int(time.time() * 1000) % 100000000}")
+                f"pcpos-{uuid.uuid4().hex[:16]}",
+                wait_s=wait)
 
         start = sample()
         self._raw_queue.put(build_input_walk_to(
@@ -6911,28 +7053,60 @@ class PlayerSession(DMSession):
     def _watch_movement(self, dest, start, sample, timeout,
                         arrive_radius, poll_s, stuck_after):
         """Shared arrival watch for move_to / drive_to:
-        sample own position until arrived, stuck (no
-        movement for stuck_after while outside the
-        radius), timeout, or unverifiable (no sample
-        ever read)."""
+        sample own position until arrived, stuck (no net
+        displacement over 0.25 for stuck_after while
+        outside the radius - jitter around a point does
+        not reset the clock, #353), timeout, or
+        unverifiable (no valid sample ever read). The
+        watch is deadline-bounded: sleeps are capped at
+        the remaining budget and the sample callable is
+        handed that budget so a blocking echo probe
+        cannot overshoot by its full wait. Malformed
+        samples are counted, never raised on."""
         t0 = time.time()
-        last_pos = start
-        last_move_at = time.time()
+        deadline = t0 + timeout
+        invalid_samples = 0
+        start_pos = _movement_position(start)
+        if start is not None and start_pos is None:
+            invalid_samples += 1
+        last_pos = start_pos
+        end_source = "start" if start_pos is not None \
+            else None
+        anchor = start_pos
+        last_move_at = t0
         samples = 0
-        got_any = start is not None
+        got_any = start_pos is not None
         outcome = None
-        while time.time() - t0 < timeout:
-            time.sleep(poll_s)
-            pos = sample()
+        while True:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_s, remaining))
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                break
+            try:
+                raw = sample(remaining)
+            except TypeError:
+                raw = sample()
+            if raw is None:
+                continue
+            pos = _movement_position(raw)
             if pos is None:
+                invalid_samples += 1
                 continue
             got_any = True
             samples += 1
-            if last_pos is None \
-                    or _dist2d(pos, last_pos) > 0.05:
-                last_pos = pos
+            last_pos = pos
+            end_source = "sample"
+            if anchor is None \
+                    or _dist2d(pos, anchor) > 0.25:
+                anchor = pos
                 last_move_at = time.time()
-            if _dist2d(pos, dest) <= arrive_radius:
+            if _dist2d(pos, dest) <= arrive_radius and (
+                    dest[2] == 0.0
+                    or abs(pos[2] - dest[2])
+                    <= arrive_radius):
                 outcome = "arrived"
                 break
             if time.time() - last_move_at >= stuck_after:
@@ -6940,10 +7114,12 @@ class PlayerSession(DMSession):
                 break
         if outcome is None:
             outcome = "timeout" if got_any else "unverifiable"
-        return {"outcome": outcome, "from": start,
+        return {"outcome": outcome, "from": start_pos,
                 "destination": dest, "end": last_pos,
+                "end_source": end_source,
                 "elapsed_s": round(time.time() - t0, 1),
-                "samples": samples}
+                "samples": samples,
+                "invalid_samples": invalid_samples}
 
     def _drive_area_oid(self):
         """Current area wire oid from the latest (4, 1)
@@ -6951,34 +7127,58 @@ class PlayerSession(DMSession):
         None. Perception area_object stream records are
         NOT wire oids (0x1a560941-style) and must never be
         used here: the DriveControl gate wants area+0x140
-        (Hall 0x1987 = (4,1) body+20 0x80001987 masked)."""
+        (Hall 0x1987 = (4,1) body+20 0x80001987 masked).
+        A masked value outside the small-oid range is
+        refused as unknown, not passed through (#353)."""
         area = getattr(self, "current_area", None)
         if area and area.get("area_oid") is not None:
-            return area["area_oid"] & 0x7FFFFFFF
+            try:
+                return _movement_area_oid(area["area_oid"])
+            except SessionError:
+                return None
         return None
 
-    def _drive_position_sample(self, position_provider=None):
-        """Own position for drive direction/watch, or None.
-        Order: injected provider; object-stream own entry;
-        shout echo only when non-(0,0,0) (the echo tail is
-        a known-invalid witness at origin, #107); (4,1)
-        landing last. Exact (0,0,0) is unknown."""
+    def _drive_position_sample_info(
+            self, position_provider=None, budget=None):
+        """(position, source, age_s) for drive direction/
+        watch, or (None, None, None). Order: injected
+        provider; object-stream own entry; shout echo
+        only when non-(0,0,0) (the echo tail is a
+        known-invalid witness at origin, #107); (4,1)
+        landing last. Exact (0,0,0) is unknown. Every
+        source is shape/finiteness-validated (#353: a
+        provider string or NaN tuple is refused, never
+        iterated into a blind direction) and the
+        perceived sources carry an age bound - an entry
+        or landing older than 600 s is stale, not a
+        start position - with source and age reported
+        so a verdict from an old landing reads as one."""
         if position_provider is not None:
-            pos = position_provider()
-            if pos is None:
-                return None
-            xyz = tuple(float(v) for v in pos)
-            return xyz if xyz != (0.0, 0.0, 0.0) else None
-        perceived = self._own_perceived_position()
-        if perceived and perceived[1] == "object_stream":
-            return perceived[0]
+            pos = _movement_position(position_provider())
+            if pos is None or pos == (0.0, 0.0, 0.0):
+                return None, None, None
+            return pos, "provider", 0.0
+        perceived = self._own_perceived_position_info()
+        if perceived and perceived[1] == "object_stream" \
+                and perceived[2] is not None \
+                and perceived[2] <= 600.0:
+            return perceived
+        wait = 8.0 if budget is None \
+            else max(0.01, min(8.0, budget))
         echo = self._echo_position(
-            f"pcpos-{int(time.time() * 1000) % 100000000}")
-        if echo is not None and tuple(echo) != (0.0, 0.0, 0.0):
-            return tuple(echo)
-        if perceived:
-            return perceived[0]
-        return None
+            f"pcpos-{uuid.uuid4().hex[:16]}", wait_s=wait)
+        if echo is not None and echo != (0.0, 0.0, 0.0):
+            return echo, "shout_echo", 0.0
+        if perceived and perceived[2] is not None \
+                and perceived[2] <= 600.0:
+            return perceived
+        return None, None, None
+
+    def _drive_position_sample(self, position_provider=None):
+        """Own position for drive direction/watch, or None
+        (see _drive_position_sample_info for source/age)."""
+        return self._drive_position_sample_info(
+            position_provider)[0]
 
     def drive_to(self, x, y, area_oid=None, word=None,
                  byte1=0, byte2=1, timeout=30.0,
@@ -6996,31 +7196,54 @@ class PlayerSession(DMSession):
         always at the end. Handler gates: creature+0x8a4
         == 0, OBJECTID == current area oid exactly,
         creature+0xec == 1; a wrong oid queues NOTHING
-        silently. Area oid: explicit arg, else the latest
-        (4,1) ClientArea oid masked, else refuse - never a
-        perception area_object record. word/byte1/byte2
-        are discriminator overrides only (defaults:
-        computed heading, 0, 1); out-of-range raises.
+        silently. Area oid: explicit arg (validated to
+        the small server-oid range, #353 - a perception
+        area_object record is refused by name, the raw
+        (4,1) 0x8000xxxx form is masked), else the latest
+        (4,1) ClientArea oid masked, else refuse. word/
+        byte1/byte2 are discriminator overrides only
+        (defaults: computed heading, 0, 1); bool and
+        out-of-range raise. All numeric inputs validated
+        finite/in-range before any send or thread start.
         No start position raises before firing: no blind
         direction, no stuck-at-origin verdict. Result is
         the move_to shape plus area_oid / area_source /
-        word / byte1 / byte2 / sends / witness. The
-        witness markers (#279 flee) bracket the drive
-        with action-event and server-text totals and
-        list action events that arrived during it, so
+        position_source / position_age_s / word (initial
+        heading) / word_last / byte1 / byte2 / sends /
+        sender_error / witness. Sender-thread failures
+        are captured into sender_error, never silent; the
+        abort frame is queued only after the sender
+        thread has exited, so no DriveControl frame can
+        land after AbortDriveControl (#353). The witness
+        markers (#279 flee) bracket the drive with
+        action-event and server-text totals and list
+        action events that arrived during it, so
         break-combat (arrived away, no during-drive
         actor event naming the attacker) vs re-engage
         (one appears) reads from this one result. The
         handler ClearAllActions on pass is what breaks
         the queued attack; AbortDriveControl alone is
         not a combat break."""
-        self._check_in_world("drive")
+        dest = (_movement_number("x", x),
+                _movement_number("y", y), 0.0)
+        timeout = _movement_number("timeout", timeout,
+                                   positive=True)
+        arrive_radius = _movement_number(
+            "arrive_radius", arrive_radius,
+            nonnegative=True)
+        poll_s = _movement_number("poll_s", poll_s,
+                                  positive=True)
+        stuck_after = _movement_number(
+            "stuck_after", stuck_after, positive=True)
+        resend_s = _movement_number("resend_s", resend_s,
+                                    positive=True)
         for name, val, hi in (("word", word, 0xFFF),
                               ("byte1", byte1, 0xFF),
                               ("byte2", byte2, 0xFF)):
             if val is None and name == "word":
                 continue
-            if not isinstance(val, int) \
+            if isinstance(val, bool) \
+                    or not isinstance(val, int) \
                     or not 0 <= val <= hi:
                 raise SessionError(
                     f"drive {name} must be an int in "
@@ -7039,44 +7262,60 @@ class PlayerSession(DMSession):
                     "nothing, silently.")
             area_source = "(4,1) ClientArea area_oid masked"
         else:
+            area_oid = _movement_area_oid(area_oid)
             area_source = "explicit"
-        dest = (float(x), float(y), 0.0)
-        start = self._drive_position_sample(position_provider)
+        self._check_in_world("drive")
+        start, position_source, position_age_s = \
+            self._drive_position_sample_info(
+                position_provider)
         if start is None:
             raise SessionError(
                 "drive: own position unknown (no object-"
                 "stream own entry, shout echo absent or "
-                "(0,0,0), no (4,1) landing) - refusing to "
-                "fire a blind direction or report a "
-                "stuck-at-origin verdict")
-        import math
+                "(0,0,0), no fresh (4,1) landing) - "
+                "refusing to fire a blind direction or "
+                "report a stuck-at-origin verdict")
 
         def heading_of(pos):
             return int(round(math.degrees(math.atan2(
                 dest[1] - pos[1], dest[0] - pos[0])) * 10)) % 3600
 
-        state = {"pos": start, "stop": False, "sends": 0}
+        lock = threading.Lock()
+        stop = threading.Event()
+        state = {"pos": start, "sends": 0, "error": None,
+                 "word_last": None}
 
         def sender():
-            while not state["stop"]:
-                pos = state["pos"] or start
-                dx, dy = dest[0] - pos[0], dest[1] - pos[1]
-                norm = math.hypot(dx, dy)
-                if norm > 1e-6:
-                    self._raw_queue.put(
-                        build_input_drive_control(
-                            dx / norm, dy / norm, area_oid,
-                            word=(word if word is not None
-                                  else heading_of(pos)),
-                            byte1=byte1, byte2=byte2))
-                    state["sends"] += 1
-                time.sleep(resend_s)
+            try:
+                while not stop.is_set():
+                    with lock:
+                        pos = state["pos"] or start
+                    dx, dy = dest[0] - pos[0], \
+                        dest[1] - pos[1]
+                    norm = math.hypot(dx, dy)
+                    if norm > 1e-6:
+                        send_word = word if word is not None \
+                            else heading_of(pos)
+                        self._raw_queue.put(
+                            build_input_drive_control(
+                                dx / norm, dy / norm,
+                                area_oid, word=send_word,
+                                byte1=byte1, byte2=byte2))
+                        with lock:
+                            state["sends"] += 1
+                            state["word_last"] = send_word
+                    stop.wait(resend_s)
+            except Exception as e:  # captured, never silent
+                with lock:
+                    state["error"] = \
+                        f"{type(e).__name__}: {e}"
 
-        def sample():
-            pos = self._drive_position_sample(
-                position_provider)
+        def sample(budget=None):
+            pos = self._drive_position_sample_info(
+                position_provider, budget=budget)[0]
             if pos is not None:
-                state["pos"] = pos
+                with lock:
+                    state["pos"] = pos
             return pos
 
         with self._state_lock:
@@ -7087,51 +7326,65 @@ class PlayerSession(DMSession):
                     self.server_messages_total}
         thread = threading.Thread(target=sender, daemon=True)
         thread.start()
+        witness = None
         try:
             res = self._watch_movement(
                 dest, start, sample, timeout, arrive_radius,
                 poll_s, stuck_after)
+            # Witness snapshot at watch end, before the
+            # abort/join tail can add events (#353).
+            with self._state_lock:
+                action_after = self.object_update_events_total
+                delta = action_after - witness_before[
+                    "action_events_before"]
+                during = [self._action_event_summary(e)
+                          for e in list(
+                              self.object_update_events)[
+                                  -delta:] if delta > 0]
+                witness = {
+                    **witness_before,
+                    "action_events_after": action_after,
+                    "server_texts_after":
+                        self.server_messages_total,
+                    "action_events_during": during,
+                    # Eviction can only shrink the during
+                    # list below delta; name it, never pose
+                    # a truncated list as complete.
+                    "action_events_during_truncated":
+                        len(during) < delta}
         finally:
-            state["stop"] = True
-            thread.join(timeout=2.0)
+            stop.set()
+            thread.join()
             self._raw_queue.put(
                 build_input_abort_drive_control())
-        with self._state_lock:
-            action_after = self.object_update_events_total
-            delta = action_after - witness_before[
-                "action_events_before"]
-            during = [self._action_event_summary(e)
-                      for e in list(
-                          self.object_update_events)[
-                              -delta:] if delta > 0]
-            witness = {
-                **witness_before,
-                "action_events_after": action_after,
-                "server_texts_after":
-                    self.server_messages_total,
-                "action_events_during": during,
-                # Eviction can only shrink the during
-                # list below delta; name it, never pose
-                # a truncated list as complete.
-                "action_events_during_truncated":
-                    len(during) < delta}
+        with lock:
+            sends = state["sends"]
+            sender_error = state["error"]
+            word_last = state["word_last"]
         res.update({"area_oid": area_oid,
                     "area_source": area_source,
+                    "position_source": position_source,
+                    "position_age_s": position_age_s,
                     "word": (word if word is not None
                              else heading_of(start)),
+                    "word_last": word_last,
                     "byte1": byte1, "byte2": byte2,
-                    "sends": state["sends"],
+                    "sends": sends,
+                    "sender_error": sender_error,
                     "witness": witness})
         return res
 
     def drive_abort(self):
         """AbortDriveControl (6, 0x21): remove the queued
         action-51 (Drive) node. Empty body; no reply
-        frame, so the witness is position stopping."""
+        frame, so the witness is position stopping. The
+        result names the frame queued, not flushed - no
+        flush witness exists on this path (#353)."""
         self._check_in_world("abort drive")
         self._raw_queue.put(
             build_input_abort_drive_control())
-        return {"sent": True}
+        return {"sent": True, "queued": True,
+                "flush_witness": None}
 
     def follow_drive(self, object_id, area_oid=None,
                timeout=120.0, stop_radius=2.0,
@@ -7152,79 +7405,100 @@ class PlayerSession(DMSession):
         a stationary target position can be old yet true;
         max_target_age_s bounds how old a position may be
         before follow reports target-lost instead of
-        driving at a ghost. Returns outcome one of
-        arrived / stuck / target-lost / timeout /
-        unverifiable, plus slices and last positions."""
+        driving at a ghost. A missing age is unknown, not
+        fresh, and a target that vanishes or goes stale
+        at the arrival re-read is target-lost, never
+        arrived (#353). A drive refusal inside a slice
+        returns outcome refused with the error named.
+        Returns outcome one of arrived / stuck /
+        target-lost / timeout / unverifiable / refused,
+        plus slices and last positions."""
+        if isinstance(object_id, bool) \
+                or not isinstance(object_id, int) \
+                or not 0 < object_id <= 0xFFFFFFFF:
+            raise SessionError(
+                f"follow object_id must be an int oid, "
+                f"got {object_id!r}")
+        timeout = _movement_number("timeout", timeout,
+                                   positive=True)
+        stop_radius = _movement_number(
+            "stop_radius", stop_radius, nonnegative=True)
+        slice_s = _movement_number("slice_s", slice_s,
+                                   positive=True)
+        max_target_age_s = _movement_number(
+            "max_target_age_s", max_target_age_s,
+            positive=True)
+        if area_oid is not None:
+            area_oid = _movement_area_oid(area_oid)
         self._check_in_world("follow")
         t0 = time.time()
         slices = 0
         last_target = None
         last_end = None
-        while time.time() - t0 < timeout:
-            entry = None
+
+        def fresh_entry():
             for e in self.object_stream_snapshot():
-                if e.get("object_id") == object_id \
-                        and e.get("position"):
-                    entry = e
-                    break
-            if entry is None \
-                    or entry.get("age_s", 0) \
-                    > max_target_age_s:
-                return {"outcome": "target-lost",
-                        "object_id": object_id,
-                        "target": last_target,
-                        "end": last_end, "slices": slices,
-                        "elapsed_s":
-                            round(time.time() - t0, 1)}
-            tx, ty = entry["position"][0], \
-                entry["position"][1]
+                if e.get("object_id") != object_id:
+                    continue
+                pos = _movement_position(e.get("position"))
+                age = e.get("age_s")
+                if pos is None or e.get("stale_area") \
+                        or isinstance(age, bool) \
+                        or not isinstance(age, (int, float)) \
+                        or not math.isfinite(age) \
+                        or age > max_target_age_s:
+                    return None
+                return pos
+            return None
+
+        def result(outcome, **extra):
+            return {"outcome": outcome,
+                    "object_id": object_id,
+                    "target": last_target,
+                    "end": last_end, "slices": slices,
+                    "elapsed_s": round(time.time() - t0, 1),
+                    **extra}
+
+        while time.time() - t0 < timeout:
+            target = fresh_entry()
+            if target is None:
+                return result("target-lost")
+            tx, ty = target[0], target[1]
             last_target = (tx, ty)
             remaining = timeout - (time.time() - t0)
-            res = self.drive_to(
-                tx, ty, area_oid=area_oid,
-                timeout=min(slice_s, remaining),
-                arrive_radius=stop_radius)
+            if remaining <= 0:
+                break
+            try:
+                res = self.drive_to(
+                    tx, ty, area_oid=area_oid,
+                    timeout=min(slice_s, remaining),
+                    arrive_radius=stop_radius)
+            except SessionError as e:
+                return result("refused", error=str(e))
             slices += 1
             last_end = res.get("end")
             if res["outcome"] == "arrived":
                 # Arrived at the perceived spot; one fresh
                 # read decides whether the target is still
-                # there (arrived) or moved on (keep going).
-                fresh = None
-                for e in self.object_stream_snapshot():
-                    if e.get("object_id") == object_id \
-                            and e.get("position"):
-                        fresh = e
-                        break
-                if fresh is None or last_end is None \
-                        or _dist2d(
-                            last_end,
-                            (fresh["position"][0],
-                             fresh["position"][1],
-                             0.0)) <= stop_radius:
-                    return {"outcome": "arrived",
-                            "object_id": object_id,
-                            "target": last_target,
-                            "end": last_end,
-                            "slices": slices,
-                            "elapsed_s":
-                                round(time.time() - t0, 1)}
+                # there (arrived), moved on (keep going),
+                # or vanished/stale (target-lost, #353).
+                fresh = fresh_entry()
+                if fresh is None:
+                    return result("target-lost")
+                own = self._drive_position_sample()
+                end = own if own is not None else last_end
+                if end is None:
+                    return result("unverifiable")
+                last_end = end
+                if _dist2d(end, fresh) <= stop_radius:
+                    return result("arrived")
                 continue
             if res["outcome"] in ("stuck",
                                   "unverifiable"):
-                return {"outcome": res["outcome"],
-                        "object_id": object_id,
-                        "target": last_target,
-                        "end": last_end, "slices": slices,
-                        "elapsed_s":
-                            round(time.time() - t0, 1)}
+                return result(res["outcome"])
             # slice timeout: target may have moved; loop
             # re-reads its position and drives again.
-        return {"outcome": "timeout",
-                "object_id": object_id,
-                "target": last_target, "end": last_end,
-                "slices": slices,
-                "elapsed_s": round(time.time() - t0, 1)}
+        return result("timeout")
 
     def _record_levelup(self, payload: bytes):
         """Record the server's level-up family messages
