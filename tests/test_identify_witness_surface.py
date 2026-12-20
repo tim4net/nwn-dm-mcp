@@ -74,7 +74,9 @@ def store_confirm_frame(item, gold):
 
 def fresh_session():
     sess = PlayerSession()
-    sess._check_in_world = lambda what: None
+    # In-world for real (#361): queueing rechecks state
+    # atomically, so stubbing the check no longer bypasses.
+    sess.state = "in-world"
     queued = []
     sess._raw_queue.put = queued.append
     return sess, queued
