@@ -359,12 +359,50 @@ file — no socket I/O, never starts a daemon — and exits 0
 fresh / 3 stale (heartbeat older than 180 s) / 4 missing.
 Missing is never treated as stale: no daemon yet, or a
 daemon predating heartbeat support, is not killed on that
-evidence. `seat_supervisor.sh` runs stale-check before each
-status call; on stale it logs, stops the daemon (10 s
-timeout), kills the heartbeat pid if it survives, and the
-normal loop reconnects the seat. The daemon `ping` op also
+evidence. Every seat supervisor runs stale-check before
+each status call (#352 parity); on stale it logs, stops
+the daemon (10 s timeout), and terminates the heartbeat
+pid only after verifying its cmdline is this seat's
+`dm_remote.py --config <this config> _daemon` (a recycled
+pid is refused by name), waits for exit with SIGKILL
+escalation for the same process instance, and the normal
+loop reconnects the seat. The daemon `ping` op also
 reports heartbeat age and seconds since the last server
 line. Deploy note: the running seat picks this up only when
 the daemon and supervisor next restart on xps-1; until then
 the old daemon has no heartbeat file and stale-check
 reports missing (rc 4), which the new supervisor ignores.
+
+## Supervisor/bootstrap hardening (#352)
+
+All three supervisors share `seat_supervisor_common.sh`
+and all three bootstraps share
+`herdr_bootstrap_common.sh`; the per-seat scripts only
+name the seat identity, so guards cannot diverge. The
+shared supervisor: validates its per-seat port variable
+(`DM_SEAT_PORT`, `DM2_SEAT_PORT`, `PLAYER_SEAT_PORT` --
+DM2 no longer shares DM1's), builds connect args with a
+JSON encoder from env-overridable fields, time-bounds
+every dm_remote call, parses the status header/Target
+lines anchored, verifies the in-world account
+(`DM_SEAT_ACCOUNT` / `DM2_SEAT_ACCOUNT` /
+`PLAYER_SEAT_ACCOUNT`) and target port, and classifies
+failures by name (status-error, status-timeout,
+status-unparseable, wrong-identity, connect-failed) with
+a repeating-failure census and escalation log line.
+Broken-config and wrong-identity states never trigger a
+connect attempt. A flock singleton refuses duplicate
+supervisors, the log rotates at 1 MiB (one generation),
+and SIGTERM attempts a clean daemon stop.
+
+The shared bootstrap waits (bounded) for herdr readiness
+instead of failing once at boot, takes a per-label flock
+so concurrent runs start one supervisor, selects the
+workspace root pane (declared root, root-flagged, sole
+pane, or unique `:p1`; ambiguous pane sets fail named),
+treats only the supervisor exact argv as already
+running, and checks every herdr step -- malformed or
+duplicate workspace data fails named and nonzero. The
+bootstrap units use `Restart=on-failure` with a bounded
+start limit and `%h` paths, so a transient boot failure
+retries instead of losing the seat until noticed.
