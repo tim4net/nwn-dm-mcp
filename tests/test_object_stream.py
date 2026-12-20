@@ -94,7 +94,9 @@ WALK_START_EAST = bytes.fromhex(
 # stay None - the embedded oid is the action target,
 # never a movement target (BUGS.md 16).
 USE_ACTION_STATE = bytes.fromhex(
-    "500501160000005505fdffffff42000000d7e5ffffff"
+    # Declared length corrected to 0x1d (#336: the
+    # parser now checks it; the body is 23 bytes).
+    "5005011d0000005505fdffffff42000000d7e5ffffff"
     "ffffff1a0000014a")
 
 
@@ -160,9 +162,12 @@ def main():
     # remainder is now retained whole as rest_hex, so
     # the bundled bytes (here a synthetic 0x41 stand-in
     # Add trailing the plain body) survive as witness.
-    bundled = (SELF_SYNC_OBS[:-1]
-               + bytes.fromhex("41efbeadde0102")
-               + SELF_SYNC_OBS[-1:])
+    bundled = bytearray(SELF_SYNC_OBS[:-1]
+                        + bytes.fromhex("41efbeadde0102")
+                        + SELF_SYNC_OBS[-1:])
+    # #336: declared length must agree with payload.
+    bundled[3:7] = (len(bundled) - 1).to_bytes(4, "little")
+    bundled = bytes(bundled)
     recs = parse_object_update(bundled)
     assert len(recs) == 1, recs
     assert recs[0]["kind"] == "player_update", recs
@@ -731,9 +736,11 @@ def main():
     assert recs[0]["tail_len"] == len(repo), recs
     assert recs[0]["tail_hex"] == repo.hex(), recs
     assert recs[0]["strings"] == [
-        {"offset": 201, "text": "Dwarven War Helm"},
+        {"offset": 201, "text": "Dwarven War Helm",
+         "heuristic": True},
         {"offset": 267,
-         "text": "Potion of Cure Light Wounds"}], recs
+         "text": "Potion of Cure Light Wounds",
+         "heuristic": True}], recs
     s3 = PlayerSession()
     s3._handle_data_payload(msg(repo))
     sample = s3.perception_snapshot()["stream"][

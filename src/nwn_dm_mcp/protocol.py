@@ -2196,7 +2196,23 @@ def _obj_word_pos(body, pos):
 # a 0x49 record the walk used to stop at. That pair
 # is why chest/inventory contents never surfaced
 # while the store (MinorGUIPanels, own message) did.
-_REPOSITORY_TAGS = b"CRIMcrim"
+# Lowercase 'm' is NOT a tag (#336): the family note
+# defines lowercase c/r/i only, so an undefined tag
+# must not parse as a first-class record.
+_REPOSITORY_TAGS = b"CRIMcri"
+
+# Wire oids that name no object in any form (#336):
+# the bare high bit (roster id 0), OBJECT_INVALID in
+# wire form, and the all-ones sentinel. Creature
+# roster ids near 0x7FFFFFFF are real (the mover
+# 0x7FFFFFDB) and still decode.
+_SENTINEL_WIRE_OIDS = (0x80000000, 0xFF000000,
+                       0xFFFFFFFF)
+
+
+def _sane_wire_oid(wire) -> bool:
+    return bool(wire & 0x80000000) \
+        and wire not in _SENTINEL_WIRE_OIDS
 
 
 def _repository_name(rec, start):
@@ -2250,7 +2266,24 @@ def parse_repository_items(raw: bytes):
     guards are the oid sanity checks (high bit set,
     roster form nonzero and below the PC oid range)
     and, for adds/moves, grid bytes <= 32. The store
-    capture's 20 records all pass them."""
+    capture's 20 records all pass them.
+
+    Hardening (#336): every item carries
+    signature_scan True (found by signature, not a
+    length walk - an unbound candidate, not a walked
+    record) and name_heuristic True when a name was
+    mined from printable bytes; slot masks must be
+    single-bit (the layout is 1 << slot); duplicate
+    oids and add+delete conflicts in one decode are
+    flagged on the items instead of passing silent;
+    a truncated final record surfaces as a marker
+    item (truncated True, object_id None) so the
+    remainder does not pose as complete; non-bytes
+    input returns None like the chat parser."""
+    try:
+        raw = _bytes_field("repository raw", raw)
+    except ValueError:
+        return None
     starts = []
     for i in range(len(raw) - 2):
         if raw[i] == 0x47 \
@@ -2267,14 +2300,29 @@ def parse_repository_items(raw: bytes):
         item = {"tag": tag, "op": op, "object_id": None,
                 "wire_oid": None, "grid": None,
                 "base_item": None, "slot_mask": None,
-                "name": None}
+                "name": None, "signature_scan": True}
+        # Minimum pinned layout per op/tag; a final
+        # record shorter than its layout is truncated,
+        # marked rather than silently dropped (#336).
+        if tag in "Ii":
+            min_len = 11 if op == "A" else 7
+        elif op in "DU":
+            min_len = 7
+        elif op == "M":
+            min_len = 9
+        else:
+            min_len = 10
+        if len(rec) < min_len:
+            if n == len(starts) - 1:
+                item["truncated"] = True
+                items.append(item)
+            continue
         if tag in "Ii":
             # Equipped-slot records carry a slot mask
             # where repository records carry grid+oid.
-            if len(rec) < 7:
-                continue
             (mask,) = struct.unpack_from("<I", rec, 3)
-            if not mask or mask & ~0x3FFFF:
+            if not mask or mask & ~0x3FFFF \
+                    or mask & (mask - 1):
                 continue
             item["slot_mask"] = mask
             if op == "D":
@@ -2290,6 +2338,8 @@ def parse_repository_items(raw: bytes):
             item["object_id"] = wire_oid & 0x7FFFFFFF
             item["wire_oid"] = wire_oid
             item["name"] = _repository_name(rec, 11)
+            if item["name"] is not None:
+                item["name_heuristic"] = True
             items.append(item)
             continue
         if op == "A":
@@ -2307,6 +2357,8 @@ def parse_repository_items(raw: bytes):
                 "grid": [rec[3], rec[4]],
                 "base_item": rec[9],
                 "name": _repository_name(rec, 10)})
+            if item["name"] is not None:
+                item["name_heuristic"] = True
             items.append(item)
         elif op == "M":
             if len(rec) < 9 or rec[3] > 32 \
@@ -2333,6 +2385,23 @@ def parse_repository_items(raw: bytes):
             item["object_id"] = wire_oid & 0x7FFFFFFF
             item["wire_oid"] = wire_oid
             items.append(item)
+    # Duplicate / conflicting oids in one decode flag
+    # every item involved (#336): applying them in
+    # order would otherwise mint a state the wire may
+    # not support, with no marker.
+    by_oid = {}
+    for it in items:
+        if it["object_id"] is not None:
+            by_oid.setdefault(it["object_id"],
+                              []).append(it)
+    for group in by_oid.values():
+        if len(group) < 2:
+            continue
+        ops = {it["op"] for it in group}
+        for it in group:
+            it["duplicate_oid"] = True
+            if "A" in ops and "D" in ops:
+                it["conflicting_ops"] = True
     return items or None
 
 
@@ -2376,7 +2445,20 @@ def playerupdate_body_len(rest: bytes):
     is empty or starts with a known record byte
     (Add 0x41, Delete 0x44, repository 0x47,
     PlayerUpdate 0x49, UpdateObject 0x55). Anything
-    else returns None and rest stays whole."""
+    else returns None and rest stays whole.
+
+    Hardening (#336): the known-remainder check now
+    applies to EVERY mask (a zero mask or 0x0100 /
+    0x2000 alone used to accept any remainder, so a
+    mis-split body still reported a pinned length),
+    an unknown 0x0100 item type returns None instead
+    of being eaten as a log-only item (0x41 is both
+    an item type and the Add head), and non-bytes
+    input returns None."""
+    try:
+        rest = _bytes_field("playerupdate rest", rest)
+    except ValueError:
+        return None
     if len(rest) < 2:
         return None
     (mask,) = struct.unpack_from("<H", rest, 0)
@@ -2417,6 +2499,12 @@ def playerupdate_body_len(rest: bytes):
                     pos += 4
             elif itype == 0x53:
                 pos += 8
+            else:
+                # Unknown type: the writer logs it, but
+                # for a split pin it means the bytes may
+                # be bundled records, not group items
+                # (#336). No guessed length.
+                return None
             if pos > len(rest):
                 return None
     if mask & 0x2000:
@@ -2431,7 +2519,7 @@ def playerupdate_body_len(rest: bytes):
         pos += 12
         if pos > len(rest):
             return None
-    if mask & 0x0A00 and pos < len(rest) \
+    if pos < len(rest) \
             and rest[pos] not in (0x41, 0x44, 0x47,
                                   0x49, 0x55):
         return None
@@ -2457,22 +2545,41 @@ def _bundled_add_records(bundled: bytes):
     are unpinned, and bundled_hex stays whole on the
     player_update record as the fixture. Returns []
     when the bundled run does not start with a sane
-    Add head."""
+    Add head.
+
+    Hardening (#336): only subtype 5 is pinned, so
+    any other subtype mints nothing (it stays whole
+    in bundled_hex as the fixture); sentinel wire
+    oids mint nothing; a creature Add whose position
+    floats are present but non-finite or outside
+    0..1000 is refused whole rather than minting
+    with position None."""
+    try:
+        bundled = _bytes_field("bundled add", bundled)
+    except ValueError:
+        return []
     if len(bundled) < 6 or bundled[0] != 0x41:
         return []
     subtype = bundled[1]
     (wire,) = struct.unpack_from("<I", bundled, 2)
-    if not wire & 0x80000000 or wire == 0x80000000:
+    if subtype != 5 or not _sane_wire_oid(wire):
         return []
     position = None
-    if subtype == 5 and len(bundled) >= 14:
+    if len(bundled) >= 14:
         x, y = struct.unpack_from("<ff", bundled, 6)
-        if abs(x) < 1000.0 and abs(y) < 1000.0:
-            position = (round(x, 2), round(y, 2))
+        if not (math.isfinite(x) and math.isfinite(y)
+                and 0.0 <= x <= 1000.0
+                and 0.0 <= y <= 1000.0):
+            return []
+        position = (round(x, 2), round(y, 2))
     name = None
     needle = (b"\x50\x05" + struct.pack("<I", wire)
               + b"\xff\xff")
     at = bundled.find(needle)
+    # A name record behind another Add head belongs
+    # to that later object, not this one (#336).
+    if at > 6 and b"\x41\x05" in bundled[6:at]:
+        at = -1
     if at >= 0 and at + len(needle) + 4 <= len(bundled):
         (nlen,) = struct.unpack_from(
             "<I", bundled, at + len(needle))
@@ -2532,24 +2639,46 @@ def _bundled_delete_records(bundled: bytes):
     start, before a PlayerUpdate/UpdateObject);
     parse_object_update routes those here too -
     they are Deletes, not area-object pairs (#90
-    re-pin, 2026-12-16)."""
+    re-pin, 2026-12-16).
+
+    Hardening (#336): sentinel wire oids pop
+    nothing, duplicate deletes of one oid flag the
+    repeats, and a truncated trailing Delete head
+    surfaces as an unparsed_tail marker instead of
+    vanishing while the run looks fully decoded."""
+    try:
+        bundled = _bytes_field("bundled delete", bundled)
+    except ValueError:
+        return []
     records = []
+    seen = set()
     pos = 0
     while pos + 6 <= len(bundled) \
             and bundled[pos] == 0x44:
         subtype = bundled[pos + 1]
         (wire,) = struct.unpack_from(
             "<I", bundled, pos + 2)
-        if subtype != 5 \
-                or not wire & 0x80000000 \
-                or wire == 0x80000000:
+        if subtype != 5 or not _sane_wire_oid(wire):
             break
-        records.append({"kind": "bundled_delete",
-                        "object_id":
-                            wire & 0x7FFFFFFF,
-                        "wire_oid": wire,
-                        "subtype": subtype})
+        rec = {"kind": "bundled_delete",
+               "object_id": wire & 0x7FFFFFFF,
+               "wire_oid": wire,
+               "subtype": subtype}
+        if wire in seen:
+            rec["duplicate_oid"] = True
+        seen.add(wire)
+        records.append(rec)
         pos += 6
+    if records and pos < len(bundled) \
+            and bundled[pos] == 0x44 \
+            and pos + 6 > len(bundled):
+        records.append({
+            "kind": "unparsed_tail",
+            "record_type": 0x44,
+            "tail_len": len(bundled) - pos,
+            "tail_hex": bundled[pos:].hex(),
+            "strings": [],
+            "truncated_delete_head": True})
     return records
 
 
@@ -2622,9 +2751,35 @@ def parse_object_update(payload: bytes):
     object_id is the roster-form id (high bit cleared);
     wire_oid is the id as it arrived. Returns None for
     non-(5, 1) messages; a (5, 1) whose body does not
-    parse at all returns an empty list."""
+    parse at all returns an empty list.
+
+    Hardening (#336): non-bytes input and a declared
+    length that disagrees with the payload return
+    None (truncated/concatenated payloads no longer
+    parse); area-object pair oids stay below
+    OBJECT_INVALID; PlayerUpdate subjects and
+    UpdateObject records with sentinel wire oids, and
+    UpdateObject subtypes other than the pinned 5,
+    surface whole as unparsed_tail instead of
+    minting; the repository scan after a PlayerUpdate
+    is confined to the pinned bundled remainder (the
+    whole rest, flagged scan_unbound, only when the
+    body length does not pin); a known record after
+    the bundled Delete run surfaces as a tail; unknown
+    UpdateObject mask bits flag the record and their
+    payload is not consumed as optional groups; a
+    NaN/implausible position-group scale flags
+    position_group_invalid; the ff group must carry
+    its pinned 00 00 01 tail; tail strings are
+    labelled heuristic."""
+    try:
+        payload = _bytes_field("object update payload",
+                               payload)
+    except ValueError:
+        return None
     if len(payload) < 7 or payload[0] != 0x50 \
-            or payload[1] != 0x05 or payload[2] != 0x01:
+            or payload[1] != 0x05 or payload[2] != 0x01 \
+            or not _declared_length_ok(payload):
         return None
     body = payload[7:]
     if not body:
@@ -2649,7 +2804,8 @@ def parse_object_update(payload: bytes):
                     strings.append({
                         "offset": run_start,
                         "text": raw[run_start:i].decode(
-                            "ascii")})
+                            "ascii"),
+                        "heuristic": True})
                 run_start = None
         items = parse_repository_items(raw)
         if items is not None:
@@ -2681,7 +2837,8 @@ def parse_object_update(payload: bytes):
     while pos + 6 <= end and body[pos] != 0x44:
         (oid,) = struct.unpack_from("<I", body, pos)
         (word,) = struct.unpack_from("<H", body, pos + 4)
-        if word != 0x8000 or oid & 0x80000000 or oid == 0:
+        if word != 0x8000 or oid & 0x80000000 or oid == 0 \
+                or oid >= 0x7F000000:
             break
         records.append({"kind": "area_object",
                         "object_id": oid})
@@ -2729,17 +2886,22 @@ def parse_object_update(payload: bytes):
             # pinning that form from a real capture.
             deletes = _bundled_delete_records(
                 body[pos:end])
-            if deletes:
+            n_deletes = sum(
+                1 for r in deletes
+                if r["kind"] == "bundled_delete")
+            if n_deletes:
                 records.extend(deletes)
-                pos += 6 * len(deletes)
+                pos += 6 * n_deletes
+                if len(deletes) > n_deletes:
+                    # Truncated trailing head marker
+                    # already appended (#336).
+                    break
                 continue
             if pos + 6 <= end:
                 subtype = body[pos + 1]
                 (wire,) = struct.unpack_from(
                     "<I", body, pos + 2)
-                if subtype == 9 \
-                        and wire & 0x80000000 \
-                        and wire != 0x80000000:
+                if subtype == 9 and _sane_wire_oid(wire):
                     records.append({
                         "kind": "unparsed_tail",
                         "record_type": 0x44,
@@ -2782,6 +2944,11 @@ def parse_object_update(payload: bytes):
                 records.append(tail(pos))
                 break
             (wire,) = struct.unpack_from("<I", body, pos + 1)
+            if wire == 0 or wire in _SENTINEL_WIRE_OIDS:
+                # Sentinel subject names no player
+                # (#336); the whole record tails.
+                records.append(tail(pos))
+                break
             rest = body[pos + 5:end]
             body_len = playerupdate_body_len(rest)
             records.append({
@@ -2797,16 +2964,28 @@ def parse_object_update(payload: bytes):
                 "bundled_hex": (rest[body_len:].hex()
                                 if body_len is not None
                                 else None)})
-            items = parse_repository_items(rest)
+            # Repository scan confined to the pinned
+            # bundled remainder (#336): a G-signature
+            # inside the PlayerUpdate body itself must
+            # not mint repository items. Only when the
+            # body length does not pin does the scan
+            # cover the whole rest (the MajorGUIPanels
+            # inventory path), flagged scan_unbound.
+            scan = rest[body_len:] \
+                if body_len is not None else rest
+            items = parse_repository_items(scan)
             if items is not None:
-                records.append({
+                repo_rec = {
                     "kind": "repository_items",
                     "record_type": 0x47,
-                    "tail_len": len(rest),
-                    "tail_hex": rest.hex(),
+                    "tail_len": len(scan),
+                    "tail_hex": scan.hex(),
                     "strings": [],
                     "items": items,
-                    "after_player_update": True})
+                    "after_player_update": True}
+                if body_len is None:
+                    repo_rec["scan_unbound"] = True
+                records.append(repo_rec)
             if body_len is not None:
                 # Wire order: the fixed-length Delete
                 # run first, then an Add riding after
@@ -2818,8 +2997,22 @@ def parse_object_update(payload: bytes):
                 deletes = _bundled_delete_records(
                     bundled)
                 records.extend(deletes)
-                records.extend(_bundled_add_records(
-                    bundled[6 * len(deletes):]))
+                n_deletes = sum(
+                    1 for r in deletes
+                    if r["kind"] == "bundled_delete")
+                after = bundled[6 * n_deletes:]
+                adds = _bundled_add_records(after) \
+                    if len(deletes) == n_deletes else []
+                records.extend(adds)
+                if not adds and after \
+                        and after[0] in (0x49, 0x55) \
+                        and len(deletes) == n_deletes:
+                    # A record riding after the bundled
+                    # run was never decoded and posed
+                    # as complete (#336); surface it.
+                    records.append(tail(
+                        pos + 5 + body_len
+                        + 6 * n_deletes))
             break
         if rtype != 0x55:
             records.append(tail(pos))
@@ -2830,6 +3023,14 @@ def parse_object_update(payload: bytes):
             break
         (wire,) = struct.unpack_from("<I", body, pos + 2)
         (mask,) = struct.unpack_from("<I", body, pos + 6)
+        if body[pos + 1] != 5 \
+                or wire == 0 \
+                or wire in _SENTINEL_WIRE_OIDS:
+            # Only subtype 5 is pinned and sentinel
+            # wire oids name no object (#336); the
+            # record tails whole as the fixture.
+            records.append(tail(pos))
+            break
         rec = {"kind": "update_object",
                "object_id": wire & 0x7FFFFFFF,
                "wire_oid": wire, "mask": mask,
@@ -2856,6 +3057,13 @@ def parse_object_update(payload: bytes):
                     "<f", body, p + 7)
                 if 0.05 < scale < 20.0:
                     rec["position"] = _obj_word_pos(body, p)
+                else:
+                    # NaN / implausible scale: the group
+                    # is not the pinned form; flag it
+                    # and stop, do not pose complete
+                    # (#336).
+                    rec["position_group_invalid"] = True
+                    ok = False
                 rec["position_opaque_hex"] = \
                     body[p + 4:p + 7].hex()
                 p += 11
@@ -2904,6 +3112,7 @@ def parse_object_update(payload: bytes):
         #   non-object exact. Creature roster ids
         #   near 0x7FFFFFFF are real and still decode.
         if mask & 0x40 and mask & 0x07 != 0x07 \
+                and not mask & ~0x47 \
                 and p + 12 <= end \
                 and body[p + 5:p + 8] == b"\xff\xff\xff" \
                 and body[p + 9:p + 12] == b"\x00\x00\x01" \
@@ -2920,14 +3129,26 @@ def parse_object_update(payload: bytes):
                 rec["action_group_hex"] = \
                     body[p:p + 12].hex()
                 p += 12
+        if mask & ~0x47:
+            # Unknown mask bits (#336): their group
+            # bytes are unpinned, so optional groups
+            # are not consumed from the payload; the
+            # remainder surfaces as a tail whole.
+            rec["unknown_mask_bits"] = mask & ~0x47
+            ok = False
         seen_ff = seen_target = False
         while ok and p < end:
-            if body[p] in (0x55, 0x49):
-                break  # the next record starts here
+            if body[p] in (0x55, 0x49, 0x44, 0x47):
+                # Next record (or a tail the outer walk
+                # judges); never eat a Delete/repository
+                # head as a target group (#336).
+                break
             if body[p] == 0xFF and p + 1 < end \
                     and body[p + 1] == 0xFF:
                 if mask & 0x40 and not seen_ff \
-                        and p + 6 <= end:
+                        and p + 6 <= end \
+                        and body[p + 3:p + 6] \
+                        == b"\x00\x00\x01":
                     seen_ff = True
                     rec["ff_group_hex"] = \
                         body[p:p + 6].hex()
