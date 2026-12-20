@@ -936,7 +936,7 @@ def test_recv_census():
     echo signatures in the decrypted plaintext BEFORE
     expansion."""
     from nwn_dm_mcp import session as sess_mod
-    from nwn_dm_mcp.session import DMSession
+    from nwn_dm_mcp.session import DMSession, SessionError
     echo = b"P\x36\x02\x0b\x00\x00\x00" + b"\x00" * 4
     sess = NWNSession("127.0.0.1", 51220)
     dm = DMSession()
@@ -978,22 +978,28 @@ def test_recv_census():
         else make_frame(7, 0x0A, 1, echo))
     try:
         dm._dispatch_buffer(sess.recv_plaintext())
-        for _ in range(3):
+        # #346: one counted SessionError refusal shape;
+        # the foreign-source datagram is discarded inside
+        # _recv, so the second refusal is the decrypt
+        # failure behind it.
+        for _ in range(2):
             try:
                 sess.recv_plaintext()
-            except (AssertionError, TypeError):
+            except SessionError:
                 pass
         z = dm.status()["z_census"]
         assert z["rx_datagrams"] == 4, z
         assert z["rx_bytes"] > 0, z
         assert z["rx_sources"] == {
             "127.0.0.1:51220": 3, "10.0.0.9:9999": 1}, z
-        assert z["rx_bad_type"] == 1, z
+        assert z["rx_bad_type"] == 0, z
+        assert z["rx_foreign_source"] == 1, z
         assert z["rx_session_mismatch"] == 1, z
         assert z["rx_decrypt_failures"] == 1, z
         assert z["rx_pre_expansion_echo_signatures"] == 1, z
         reasons = [e["reason"] for e in z["rx_examples"]]
-        assert reasons == ["session_mismatch", "bad_type",
+        assert reasons == ["session_mismatch",
+                           "foreign_source",
                            "decrypt_failure"], z
     finally:
         sess_mod.secretbox_decrypt = real_decrypt

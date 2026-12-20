@@ -16,6 +16,8 @@ The client connects to whatever host and port the operator
 configures; there is no port-based refusal.
 """
 import copy
+import ipaddress
+import math
 import os
 import queue
 import socket
@@ -148,6 +150,24 @@ ECHO_SIGNATURE = b"P\x36\x02\x0b\x00\x00\x00"
 # masked its length into hdr[10:12] and the dispatch walk
 # truncated it at the wrapped length (#107).
 MAX_Z_BUNDLE_BYTES = 0xFFFF
+
+# Transport bounds (#346). A compressed segment rides in
+# 948-byte fragment frames; even a maximal 64 KiB bundle
+# needs far fewer than 80 of them, so a peer-announced
+# frame count past that - or buffered deflate bytes past
+# the matching byte cap - is corruption, refused and
+# counted instead of opening a segment that expects tens
+# of thousands of continuations. The ack-pending queue
+# is drained per dispatched buffer; its bound only bites
+# when dispatch stops draining, and dropping the oldest
+# fids keeps the cumulative ack advancing on the newest.
+MAX_Z_SEGMENT_FRAMES = 80
+MAX_Z_SEGMENT_BYTES = MAX_Z_SEGMENT_FRAMES * 948
+MAX_Z_ACK_PENDING = 4096
+# Largest plaintext whose secretbox form still fits one
+# UDP datagram (65507 payload - 1 type - 4 session id -
+# 36 secretbox header).
+MAX_PLAINTEXT_BYTES = 65507 - 1 - 4 - 36
 
 
 def _event_names_target(event, target):
@@ -347,16 +367,76 @@ def _buffer_frame_ids(buf: bytes):
         yield fid
 
 
+def _validate_transport_timeout(timeout, allow_zero):
+    """Named refusal for transport timeouts (#346):
+    bool/str/NaN/inf/negative values used to reach
+    settimeout unchecked (None blocked forever)."""
+    if isinstance(timeout, bool) \
+            or not isinstance(timeout, (int, float)) \
+            or not math.isfinite(timeout) \
+            or timeout < 0 or (timeout == 0 and not allow_zero):
+        raise ValueError(
+            f"timeout must be a finite "
+            f"{'non-negative' if allow_zero else 'positive'} "
+            f"number of seconds, got {timeout!r}")
+
+
 class NWNSession:
     """Raw encrypted transport to one server (one kx session)."""
 
     def __init__(self, host: str, port: int, timeout: float = 5.0):
+        # Named validation (#346): host/port/timeout used
+        # to go straight into the socket calls, so a bool
+        # port, a float port, timeout=None (blocking
+        # forever), NaN or a negative each failed
+        # differently or not at all, and a settimeout
+        # failure leaked the bound socket.
+        if not isinstance(host, str) or not host.strip() \
+                or host != host.strip() \
+                or any(c.isspace() for c in host):
+            raise ValueError(
+                f"host must be a non-empty hostname or IP, "
+                f"got {host!r}")
+        if isinstance(port, bool) or not isinstance(port, int) \
+                or not 1 <= port <= 65535:
+            raise ValueError(
+                f"port must be an int in 1..65535, "
+                f"got {port!r}")
+        _validate_transport_timeout(timeout, allow_zero=False)
         self.addr = (host, port)
+        # Source binding (#346): replies are accepted only
+        # from the configured server address. Resolve a
+        # hostname once here - sendto would resolve it on
+        # every send anyway - so the recv path compares
+        # plain IPs.
+        try:
+            self._server_ip = str(ipaddress.ip_address(host))
+        except ValueError:
+            try:
+                self._server_ip = socket.gethostbyname(host)
+            except OSError as e:
+                raise ValueError(
+                    f"host does not resolve: {host!r}") from e
+        self._timeout = float(timeout)
+        self._closed = False
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("0.0.0.0", 0))
-        self.sock.settimeout(timeout)
+        try:
+            self.sock.bind(("0.0.0.0", 0))
+            self.sock.settimeout(self._timeout)
+        except BaseException:
+            self.sock.close()
+            raise
         self.kx = None
         self.session_id = None
+        self._reset_transport_state()
+
+    def _reset_transport_state(self):
+        """Fresh per-connection transport state: inflater,
+        open/deduped segments, dedup identity, ack queue
+        and every z census counter. __init__ and
+        handshake() both start here, so a re-handshake can
+        never inherit the prior connection's persistent
+        zlib stream or dedup set (#346)."""
         # Net-layer compression (INTERACT.md pass 9): the
         # server compresses large server->client messages
         # with one zlib stream per connection (the
@@ -390,6 +470,18 @@ class NWNSession:
         self._znext = 0      # next continuation id expected
         self._zcont_fids = set()  # continuation ids consumed
         self._ztotal = 0     # open segment's frame count
+        # Continuation payloads by slot offset (1..total-1)
+        # so a reordered known-fid pair assembles in fid
+        # order, not arrival order (#346); a batched
+        # (fid=0) continuation fills the lowest empty slot.
+        # _zbuffered tracks start+continuation bytes
+        # against MAX_Z_SEGMENT_BYTES, and the batched
+        # hash set refuses a retransmitted fid=0 fragment
+        # appending twice.
+        self._zparts = {}
+        self._zbuffered = 0
+        self._zbatch_hashes = set()
+        self._zstart_sig = None
         # Deduped (already expanded) segments whose
         # retransmitted continuations are still owed:
         # swallowed by fid range without counting as
@@ -407,8 +499,17 @@ class NWNSession:
         self._zskips = []
         self._zseq = 0       # start-order counter
         self._zopen_seq = 0  # open segment's seq
-        self._zseen = set()  # expanded frame ids (dedup)
+        # Expanded frame ids (dedup), payload-bound
+        # (#346): fid -> (crc32, len) of the start payload
+        # that expanded, so a fid reused for different
+        # content is not swallowed as a retransmission.
+        self._zseen = {}
         self._zseen_order = deque()
+        # Segments that failed to inflate: their fids are
+        # recorded so a retransmission is swallowed, not
+        # re-fed into the stream (#346).
+        self._zfailed = {}
+        self._zfailed_order = deque()
         self.z_messages = 0  # compressed messages expanded
         self.z_errors = 0    # segments that failed to inflate
         # Continuation (0x08/0x48) frames the expander could
@@ -467,6 +568,7 @@ class NWNSession:
         # that also survive expansion are no-ops there).
         # ack_fids_noted is the census count.
         self._z_ack_pending = []
+        self._z_ack_pending_set = set()
         self.z_ack_fids_noted = 0
         # Ack-vs-retransmit census (PR #67 witness
         # 2026-12-12: ack fix live, limbo storm identical
@@ -601,11 +703,103 @@ class NWNSession:
         # Unique-fid sets capped at 1024 per type.
         self.z_frame_type_fids = {}
         self.z_ctl_examples = []
+        # Transport-hardening census (#346): every framing
+        # refusal, segment loss, desync event and queue
+        # bound the expander/recv path now counts instead
+        # of passing silently. z_stream_desynced is the
+        # refuse posture flag: once the persistent stream
+        # errors, later persistent segments are refused by
+        # count (standalone 0x0E still expands) until a
+        # fresh handshake resets the stream.
+        self.z_bad_checksum_frames = 0
+        self.z_unknown_base_frames = 0
+        self.z_oversize_fragments = 0
+        self.z_bad_total_frames = 0
+        self.z_short_compressed_frames = 0
+        self.z_segment_overwrites = 0
+        self.z_segment_oversize_drops = 0
+        self.z_batched_continuation_duplicates = 0
+        self.z_unbound_continuations = 0
+        self.z_continuation_owner_conflicts = 0
+        self.z_stream_desynced = False
+        self.z_desync_events = 0
+        self.z_desynced_segments_refused = 0
+        self.z_failed_segments = 0
+        self.z_failed_retransmits = 0
+        self.z_dedup_evictions = 0
+        self.z_dedup_fid_reuse = 0
+        self.z_dedup_evicted_retransmits = 0
+        self.z_ack_pending_dropped = 0
+        self.z_rx_source_overflow = 0
+        self.z_rx_foreign_source = 0
+        self.z_fid_hash_evictions = 0
+        self.z_empty_bundles_refused = 0
+
+    def _ensure_transport_fields(self):
+        """Defaults for the #346 fields on sessions built
+        via __new__ in tests (the census helpers already
+        lazily create their own fields the same way)."""
+        defaults = {
+            "_zparts": {}, "_zbuffered": 0,
+            "_zbatch_hashes": set(), "_zstart_sig": None,
+            "_zfailed": {},
+            "_zfailed_order": deque(),
+            "_z_ack_pending_set": set(),
+            "z_bad_checksum_frames": 0,
+            "z_unknown_base_frames": 0,
+            "z_oversize_fragments": 0,
+            "z_bad_total_frames": 0,
+            "z_short_compressed_frames": 0,
+            "z_segment_overwrites": 0,
+            "z_segment_oversize_drops": 0,
+            "z_batched_continuation_duplicates": 0,
+            "z_unbound_continuations": 0,
+            "z_continuation_owner_conflicts": 0,
+            "z_stream_desynced": False,
+            "z_desync_events": 0,
+            "z_desynced_segments_refused": 0,
+            "z_failed_segments": 0,
+            "z_failed_retransmits": 0,
+            "z_dedup_evictions": 0,
+            "z_dedup_fid_reuse": 0,
+            "z_dedup_evicted_retransmits": 0,
+            "z_ack_pending_dropped": 0,
+            "z_rx_source_overflow": 0,
+            "z_rx_foreign_source": 0,
+            "z_fid_hash_evictions": 0,
+            "z_empty_bundles_refused": 0,
+        }
+        for name, value in defaults.items():
+            if not hasattr(self, name):
+                setattr(self, name, value)
+        if isinstance(getattr(self, "_zseen", None), set):
+            self._zseen = {fid: None for fid in self._zseen}
+
+    def _mark_desync(self):
+        self._ensure_transport_fields()
+        if not self.z_stream_desynced:
+            self.z_stream_desynced = True
+            self.z_desync_events += 1
+
+    def _note_failed(self, fid, sig):
+        self._ensure_transport_fields()
+        self.z_failed_segments += 1
+        if not fid:
+            return
+        if fid not in self._zfailed:
+            self._zfailed_order.append(fid)
+        self._zfailed[fid] = sig
+        while len(self._zfailed_order) > 1024:
+            old = self._zfailed_order.popleft()
+            self._zfailed.pop(old, None)
 
     @property
 
     def local_port(self) -> int:
-        return self.sock.getsockname()[1]
+        try:
+            return self.sock.getsockname()[1]
+        except OSError:
+            return 0
 
     def _send(self, data: bytes):
         self.sock.sendto(data, self.addr)
@@ -619,7 +813,13 @@ class NWNSession:
                 "head": data[:12].hex()})
 
     def _recv(self) -> bytes:
-        data, addr = self.sock.recvfrom(65535)
+        """Next datagram from the configured server
+        address. Foreign-source datagrams are counted
+        and discarded (#346: a BNK2/BNK4-shaped datagram
+        from any UDP sender used to complete the
+        handshake); the discard loop is bounded so a
+        foreign flood cannot extend the wait forever."""
+        self._ensure_transport_fields()
         if not hasattr(self, "z_rx_datagrams"):
             # __new__-constructed sessions in tests.
             self.z_rx_datagrams = 0
@@ -630,60 +830,137 @@ class NWNSession:
             self.z_rx_decrypt_failures = 0
             self.z_rx_pre_expansion_echo_signatures = 0
             self.z_rx_examples = []
-        self.z_rx_datagrams += 1
-        self.z_rx_bytes += len(data)
-        source = "%s:%s" % (addr[0], addr[1])
-        if source in self.z_rx_sources:
-            self.z_rx_sources[source] += 1
-        elif len(self.z_rx_sources) < 16:
-            self.z_rx_sources[source] = 1
-        self._rx_last_source = source
-        return data
+        foreign = 0
+        while True:
+            data, addr = self.sock.recvfrom(65535)
+            self.z_rx_datagrams += 1
+            self.z_rx_bytes += len(data)
+            source = "%s:%s" % (addr[0], addr[1])
+            if source in self.z_rx_sources:
+                self.z_rx_sources[source] += 1
+            elif len(self.z_rx_sources) < 16:
+                self.z_rx_sources[source] = 1
+            else:
+                self.z_rx_source_overflow += 1
+            self._rx_last_source = source
+            expected_ip = getattr(self, "_server_ip", None)
+            if expected_ip is None \
+                    or (addr[0] == expected_ip
+                        and addr[1] == self.addr[1]):
+                return data
+            self.z_rx_foreign_source += 1
+            self._note_rx_drop("foreign_source", data, source)
+            foreign += 1
+            if foreign > 64:
+                raise SessionError(
+                    "more than 64 foreign-source datagrams "
+                    "while waiting for the server")
 
     def handshake(self):
         """BNK1..BNK4 with a fresh random static keypair, NULL PSK."""
-        pk, sk = hydrogen.keygen()
-        self.kx = XXClient(pk, sk, psk=None)
-        self._send(b"BNK1" + self.kx.packet1())
-        resp = self._recv()
-        assert resp[:4] == b"BNK2" and len(resp) == 84, resp[:8]
-        packet3 = self.kx.finish(resp[4:])
-        self._send(b"BNK3" + packet3)
-        resp = self._recv()
-        assert resp[:4] == b"BNK4" and len(resp) == 8, resp[:8]
+        if getattr(self, "_closed", False):
+            raise SessionError("transport is closed")
+        # Full reset first (#346): a re-handshake must not
+        # inherit the prior persistent zlib stream, dedup
+        # set, open segment or census, and a failed
+        # re-handshake must not leave the old session_id
+        # paired with the new kx.
+        self._reset_transport_state()
+        self.kx = None
+        self.session_id = None
+        try:
+            pk, sk = hydrogen.keygen()
+            kx = XXClient(pk, sk, psk=None)
+            self._send(b"BNK1" + kx.packet1())
+            resp = self._recv()
+            if resp[:4] != b"BNK2" or len(resp) != 84:
+                raise SessionError(
+                    f"unexpected handshake reply "
+                    f"({len(resp)} B, want BNK2/84)")
+            packet3 = kx.finish(resp[4:])
+            self._send(b"BNK3" + packet3)
+            resp = self._recv()
+            if resp[:4] != b"BNK4" or len(resp) != 8:
+                raise SessionError(
+                    f"unexpected handshake reply "
+                    f"({len(resp)} B, want BNK4/8)")
+            if resp[4:8] == b"\x00" * 4:
+                raise SessionError(
+                    "server minted a zero session id")
+        except BaseException:
+            self.kx = None
+            self.session_id = None
+            raise
+        self.kx = kx
         self.session_id = resp[4:8]
         return self.kx.session
 
+    def _require_handshake(self, what):
+        if getattr(self, "_closed", False):
+            raise SessionError("transport is closed")
+        if getattr(self, "kx", None) is None \
+                or getattr(self, "session_id", None) is None \
+                or getattr(self.kx, "session", None) is None:
+            raise SessionError(
+                f"{what} before handshake completed")
+
     def send_plaintext(self, plain: bytes):
+        self._require_handshake("send_plaintext")
+        if not isinstance(plain, (bytes, bytearray,
+                                  memoryview)):
+            raise ValueError(
+                f"plain must be bytes, got "
+                f"{type(plain).__name__}")
+        plain = bytes(plain)
+        if len(plain) > MAX_PLAINTEXT_BYTES:
+            raise ValueError(
+                f"plain is {len(plain)} B, past the "
+                f"{MAX_PLAINTEXT_BYTES} B single-datagram cap")
         tx = self.kx.session[1]
         cipher = secretbox_encrypt(plain, 0, PLAYER_CTX, tx)
         self._send(b"\x49" + self.session_id + cipher)
 
     def recv_plaintext(self, timeout: float = None) -> bytes:
+        self._require_handshake("recv_plaintext")
         if timeout is not None:
-            self.sock.settimeout(timeout)
-        data = self._recv()
-        if not data or data[0] != 0x49:
+            _validate_transport_timeout(timeout,
+                                        allow_zero=True)
+        gettimeout = getattr(self.sock, "gettimeout", None)
+        prior = gettimeout() if gettimeout else self._timeout
+        try:
+            if timeout is not None:
+                self.sock.settimeout(float(timeout))
+            data = self._recv()
+        finally:
+            # Scoped timeout (#346): a per-call timeout
+            # used to mutate the socket permanently.
+            self.sock.settimeout(prior)
+        # One counted refusal shape for the whole
+        # malformed-datagram family (#346): empty, bad
+        # type, truncated, session mismatch and decrypt
+        # failure all raise SessionError after their
+        # census counter - no asserts on peer bytes, no
+        # IndexError/TypeError variants.
+        source = getattr(self, "_rx_last_source", None)
+        if len(data) < 5 or data[0] != 0x49:
             self.z_rx_bad_type += 1
-            self._note_rx_drop(
-                "bad_type", data,
-                getattr(self, "_rx_last_source", None))
-        elif data[1:5] != self.session_id:
+            self._note_rx_drop("bad_type", data, source)
+            raise SessionError(
+                f"malformed datagram ({len(data)} B)")
+        if data[1:5] != self.session_id:
             self.z_rx_session_mismatch += 1
-            self._note_rx_drop(
-                "session_mismatch", data,
-                getattr(self, "_rx_last_source", None))
-        assert data[0] == 0x49 and data[1:5] == self.session_id
+            self._note_rx_drop("session_mismatch", data,
+                               source)
+            raise SessionError("session id mismatch")
         rx = self.kx.session[0]
         plain = secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
         if plain is None:
             self.z_rx_decrypt_failures += 1
-            self._note_rx_drop(
-                "decrypt_failure", data,
-                getattr(self, "_rx_last_source", None))
-        else:
-            self.z_rx_pre_expansion_echo_signatures += \
-                plain.count(ECHO_SIGNATURE)
+            self._note_rx_drop("decrypt_failure", data,
+                               source)
+            raise SessionError("decrypt failure")
+        self.z_rx_pre_expansion_echo_signatures += \
+            plain.count(ECHO_SIGNATURE)
         return self._expand_compressed(plain)
 
     @staticmethod
@@ -706,6 +983,7 @@ class NWNSession:
         continuation in neither range is never appended
         to the open segment - that foreign append is
         the corruption half of the dedup-swallow loop."""
+        self._ensure_transport_fields()
         dedup = None
         if fid:
             for d in self._zskips:
@@ -719,6 +997,10 @@ class NWNSession:
                            or self._fid_in_segment(
                                fid, self._zfid,
                                self._ztotal)))
+        if fid and dedup is not None and open_known:
+            # Both a deduped segment and the open segment
+            # own this fid: open wins, but counted (#346).
+            self.z_continuation_owner_conflicts += 1
         if fid and dedup is not None and not open_known:
             if out is None:
                 out = bytearray(buf[:pos])
@@ -733,20 +1015,27 @@ class NWNSession:
             # Open segment accepts its own fid range, or
             # any fid when its start rode batched (fid 0,
             # range unknown) and no deduped segment owns
-            # this fid (handled above).
+            # this fid (handled above) - except a fid that
+            # already expanded as a segment start, which
+            # is provably foreign (#346).
             if self._zseg is None or not (
                     open_known or not self._zfid):
                 return False, out
+            if not self._zfid and fid in self._zseen:
+                return False, out
             if out is None:
                 out = bytearray(buf[:pos])
-            if fid not in self._zcont_fids:
-                self._zcont_fids.add(fid)
-                self._zseg += payload
-                self._zfrags -= 1
-                self._znext = (fid + 1) & 0xFFFF
-                if self._zfrags <= 0:
-                    self._emit_segment(out)
-            return True, out
+            if fid in self._zcont_fids:
+                return True, out
+            self._zcont_fids.add(fid)
+            if self._zfid:
+                slot = (fid - self._zfid) & 0xFFFF
+            else:
+                self.z_unbound_continuations += 1
+                slot = self._lowest_empty_slot()
+            self._znext = (fid + 1) & 0xFFFF
+            return self._accept_continuation(
+                slot, payload, out)
         # fid=0 batched continuation: count fallback to
         # the most recently started incomplete segment.
         candidates = [(d["seq"], d) for d in self._zskips]
@@ -757,17 +1046,87 @@ class NWNSession:
         _, dedup = max(candidates, key=lambda c: c[0])
         if out is None:
             out = bytearray(buf[:pos])
+        sig = (zlib.crc32(payload), len(payload))
         if dedup is not None:
+            hashes = dedup.setdefault("hashes", set())
+            if sig in hashes:
+                # Retransmitted batched fragment: do not
+                # decrement twice and complete the swallow
+                # early on duplicated bytes (#346).
+                self.z_batched_continuation_duplicates += 1
+                return True, out
+            hashes.add(sig)
             self.z_swallowed += 1
             dedup["remaining"] -= 1
             if dedup["remaining"] <= 0:
                 self._zskips.remove(dedup)
-        else:
-            self._zseg += payload
-            self._zfrags -= 1
-            if self._zfrags <= 0:
-                self._emit_segment(out)
+            return True, out
+        if sig in self._zbatch_hashes:
+            self.z_batched_continuation_duplicates += 1
+            return True, out
+        self._zbatch_hashes.add(sig)
+        return self._accept_continuation(
+            self._lowest_empty_slot(), payload, out)
+
+    def _lowest_empty_slot(self):
+        for slot in range(1, self._ztotal):
+            if slot not in self._zparts:
+                return slot
+        return None
+
+    def _clear_open_segment(self):
+        self._zseg = None
+        self._zparts = {}
+        self._zbuffered = 0
+        self._zbatch_hashes = set()
+        self._zfrags = 0
+
+    def _accept_continuation(self, slot, payload, out):
+        """Buffer one continuation in its fid slot
+        (#346): reordered known-fid fragments assemble
+        in fid order at emit, buffered bytes are capped
+        against the announced segment bound, and an
+        oversize segment is dropped counted with the
+        stream marked desynced instead of buffering
+        unboundedly until inflate."""
+        if slot is None or slot in self._zparts:
+            return True, out
+        if self._zbuffered + len(payload) \
+                > MAX_Z_SEGMENT_BYTES:
+            self.z_segment_oversize_drops += 1
+            self._note_failed(
+                self._zfid,
+                getattr(self, "_zstart_sig", None))
+            self._clear_open_segment()
+            self._mark_desync()
+            return True, out
+        self._zparts[slot] = bytes(payload)
+        self._zbuffered += len(payload)
+        self._zfrags -= 1
+        if self._zfrags <= 0:
+            self._emit_segment(out)
         return True, out
+
+    def _queue_skip(self, fid, total):
+        """Swallow a refused/deduped segment's
+        continuations by fid range, bounded (#346:
+        remaining is capped at the segment frame bound
+        even when the peer announced more)."""
+        if not fid or total <= 1:
+            return
+        if any(d["fid"] == fid for d in self._zskips):
+            return
+        self._zseq += 1
+        self._zskips.append({
+            "fid": fid,
+            "total": min(total, MAX_Z_SEGMENT_FRAMES),
+            "remaining": min(total - 1,
+                             MAX_Z_SEGMENT_FRAMES - 1),
+            "seen": set(), "hashes": set(),
+            "seq": self._zseq})
+        while len(self._zskips) > 32:
+            old = self._zskips.pop(0)
+            self.z_skip_leftover += old["remaining"]
 
     def _expand_compressed(self, buf: bytes) -> bytes:
         """Expand net-layer compressed frames in a received
@@ -800,6 +1159,13 @@ class NWNSession:
         receive never does worse than the pre-fix client,
         which silently dropped every compressed frame
         (the ExamineGui death, INTERACT.md passes 1-8)."""
+        if not isinstance(buf, (bytes, bytearray,
+                                memoryview)):
+            raise ValueError(
+                f"buf must be bytes, got "
+                f"{type(buf).__name__}")
+        buf = bytes(buf)
+        self._ensure_transport_fields()
         self._note_datagram(buf)
         if len(buf) < 12 or buf[0] != 0x4D:
             self.z_dg_non_magic_buffers += 1
@@ -811,6 +1177,15 @@ class NWNSession:
         pos = 0
         n = len(buf)
         while pos + 12 <= n:
+            if buf[pos] != 0x4D \
+                    and buf[pos:pos + 7] != b"\x00" * 7:
+                # Neither magic nor a batched zeroed
+                # header: not a frame boundary (#346).
+                # Remainder passes through verbatim,
+                # counted as a walk break.
+                self._note_walk_break(buf, pos,
+                                      "bad_frame_magic")
+                break
             fid = int.from_bytes(buf[pos + 3:pos + 5], "big")
             ftype = buf[pos + 7]
             base = ftype & 0x3F
@@ -832,17 +1207,72 @@ class NWNSession:
                 plen)
             if not fid:
                 self.z_dg_fid0_frames += 1
-            if fid:
+            if fid and fid not in self._z_ack_pending_set:
+                # Bounded, duplicate-free ack queue (#346):
+                # duplicates append once, and past the cap
+                # the oldest fid drops counted.
+                if len(self._z_ack_pending) \
+                        >= MAX_Z_ACK_PENDING:
+                    oldest = self._z_ack_pending.pop(0)
+                    self._z_ack_pending_set.discard(oldest)
+                    self.z_ack_pending_dropped += 1
                 self._z_ack_pending.append(fid)
+                self._z_ack_pending_set.add(fid)
                 self.z_ack_fids_noted += 1
             payload = buf[pos + 12:pos + 12 + plen]
+            if buf[pos] == 0x4D and int.from_bytes(
+                    buf[pos + 1:pos + 3], "big") \
+                    != frame_checksum(
+                        buf[pos:pos + 12 + plen]):
+                # Census only: captured live traffic
+                # carries checksum mismatches on compressed
+                # frames, so this never refuses (#346).
+                self.z_bad_checksum_frames += 1
+            if base not in _KNOWN_FRAME_BASES:
+                self.z_unknown_base_frames += 1
+            hash_status = None
             if fid:
-                self._note_fid_hash(fid, base, payload)
-            if base == 0x0F and len(payload) >= 4:
+                hash_status = self._note_fid_hash(
+                    fid, base, payload)
+            if base in (0x0F, 0x08) and lenf > 948:
+                # A nonzero fragment length past the
+                # 948-byte fragment cap is corruption; one
+                # corrupt length must not jump the walk
+                # over real frames (#346). Drop the frame
+                # counted, keep walking after it.
+                self.z_oversize_fragments += 1
                 if out is None:
                     out = bytearray(buf[:pos])
-                self._zseq += 1
-                if fid and fid in self._zseen:
+                pos += 12 + plen
+                continue
+            if base == 0x0F:
+                if out is None:
+                    out = bytearray(buf[:pos])
+                sig = (zlib.crc32(payload), len(payload))
+                if len(payload) < 4:
+                    # Short start: counted refusal, never
+                    # copied verbatim or vanished depending
+                    # on neighbours (#346).
+                    self.z_short_compressed_frames += 1
+                    self._queue_skip(fid, total)
+                elif total < 1 \
+                        or total > MAX_Z_SEGMENT_FRAMES:
+                    self.z_bad_total_frames += 1
+                    self._queue_skip(fid, total)
+                elif fid and self._zseg is not None \
+                        and fid == self._zfid \
+                        and sig == self._zstart_sig:
+                    # Retransmission of the open segment's
+                    # own start: drop, keep reassembling.
+                    self.z_dedup_hits += 1
+                elif fid and fid in self._zfailed \
+                        and self._zfailed[fid] in (sig, None):
+                    # Failed segment retransmitted: swallow,
+                    # never re-feed the stream (#346).
+                    self.z_failed_retransmits += 1
+                    self._queue_skip(fid, total)
+                elif fid and fid in self._zseen \
+                        and self._zseen[fid] in (sig, None):
                     # Reliable-window retransmission of a
                     # segment already expanded: drop it and
                     # swallow its continuations by fid
@@ -858,22 +1288,35 @@ class NWNSession:
                         self.z_dedup_fid_min = fid
                     if fid > self.z_dedup_fid_max:
                         self.z_dedup_fid_max = fid
-                    if total > 1 and not any(
-                            d["fid"] == fid
-                            for d in self._zskips):
-                        self._zskips.append({
-                            "fid": fid, "total": total,
-                            "remaining": total - 1,
-                            "seen": set(),
-                            "seq": self._zseq})
-                        # Bound the pending set; evicted
-                        # remainders are the skip_leftover
-                        # census (over-read totals etc.).
-                        while len(self._zskips) > 32:
-                            old = self._zskips.pop(0)
-                            self.z_skip_leftover += \
-                                old["remaining"]
+                    self._queue_skip(fid, total)
+                elif fid and fid not in self._zseen \
+                        and fid not in self._zfailed \
+                        and hash_status == "same":
+                    # Same fid+payload seen before but no
+                    # longer in the dedup set: a retransmit
+                    # after dedup eviction. Swallow counted
+                    # instead of re-feeding the persistent
+                    # stream (#346).
+                    self.z_dedup_evicted_retransmits += 1
+                    self._queue_skip(fid, total)
                 else:
+                    if fid and fid in self._zseen:
+                        # Fid reused for different content:
+                        # payload-bound dedup lets it expand
+                        # as the new segment it is (#346).
+                        self.z_dedup_fid_reuse += 1
+                    if self._zseg is not None:
+                        # New start overwriting an open
+                        # segment: the destroyed bundle is
+                        # counted and the stream marked
+                        # desynced, never silently replaced
+                        # (#346).
+                        self.z_segment_overwrites += 1
+                        self._note_failed(
+                            self._zfid, self._zstart_sig)
+                        self._clear_open_segment()
+                        self._mark_desync()
+                    self._zseq += 1
                     self._zhdr = bytes(buf[pos:pos + 12])
                     self._zfid = fid
                     self._ztotal = total
@@ -881,7 +1324,11 @@ class NWNSession:
                     self._zsize = int.from_bytes(
                         payload[:4], "little")
                     self._zseg = bytearray(payload[4:])
-                    self._zfrags = max(0, total - 1)
+                    self._zparts = {}
+                    self._zbuffered = len(payload) - 4
+                    self._zbatch_hashes = set()
+                    self._zstart_sig = sig
+                    self._zfrags = total - 1
                     self._znext = (fid + 1) & 0xFFFF
                     self._zcont_fids = set()
                     if self._zfrags == 0:
@@ -900,12 +1347,28 @@ class NWNSession:
                     self.z_orphans += 1
                     if out is not None:
                         out += buf[pos:pos + 12 + plen]
-            elif base == 0x0E and len(payload) >= 4:
+            elif base == 0x0E:
                 if out is None:
                     out = bytearray(buf[:pos])
-                if not fid or fid not in self._zseen:
-                    self._emit_standalone(out, buf[pos:pos + 12],
-                                          fid, payload)
+                sig = (zlib.crc32(payload), len(payload))
+                if len(payload) < 4:
+                    self.z_short_compressed_frames += 1
+                elif fid and fid in self._zfailed \
+                        and self._zfailed[fid] in (sig, None):
+                    self.z_failed_retransmits += 1
+                elif fid and fid in self._zseen \
+                        and self._zseen[fid] in (sig, None):
+                    self.z_dedup_hits += 1
+                elif fid and fid not in self._zseen \
+                        and fid not in self._zfailed \
+                        and hash_status == "same":
+                    self.z_dedup_evicted_retransmits += 1
+                else:
+                    if fid and fid in self._zseen:
+                        self.z_dedup_fid_reuse += 1
+                    self._emit_standalone(
+                        out, buf[pos:pos + 12], fid, payload,
+                        sig)
             elif out is not None:
                 chunk = buf[pos:pos + 12 + plen]
                 if chunk[:7] == b"\x00" * 7:
@@ -1035,41 +1498,56 @@ class NWNSession:
         self.z_fid_frames += 1
         sig = (zlib.crc32(payload), len(payload))
         first = self._fid_hash.get(fid)
+        self._ensure_transport_fields()
         if first is None:
             self._fid_hash[fid] = sig
             self._fid_hash_order.append(fid)
             while len(self._fid_hash_order) > 4096:
                 old = self._fid_hash_order.popleft()
                 self._fid_hash.pop(old, None)
-            return
+                # Eviction counted (#346): repeat-diff
+                # evidence for the evicted fid resets, and
+                # the census must say how often.
+                self.z_fid_hash_evictions += 1
+            return "new"
         self.z_fid_repeats += 1
         if first == sig:
             self.z_fid_repeats_same += 1
-        else:
-            self.z_fid_repeats_diff += 1
-            if len(self.z_fid_diff_examples) < 16:
-                self.z_fid_diff_examples.append({
-                    "fid": fid,
-                    "base": f"0x{base:02x}",
-                    "first_len": first[1],
-                    "new_len": sig[1]})
+            return "same"
+        self.z_fid_repeats_diff += 1
+        if len(self.z_fid_diff_examples) < 16:
+            self.z_fid_diff_examples.append({
+                "fid": fid,
+                "base": f"0x{base:02x}",
+                "first_len": first[1],
+                "new_len": sig[1]})
+        return "diff"
 
     def drain_ack_fids(self):
         """Fids the expander consumed since the last
         drain, in receive order, for the cumulative ack
         (see _z_ack_pending)."""
+        self._ensure_transport_fields()
         pending = self._z_ack_pending
         self._z_ack_pending = []
+        self._z_ack_pending_set = set()
         return pending
 
-    def _note_expanded(self, fid):
+    def _note_expanded(self, fid, sig=None):
         if not fid:
             return
-        self._zseen.add(fid)
-        self._zseen_order.append(fid)
+        self._ensure_transport_fields()
+        if fid not in self._zseen:
+            self._zseen_order.append(fid)
+        self._zseen[fid] = sig
         while len(self._zseen_order) > 1024:
             old = self._zseen_order.popleft()
-            self._zseen.discard(old)
+            if old in self._zseen:
+                del self._zseen[old]
+                # Eviction counted (#346): a retransmit
+                # past this point is the desync risk dedup
+                # exists to prevent.
+                self.z_dedup_evictions += 1
             self._z_sig_by_fid.pop(old, None)
 
     def _emit_bundle(self, out: bytearray, hdr_src: bytes,
@@ -1079,6 +1557,12 @@ class NWNSession:
         id/ack (and its 0x40 in-world bit as 0x4A), so the
         hold loop's dispatch and ack bookkeeping see the
         frame the GUI client would have seen."""
+        self._ensure_transport_fields()
+        if not bundle:
+            # An empty bundle is never a successful
+            # message (#346).
+            self.z_empty_bundles_refused += 1
+            return
         self.z_expanded_buffers += 1
         sigs = bundle.count(ECHO_SIGNATURE)
         if fid:
@@ -1100,9 +1584,31 @@ class NWNSession:
         csum = frame_checksum(frame)
         out += frame[:1] + csum.to_bytes(2, "big") + frame[3:]
 
+    def _feed_discard(self, zobj, data):
+        """Feed deflate bytes through the persistent
+        inflater discarding output, bounded. Returns
+        True when every byte was consumed, so the stream
+        stays in sync even though the bundle itself is
+        refused (#346)."""
+        try:
+            rest = data
+            discarded = 0
+            while rest:
+                chunk = zobj.decompress(rest, 65536)
+                discarded += len(chunk)
+                if discarded > 4 * MAX_Z_BUNDLE_BYTES:
+                    return False
+                rest = zobj.unconsumed_tail
+                if not chunk and not rest:
+                    break
+            return not zobj.unconsumed_tail
+        except zlib.error:
+            return False
+
     def _inflate_announced(self, zobj, data: bytes,
                            size: int,
-                           require_eof: bool = False):
+                           require_eof: bool = False,
+                           persistent: bool = False):
         """Inflate `data` expecting exactly the announced
         `size` bytes, or return None (counting z_errors).
         Output is capped at size + 1 so a segment that
@@ -1116,56 +1622,93 @@ class NWNSession:
         exactly `size` bytes (adler/end marker missing)
         otherwise emitted as if whole. The persistent
         segment stream is ongoing by design, so no EOF is
-        required there. Refusing a persistent-stream
-        segment desyncs that stream, the same posture as
-        the zlib.error path: count it and keep receiving."""
-        if size > MAX_Z_BUNDLE_BYTES:
+        required there.
+
+        Desync posture (#346): a refused persistent
+        segment whose bytes are still fed/discarded keeps
+        the stream in sync; a zlib error, or bytes that
+        cannot be fully consumed, marks the stream
+        desynced and later persistent segments are
+        refused by count until a fresh handshake."""
+        self._ensure_transport_fields()
+        if size == 0 or size > MAX_Z_BUNDLE_BYTES:
             self.z_errors += 1
+            if size == 0:
+                self.z_empty_bundles_refused += 1
+            if persistent and not self._feed_discard(
+                    zobj, data):
+                self._mark_desync()
             return None
         try:
             bundle = zobj.decompress(data, size + 1)
         except zlib.error:
             # A lost fragment desyncs the stream for good;
-            # count it and keep receiving rather than kill
-            # the session's hold loop.
+            # count it, flag desync, and keep receiving
+            # rather than kill the session's hold loop.
             self.z_errors += 1
+            if persistent:
+                self._mark_desync()
             return None
-        if (len(bundle) != size or zobj.unconsumed_tail
-                or zobj.unused_data
-                or (require_eof and not zobj.eof)):
+        if len(bundle) != size or zobj.unconsumed_tail \
+                or zobj.unused_data \
+                or (require_eof and not zobj.eof):
             self.z_errors += 1
+            if persistent and zobj.unconsumed_tail \
+                    and not self._feed_discard(
+                        zobj, zobj.unconsumed_tail):
+                self._mark_desync()
             return None
         return bundle
 
     def _emit_segment(self, out: bytearray):
         """Inflate the completed segment through the
         connection's persistent zlib stream."""
-        seg = bytes(self._zseg)
-        self._zseg = None
+        self._ensure_transport_fields()
+        seg = bytes(self._zseg) + b"".join(
+            self._zparts[slot]
+            for slot in sorted(self._zparts))
+        fid, sig = self._zfid, self._zstart_sig
+        self._clear_open_segment()
+        if self.z_stream_desynced:
+            # Refuse posture (#346): do not feed a
+            # poisoned stream and report each later
+            # segment as fresh corruption.
+            self.z_desynced_segments_refused += 1
+            self._note_failed(fid, sig)
+            return
         bundle = self._inflate_announced(
-            self._zobj, seg, self._zsize)
+            self._zobj, seg, self._zsize, persistent=True)
         if bundle is None:
+            self._note_failed(fid, sig)
             return
         self.z_messages += 1
-        self._note_expanded(self._zfid)
-        self._emit_bundle(out, self._zhdr, bundle,
-                          fid=self._zfid)
+        self._note_expanded(fid, sig)
+        self._emit_bundle(out, self._zhdr, bundle, fid=fid)
 
     def _emit_standalone(self, out: bytearray, hdr: bytes,
-                         fid: int, payload: bytes):
+                         fid: int, payload: bytes,
+                         sig=None):
         """Inflate a standalone (0x0E) compressed frame:
         [u32 size] + a complete fresh zlib stream."""
+        self._ensure_transport_fields()
         size = int.from_bytes(payload[:4], "little")
         bundle = self._inflate_announced(
             zlib.decompressobj(), payload[4:], size,
             require_eof=True)
         if bundle is None:
+            self._note_failed(fid, sig)
             return
         self.z_messages += 1
-        self._note_expanded(fid)
+        self._note_expanded(fid, sig)
         self._emit_bundle(out, hdr, bundle, fid=fid)
 
     def close(self):
+        # Clear handshake state (#346): send/recv after
+        # close refuse by name instead of failing as bare
+        # OSError against stale kx/session_id.
+        self._closed = True
+        self.kx = None
+        self.session_id = None
         try:
             self.sock.close()
         except OSError:
@@ -1216,7 +1759,30 @@ def _empty_z_census():
             "rx_decrypt_failures": 0,
             "rx_pre_expansion_echo_signatures": 0,
             "rx_examples": [],
-            "frame_type_fids": {}, "ctl_examples": []}
+            "frame_type_fids": {}, "ctl_examples": [],
+            "bad_checksum_frames": 0,
+            "unknown_base_frames": 0,
+            "oversize_fragments": 0,
+            "bad_total_frames": 0,
+            "short_compressed_frames": 0,
+            "segment_overwrites": 0,
+            "segment_oversize_drops": 0,
+            "batched_continuation_duplicates": 0,
+            "unbound_continuations": 0,
+            "continuation_owner_conflicts": 0,
+            "stream_desynced": False,
+            "desync_events": 0,
+            "desynced_segments_refused": 0,
+            "failed_segments": 0,
+            "failed_retransmits": 0,
+            "dedup_evictions": 0,
+            "dedup_fid_reuse": 0,
+            "dedup_evicted_retransmits": 0,
+            "ack_pending_dropped": 0,
+            "rx_source_overflow": 0,
+            "rx_foreign_source": 0,
+            "fid_hash_evictions": 0,
+            "empty_bundles_refused": 0}
 
 
 class DMSession:
@@ -1972,7 +2538,33 @@ class DMSession:
                         "frame_type_fids_snapshot")
                     else {},
                 "ctl_examples": list(getattr(
-                    self._sess, "z_ctl_examples", []))}
+                    self._sess, "z_ctl_examples", [])),
+                # #346 transport-hardening census.
+                **{key: getattr(
+                    self._sess, "z_" + key,
+                    False if key == "stream_desynced" else 0)
+                   for key in (
+                       "bad_checksum_frames",
+                       "unknown_base_frames",
+                       "oversize_fragments",
+                       "bad_total_frames",
+                       "short_compressed_frames",
+                       "segment_overwrites",
+                       "segment_oversize_drops",
+                       "batched_continuation_duplicates",
+                       "unbound_continuations",
+                       "continuation_owner_conflicts",
+                       "stream_desynced", "desync_events",
+                       "desynced_segments_refused",
+                       "failed_segments",
+                       "failed_retransmits",
+                       "dedup_evictions", "dedup_fid_reuse",
+                       "dedup_evicted_retransmits",
+                       "ack_pending_dropped",
+                       "rx_source_overflow",
+                       "rx_foreign_source",
+                       "fid_hash_evictions",
+                       "empty_bundles_refused")}}
         for fid, ftype, payload, note in \
                 _iter_buffer_frames_marked(plain):
             if note == "dropped_tail":
@@ -2134,7 +2726,10 @@ class DMSession:
                     plain = sess.recv_plaintext(timeout=0.5)
                 except socket.timeout:
                     continue
-                except (AssertionError, OSError):
+                except (SessionError, AssertionError, OSError):
+                    # Counted malformed-datagram refusal
+                    # (#346): skip the datagram, keep the
+                    # seat connected.
                     if self._stop.is_set():
                         break
                     continue
@@ -3721,7 +4316,16 @@ class DMSession:
                         "signatures": self._sess
                         .z_rx_pre_expansion_echo_signatures,
                         "rx_examples": list(
-                            self._sess.z_rx_examples)}
+                            self._sess.z_rx_examples),
+                        "rx_foreign_source": getattr(
+                            self._sess,
+                            "z_rx_foreign_source", 0),
+                        "rx_source_overflow": getattr(
+                            self._sess,
+                            "z_rx_source_overflow", 0),
+                        "stream_desynced": getattr(
+                            self._sess,
+                            "z_stream_desynced", False)}
                        if self._sess is not None
                        and hasattr(self._sess,
                                    "z_rx_datagrams")
