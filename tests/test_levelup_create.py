@@ -186,7 +186,7 @@ def main():
     # three bits; byte-verified against NWNClientRewrite's
     # characterBlobRequest 2026-12-04 - the buffers differ
     # in exactly this byte, and 0x00 died at every size)
-    bic = bytes(range(256)) * 3
+    bic = b"BIC V3.2" + bytes(range(256)) * 3
     body = check_message(build_login_new_character(bic),
                          0x02, 0x13)
     (n,) = struct.unpack_from("<I", body, 0)
@@ -231,7 +231,7 @@ def main():
     def feed():
         import time as _t
         _t.sleep(0.3)
-        s4._record_levelup(s2c(0x1D, 0x04, b"\x01\x01"))
+        s4._record_levelup(s2c(0x1D, 0x04, bytes.fromhex("ff5f")))
         _t.sleep(0.3)
         s4._record_levelup(s2c(0x1D, 0x01))
 
@@ -261,7 +261,7 @@ def main():
     s2 = PlayerSession()
     sent = []
     s2._send_data = lambda ftype, payload: sent.append(payload)
-    s2._want_upload = b"FAKEBIC" * 10
+    s2._want_upload = b"BIC V3.2" + b"\x00" * 100
     # Well-formed empty list: u16 count 0 + fragment byte.
     empty_list = s2c(0x11, 0x02, b"\x00\x00\x00")
     s2._handle_data_payload(empty_list)

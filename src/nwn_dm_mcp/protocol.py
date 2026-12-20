@@ -796,6 +796,25 @@ def _word_field(name, value) -> int:
     return value
 
 
+def _dword_field(name, value) -> int:
+    """DWORD twin of _byte_field (0..2**32-1, no masking)."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or not 0 <= value <= 0xFFFFFFFF:
+        raise ValueError(
+            f"{name} must be a dword 0..4294967295, "
+            f"got {value!r}")
+    return value
+
+
+def _int_field(name, value, lo, hi) -> int:
+    """Range-checked int field (bool/float/str refuse)."""
+    if not isinstance(value, int) or isinstance(value, bool) \
+            or not lo <= value <= hi:
+        raise ValueError(
+            f"{name} must be an int {lo}..{hi}, got {value!r}")
+    return value
+
+
 # The receive parser caps a CExoString at 16384 bytes
 # (_read_exo_string); a longer send could never parse its
 # own echo back, so builders cap at the same bound (#315).
@@ -5696,66 +5715,155 @@ def build_levelup_submission(class_id, hit_die,
     The server validates the whole submission
     (ValidateLevelUp + ELC): an illegal combination
     is denied, not corrected."""
-    changes = {int(k): int(v)
-               for k, v in (skill_changes or {}).items()}
-    feats = feats or []
-    spells_added = {int(k): v for k, v in
-                    (spells_added or {}).items()}
-    spells_removed = {int(k): v for k, v in
-                      (spells_removed or {}).items()}
-    for row in changes:
-        if not 0 <= row <= 31:
+    # Every field validated, none masked or coerced (#322):
+    # this builder is the last writer for a submission the
+    # server applies to the persisted character, so a
+    # wrapped/coerced value would level a different choice
+    # than the caller named. Refusals are ValueError, which
+    # the tool layer already wraps.
+    class_id = _byte_field("class_id", class_id)
+    hit_die = _byte_field("hit_die", hit_die)
+    if ability_gain is not None:
+        ability_gain = _byte_field("ability_gain", ability_gain)
+    skill_points_remaining = _word_field(
+        "skill_points_remaining", skill_points_remaining)
+    # The domains/school tail bytes are read only under the
+    # class-rules gates (Cleric +0x4f4 / Wizard +0x4f8);
+    # emitting them for another class leaves unread bytes
+    # in the handler buffer, and omitting them for the
+    # gated class misaligns the tail. Refuse the mismatch
+    # here, before any wire traffic.
+    if domains is not None and class_id != 2:
+        raise ValueError(
+            f"domains are read only for Cleric (class 2), "
+            f"not class {class_id}")
+    if school is not None and class_id != 10:
+        raise ValueError(
+            f"school is read only for Wizard (class 10), "
+            f"not class {class_id}")
+    if skill_changes is None:
+        skill_changes = {}
+    if not isinstance(skill_changes, dict):
+        raise ValueError(
+            "skill_changes must be a dict {row: change}, "
+            f"got {skill_changes!r}")
+    changes = {}
+    for row, delta in skill_changes.items():
+        row = _int_field("skill row", row, 0, 31)
+        delta = _int_field("skill rank change", delta,
+                           -128, 127)
+        if delta == 0:
             raise ValueError(
-                f"skill row {row} cannot be signalled "
-                "through the DWORD skill mask (rows 0-31 "
-                "only)")
-    for mapping in (spells_added, spells_removed):
-        for level in mapping:
-            if not 0 <= level <= 9:
-                raise ValueError(
-                    f"spell level {level} is outside 0-9; "
-                    "the submission loop would silently "
-                    "drop it")
+                f"skill row {row} rank change 0 would set "
+                "the mask bit for a skill that did not change")
+        changes[row] = delta
+    if feats is None:
+        feats = []
+    if not isinstance(feats, (list, tuple)):
+        raise ValueError(
+            f"feats must be a list of feat ids, got {feats!r}")
+    feats = [_word_field("feat id", f) for f in feats]
     if len(feats) > 0xFF:
         raise ValueError("feat count exceeds a BYTE")
+    if len(set(feats)) != len(feats):
+        raise ValueError(f"duplicate feat ids {feats}")
+    spell_maps = []
+    for what, mapping in (("spells_added", spells_added),
+                          ("spells_removed", spells_removed)):
+        if mapping is None:
+            mapping = {}
+        if not isinstance(mapping, dict):
+            raise ValueError(
+                f"{what} must be a dict {{level: [ids]}}, "
+                f"got {mapping!r}")
+        clean = {}
+        for level, ids in mapping.items():
+            level = _int_field("spell level", level, 0, 9)
+            if not isinstance(ids, (list, tuple)):
+                raise ValueError(
+                    f"{what}[{level}] must be a list of "
+                    f"spell ids, got {ids!r}")
+            ids = [_dword_field("spell id", s) for s in ids]
+            if len(ids) > 0xFF:
+                raise ValueError(
+                    "spell change count exceeds a BYTE")
+            if len(set(ids)) != len(ids):
+                raise ValueError(
+                    f"duplicate spell ids in {what}[{level}]")
+            clean[level] = ids
+        spell_maps.append(clean)
+    spells_added, spells_removed = spell_maps
+    for level in range(10):
+        both = (set(spells_added.get(level, []))
+                & set(spells_removed.get(level, [])))
+        if both:
+            raise ValueError(
+                f"spell ids {sorted(both)} both added and "
+                f"removed at level {level}")
     mask = 0
     for row in changes:
         mask |= 1 << row
-    body = struct.pack("<B", class_id & 0xFF)
+    body = struct.pack("<B", class_id)
     if ability_gain is not None:
-        body += struct.pack("<B", ability_gain & 0xFF)
-    body += struct.pack("<B", hit_die & 0xFF)
+        body += struct.pack("<B", ability_gain)
+    body += struct.pack("<B", hit_die)
     body += struct.pack("<I", mask)
     for row in sorted(changes):
         body += struct.pack("<b", changes[row])
-    body += struct.pack("<H", skill_points_remaining & 0xFFFF)
+    body += struct.pack("<H", skill_points_remaining)
     body += struct.pack("<B", len(feats))
     for feat in feats:
-        body += struct.pack("<H", int(feat) & 0xFFFF)
+        body += struct.pack("<H", feat)
     for level in range(10):
-        added = [int(s) for s in spells_added.get(level, [])]
-        removed = [int(s) for s in spells_removed.get(level, [])]
-        if len(added) > 0xFF or len(removed) > 0xFF:
-            raise ValueError("spell change count exceeds a "
-                             "BYTE")
+        added = spells_added.get(level, [])
+        removed = spells_removed.get(level, [])
         body += struct.pack("<B", len(added))
         for spell in added:
-            body += struct.pack("<I", spell & 0xFFFFFFFF)
+            body += struct.pack("<I", spell)
         body += struct.pack("<B", len(removed))
         for spell in removed:
-            body += struct.pack("<I", spell & 0xFFFFFFFF)
-    for typ, name in ((familiar_type, familiar_name),
-                      (companion_type, companion_name)):
-        encoded = (name or "").encode("utf-8")
-        body += struct.pack("<i", int(typ))
+            body += struct.pack("<I", spell)
+    for what, typ, name in (
+            ("familiar", familiar_type, familiar_name),
+            ("companion", companion_type, companion_name)):
+        typ = _int_field(f"{what}_type", typ,
+                         -0x80000000, 0x7FFFFFFF)
+        if not isinstance(name, str):
+            raise ValueError(
+                f"{what}_name must be a string, got {name!r}")
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in name):
+            raise ValueError(
+                f"{what}_name carries control characters: "
+                f"{name!r}")
+        encoded = name.encode("utf-8")
+        if len(encoded) > 256:
+            raise ValueError(
+                f"{what}_name exceeds 256 bytes")
+        # Type 0 (or negative: none chosen) with a name, or
+        # a chosen type with no name, serializes a creature
+        # the caller did not describe.
+        if typ > 0 and not name:
+            raise ValueError(
+                f"{what}_type {typ} needs a {what}_name")
+        if typ <= 0 and name:
+            raise ValueError(
+                f"{what}_name {name!r} with {what}_type "
+                f"{typ} (none chosen)")
+        body += struct.pack("<i", typ)
         body += struct.pack("<I", len(encoded)) + encoded
     if domains is not None:
-        d = [int(x) for x in domains]
-        if len(d) != 2:
-            raise ValueError("domains must be a pair")
-        body += struct.pack("<BB", d[0] & 0xFF, d[1] & 0xFF)
+        if not isinstance(domains, (list, tuple)) \
+                or len(domains) != 2:
+            raise ValueError(
+                f"domains must be a pair, got {domains!r}")
+        d = [_byte_field("domain", x) for x in domains]
+        if d[0] == d[1]:
+            raise ValueError(
+                f"domains must differ, got {domains!r}")
+        body += struct.pack("<BB", d[0], d[1])
     if school is not None:
-        body += struct.pack("<B", int(school) & 0xFF)
+        body += struct.pack(
+            "<B", _byte_field("school", school))
     return build_message(0x1D, 0x00, body + b"\x00")
 
 
@@ -5783,6 +5891,31 @@ def build_login_new_character(bic_bytes: bytes) -> bytes:
     exactly this one byte. A 0x00 byte declares zero
     valid bits, and the upload died with it at every
     size tried (CHARGEN_RESEARCH.md SS4/SS5 L3)."""
-    body = (struct.pack("<I", len(bic_bytes)) + bytes(bic_bytes)
+    # Validate before upload (#322): bytes() turned an int
+    # into that many zero bytes and a list into a blob, and
+    # any file at all rode to the server ELC. A .bic is a
+    # GFF file: "BIC " type + "V3.2" version (every fixture
+    # in fixtures/bic) and at least the 56-byte GFF header;
+    # the 1 MiB cap is ~20x the largest fixture and keeps
+    # the DWORD length honest.
+    if not isinstance(bic_bytes, (bytes, bytearray,
+                                  memoryview)):
+        raise ValueError(
+            "bic_bytes must be bytes, got "
+            f"{type(bic_bytes).__name__}")
+    bic_bytes = bytes(bic_bytes)
+    if len(bic_bytes) < 56:
+        raise ValueError(
+            f"bic is {len(bic_bytes)} bytes - smaller than "
+            "a GFF header, not a character")
+    if len(bic_bytes) > 1 << 20:
+        raise ValueError(
+            f"bic is {len(bic_bytes)} bytes - over the "
+            "1 MiB upload cap")
+    if bic_bytes[:4] != b"BIC " or bic_bytes[4:8] != b"V3.2":
+        raise ValueError(
+            "bic header is not BIC V3.2 GFF: "
+            f"{bic_bytes[:8]!r}")
+    body = (struct.pack("<I", len(bic_bytes)) + bic_bytes
             + b"\x60")
     return build_message(0x02, 0x13, body)

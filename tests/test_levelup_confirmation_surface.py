@@ -87,7 +87,7 @@ def main():
     # not the submission verdict: Begin reply + stray
     # 0x01, then silence, is no-verdict, not confirmed.
     s = session()
-    feed(s, [(0.2, 0x01, b""), (0.2, 0x04, b"\x01\x01")])
+    feed(s, [(0.2, 0x01, b""), (0.2, 0x04, bytes.fromhex("ff5f"))])
     res = s.level_up(10, 4, timeout=1.5)
     assert res["outcome"] == "no-verdict", res
     assert res["confirmation"] is None, res
@@ -98,7 +98,7 @@ def main():
     # First verdict after the submission wins, even if
     # the opposite minor follows in the same window.
     s = session()
-    feed(s, [(0.2, 0x04, b"\x01\x01"), (0.3, 0x02, b""),
+    feed(s, [(0.2, 0x04, bytes.fromhex("ff5f")), (0.3, 0x02, b""),
              (0.0, 0x01, b"")])
     res = s.level_up(10, 4, timeout=5.0)
     assert res["outcome"] == "denied", res
@@ -109,7 +109,7 @@ def main():
     # Confirmed still confirms, and applied stays None:
     # the wire verdict is not a persisted-state read.
     s = session()
-    feed(s, [(0.2, 0x04, b"\x01\x01"), (0.3, 0x01, b"")])
+    feed(s, [(0.2, 0x04, bytes.fromhex("ff5f")), (0.3, 0x01, b"")])
     res = s.level_up(10, 4, timeout=5.0)
     assert res["outcome"] == "confirmed", res
     assert res["confirmation"] == "success", res
@@ -120,7 +120,7 @@ def main():
         def level_up(self, *a, **kw):
             return {"outcome": "no-verdict",
                     "confirmation": None,
-                    "begin_reply": b"\x01\x01",
+                    "begin_reply": bytes.fromhex("ff5f"),
                     "events": [{"minor": 0x04}],
                     "elapsed_s": 1.5,
                     "phase": "submission",
