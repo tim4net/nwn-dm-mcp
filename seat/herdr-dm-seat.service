@@ -2,11 +2,15 @@
 Description=DM seat supervisor pane in herdr (bootstrap)
 After=herdr.service
 Requires=herdr.service
+StartLimitIntervalSec=300
+StartLimitBurst=10
 
 [Service]
-Type=oneshot
+Type=simple
 RemainAfterExit=yes
-ExecStart=/home/saskia/nwn-dm-mcp/seat/herdr_bootstrap.sh
+Restart=on-failure
+RestartSec=10
+ExecStart=%h/nwn-dm-mcp/seat/herdr_bootstrap.sh
 
 [Install]
 WantedBy=default.target
