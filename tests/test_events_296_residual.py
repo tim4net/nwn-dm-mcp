@@ -186,9 +186,14 @@ def test_input_guards():
     assert cfg.is_self_name("Hero", 7) is True
     assert cfg.mentions_seat(7) is False
     assert cfg.mentions_seat(None) is False
-    # Position: capped to 3 finite numbers, else dropped.
+    # Position: exactly 3 finite numbers, else dropped
+    # (#362 superseded the truncate-to-3 pin: silent
+    # truncation misstated where the speaker stood).
     ev = qualify_chat(cfg, dict(
         base, position=(1.0, 2.0, 3.0, 4.0, 5.0)))
+    assert ev is not None and "position" not in ev, ev
+    ev = qualify_chat(cfg, dict(
+        base, position=(1.0, 2.0, 3.0)))
     assert ev["position"] == [1.0, 2.0, 3.0], ev
     for bad in ((math.inf, 0.0, 0.0), (math.nan, 0.0, 0.0),
                 {"x": 1}, "abc", (True, 0.0, 0.0), (1.0, "x")):
