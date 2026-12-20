@@ -4860,15 +4860,36 @@ class PlayerSession(DMSession):
         connection. Returns the queued receipt - queued is
         not sent (the hold loop sends on its next tick)
         and not witnessed."""
-        with self._state_lock:
+        lock = getattr(self, "_state_lock", None)
+        if lock is None:
+            # Bare test session (no __init__): no lock to
+            # be atomic under; queue with a receipt.
+            self._raw_queue.put(frame)
+            return {"queued": True,
+                    "state": getattr(self, "state", None),
+                    "generation": getattr(
+                        self, "_witness_generation", 0),
+                    "queued_at": time.time(),
+                    "server_text_seq": getattr(
+                        self, "server_messages_total", 0)}
+        with lock:
             if self.state != "in-world":
                 raise SessionError(
                     f"cannot {what} while session is "
                     f"{self.state}")
             self._raw_queue.put(frame)
+            # Queue-time witness mark (#360): server-text
+            # seq at the put, under the same lock the
+            # recorder bumps it with, so a text arriving
+            # before the queue (e.g. during a cast settle)
+            # can never witness this verb and an identical
+            # repeat after it still can.
             return {"queued": True, "state": self.state,
                     "generation": getattr(
-                        self, "_witness_generation", 0)}
+                        self, "_witness_generation", 0),
+                    "queued_at": time.time(),
+                    "server_text_seq": getattr(
+                        self, "server_messages_total", 0)}
 
     def party_invite(self, object_id: int):
         """Invite the in-world character with this game object
@@ -7356,8 +7377,8 @@ class PlayerSession(DMSession):
         answered "You have begun to rest". Completion
         lands seconds later - witness HP / spell uses
         restored in the .bic after logout, not here."""
-        self._check_in_world("rest")
-        self._raw_queue.put(build_input_rest())
+        frame = build_input_rest()
+        return self._queue_in_world("rest", frame)
 
     def area_loaded_reanswer(self):
         """Send one manual (4, 3) AreaLoaded answer.
@@ -7378,10 +7399,13 @@ class PlayerSession(DMSession):
         frame the entry path and every post-entry (4, 1)
         re-answer already send."""
         self._check_in_world("re-answer AreaLoaded")
-        self._area_loaded_sent = True
-        if hasattr(self, "area_loaded_answers"):
-            self.area_loaded_answers += 1
-        self._raw_queue.put(AREA_LOADED)
+        # Route through the attributed sender (#360) but
+        # do NOT satisfy the scheduled-entry gate: a
+        # manual probe inside the entry window must not
+        # cancel the scheduled answer/retry or arm the
+        # early post-entry (4, 1) answer.
+        self._answer_area_loaded(
+            source="manual", satisfies_entry=False)
 
     def cast_spell(self, spell_id: int, multi_class: int,
                    domain_level: int = 0, meta_type: int = 0,
@@ -7407,32 +7431,71 @@ class PlayerSession(DMSession):
         out (None with no anchor)} - the tool reports
         both, so an operator can see the fix working.
         Cast-only: rest / use / memorize do not wait."""
-        self._check_in_world("cast a spell")
-        waited, age = self._cast_settle()
-        self._raw_queue.put(build_input_cast_spell(
+        # Build/validate before the settle (#360): an
+        # invalid combination refuses at once instead of
+        # sleeping the full hold first.
+        frame = build_input_cast_spell(
             spell_id, multi_class, domain_level, meta_type,
-            flags, target, position, spell_target_type))
-        return {"waited_s": round(waited, 1),
-                "age_s": round(age, 1) if age is not None
-                else None}
+            flags, target, position, spell_target_type)
+        return self._settled_queue("cast a spell", frame)
 
-    def _cast_settle(self):
+    def _settled_queue(self, what, frame):
+        """Settle, then queue iff the same entry is still
+        live (#360). Captures generation + anchors before
+        the hold; a disconnect or reconnect during it
+        refuses by name with nothing queued, instead of
+        firing on the next connection or the new seat
+        with no settle of its own."""
+        self._check_in_world(what)
+        generation = getattr(self, "_witness_generation", 0)
+        anchors = (self.in_world_at, self.connected_at)
+        waited, age = self._cast_settle(generation)
+        state = getattr(self, "state", "in-world")
+        if state != "in-world" \
+                or getattr(self, "_witness_generation", 0) \
+                != generation \
+                or (self.in_world_at, self.connected_at) \
+                != anchors:
+            raise SessionError(
+                f"cannot {what}: session changed during "
+                f"the post-login settle (state "
+                f"{state}); nothing queued")
+        receipt = self._queue_in_world(what, frame)
+        receipt["waited_s"] = round(waited, 1)
+        receipt["age_s"] = (round(age, 1)
+                            if age is not None else None)
+        return receipt
+
+    def _cast_settle(self, generation=None):
         """Hold a cast-family send until CAST_SETTLE_SECONDS
         after in-world entry (see cast_spell). Returns
-        (waited_s, age_s or None)."""
-        anchor = self.in_world_at or self.connected_at
-        waited = 0.0
-        age = None
-        if anchor is not None:
-            age = time.time() - anchor
-            remaining = CAST_SETTLE_SECONDS - age
-            if remaining > 0:
-                waited = remaining
-                deadline = anchor + CAST_SETTLE_SECONDS
-                while time.time() < deadline:
-                    time.sleep(0.25)
-                age = time.time() - anchor
-        return waited, age
+        (waited_s measured, age_s or None). Remaining is
+        clamped to [0, CAST_SETTLE_SECONDS] (#360): a
+        future anchor (clock step, restored stamp) waits
+        at most the cap, never the whole skew. The loop
+        exits early if the session leaves in-world or the
+        generation moves; the caller then refuses."""
+        anchor = (self.in_world_at
+                  if self.in_world_at is not None
+                  else self.connected_at)
+        if anchor is None:
+            return 0.0, None
+        start = time.time()
+        remaining = CAST_SETTLE_SECONDS - (start - anchor)
+        remaining = max(0.0, min(CAST_SETTLE_SECONDS,
+                                 remaining))
+        deadline = start + remaining
+        while time.time() < deadline:
+            if getattr(self, "state", "in-world") \
+                    != "in-world":
+                break
+            if generation is not None and getattr(
+                    self, "_witness_generation", 0) \
+                    != generation:
+                break
+            time.sleep(min(0.25,
+                           max(0.0, deadline - time.time())))
+        return time.time() - start, time.time() - anchor
 
     def cast_spell_like_ability(self, spell_id: int,
                                 caster_level: int = 1,
@@ -7462,15 +7525,10 @@ class PlayerSession(DMSession):
         feedback messages - no deny frame; witness the
         effect server-side and the SpecAbilityList
         ready flag in the saved .bic after logout."""
-        self._check_in_world("cast a spell-like ability")
-        waited, age = self._cast_settle()
-        self._raw_queue.put(
-            build_input_cast_spell_like_ability(
-                spell_id, caster_level, flags, target,
-                position))
-        return {"waited_s": round(waited, 1),
-                "age_s": round(age, 1) if age is not None
-                else None}
+        frame = build_input_cast_spell_like_ability(
+            spell_id, caster_level, flags, target, position)
+        return self._settled_queue(
+            "cast a spell-like ability", frame)
 
     def memorize_spell(self, spell_id: int, spell_slot: int,
                        multi_class: int = 0,
@@ -7485,10 +7543,10 @@ class PlayerSession(DMSession):
         appearing in the list), not on the wire. Refusals
         are silent or feedback messages - there is no
         deny frame."""
-        self._check_in_world("memorize a spell")
-        self._raw_queue.put(build_input_memorize_spell(
+        frame = build_input_memorize_spell(
             multi_class, spell_id, spell_slot, domain_level,
-            meta_type))
+            meta_type)
+        return self._queue_in_world("memorize a spell", frame)
 
     def unmemorize_spell(self, spell_level: int,
                          spell_slot: int,
@@ -7498,9 +7556,10 @@ class PlayerSession(DMSession):
         CNWSCreatureStats::ClearMemorizedSpellSlot. Witness
         the saved .bic after logout (the entry leaving the
         list), not on the wire."""
-        self._check_in_world("unmemorize a spell")
-        self._raw_queue.put(build_input_unmemorize_spell(
-            multi_class, spell_level, spell_slot))
+        frame = build_input_unmemorize_spell(
+            multi_class, spell_level, spell_slot)
+        return self._queue_in_world(
+            "unmemorize a spell", frame)
 
     # ------------------------------------------------------------ movement
 
@@ -8491,19 +8550,27 @@ class PlayerSession(DMSession):
         return result("no-verdict", None, "submission",
                       True, None, begin_body)
 
-    def _answer_area_loaded(self, source="manual"):
+    def _answer_area_loaded(self, source="manual",
+                            satisfies_entry=True):
         """Send one (4, 3) AreaLoaded answer on the raw
         queue and count it. The entry answer (from _tick at
         load + AREA_LOADED_DELAY_S) and every post-entry
         (4, 1) re-answer go through here. `source` names
         which leg fired (scheduled / retry / post_entry_4_1
-        / manual) for the entry timeline."""
-        self._area_loaded_sent = True
+        / manual) for the entry timeline. A manual answer
+        passes satisfies_entry=False (#360): it is counted
+        and attributed but does not set _area_loaded_sent,
+        so the scheduled entry answer and its retry still
+        fire and the early post-entry (4, 1) path stays
+        unarmed until the entry machinery itself runs."""
+        if satisfies_entry:
+            self._area_loaded_sent = True
         self.area_loaded_answers += 1
         self.entry_timeline.append({
             "at": time.time(),
             "kind": "area_loaded_4_3",
             "source": source,
+            "satisfies_entry": satisfies_entry,
             "answers": self.area_loaded_answers,
             "client_area_messages":
                 self.client_area_messages,

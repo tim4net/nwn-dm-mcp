@@ -4165,31 +4165,67 @@ def tool_player_dialog_reply(args):
     return _text("\n".join(lines))
 
 
+def _server_text_mark(texts):
+    """Highest server-text seq in a snapshot (#360).
+    Entries without a seq (stub sessions) fall back to
+    list position, which is append-ordered."""
+    mark = 0
+    for i, t in enumerate(texts):
+        seq = t.get("seq")
+        mark = max(mark, seq if isinstance(seq, int)
+                   else i + 1)
+    return mark
+
+
+def _watch_server_text(timeout, baseline, match=None):
+    """First server text with seq past `baseline` (the
+    queue-time mark from the session receipt, #360), or
+    None. Seq baselining counts identical repeats and
+    excludes text that arrived before the verb queued
+    (e.g. during a cast settle) - the old text-set
+    baseline did neither. `match` optionally binds the
+    text; without it the caller must name the result
+    unbound, never a verb witness."""
+    t0 = time.time()
+    while True:
+        texts = CTX.player.perception_snapshot()[
+            "server_texts"]
+        for i, t in enumerate(texts):
+            seq = t.get("seq")
+            if not isinstance(seq, int):
+                seq = i + 1
+            if seq > baseline and (
+                    match is None or match(t["text"])):
+                return t["text"]
+        if time.time() - t0 >= timeout:
+            return None
+        time.sleep(0.25)
+
+
+def _receipt_mark(receipt, fallback):
+    seq = (receipt or {}).get("server_text_seq") \
+        if isinstance(receipt, dict) else None
+    return seq if isinstance(seq, int) else fallback
+
+
 def tool_player_rest(args):
     # timeout was parsed AFTER the send: nan parked
     # the watch, garbage raised with rest already
     # queued. Validate first, like every verb here.
     timeout = _tail_timeout(args, "player_rest",
                             default=3.0)
-    before = {t["text"] for t in
-              CTX.player.perception_snapshot()
-              ["server_texts"]}
+    fallback = _server_text_mark(
+        CTX.player.perception_snapshot()["server_texts"])
     try:
-        CTX.player.rest()
-    except SessionError as e:
+        receipt = CTX.player.rest()
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
-    t0 = time.time()
-    seen = None
-    while time.time() - t0 < timeout:
-        for t in CTX.player.perception_snapshot() \
-                ["server_texts"]:
-            if t["text"] not in before \
-                    and "rest" in t["text"].lower():
-                seen = t["text"]
-                break
-        if seen:
-            break
-        time.sleep(0.25)
+    # Pinned rest match (#360): the live-proven line,
+    # not any substring lookalike (forest/arrested).
+    seen = _watch_server_text(
+        timeout, _receipt_mark(receipt, fallback),
+        match=lambda text: text.strip().lower()
+        == "you have begun to rest")
     lines = [
         "Rest sent on the player session (wire message "
         "6/0D, empty body). Live-proven 2026-12-06: the "
@@ -4323,9 +4359,8 @@ def tool_player_cast(args):
     if flags & 0x02 and position is None:
         raise ToolError("player_cast flags HAS_POSITION "
                         "(0x2) needs 'position' - [x, y, z]")
-    before = {t["text"] for t in
-              CTX.player.perception_snapshot()
-              ["server_texts"]}
+    fallback = _server_text_mark(
+        CTX.player.perception_snapshot()["server_texts"])
     try:
         settle = CTX.player.cast_spell(
             spell_id, multi_class, domain_level, meta_type,
@@ -4336,17 +4371,8 @@ def tool_player_cast(args):
         raise ToolError(str(e))
     waited = (settle or {}).get("waited_s") or 0.0
     age = (settle or {}).get("age_s")
-    t0 = time.time()
-    seen = None
-    while time.time() - t0 < timeout:
-        for t in CTX.player.perception_snapshot() \
-                ["server_texts"]:
-            if t["text"] not in before:
-                seen = t["text"]
-                break
-        if seen:
-            break
-        time.sleep(0.25)
+    seen = _watch_server_text(
+        timeout, _receipt_mark(settle, fallback))
     lines = [
         f"Cast sent on the player session (wire message "
         f"6/12, spell {spell_id}, class index "
@@ -4363,8 +4389,11 @@ def tool_player_cast(args):
             f"{age_txt} (bisected threshold (12, 15] s; "
             f"20 s with margin, cast-only).")
     if seen:
-        lines.append(f"New server text within the watch "
-                     f"window: \"{seen}\".")
+        lines.append(
+            f"New server text within the watch window "
+            f"(unbound - not bound to this verb; any "
+            f"post-queue text reads this way): "
+            f"\"{seen}\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4405,9 +4434,8 @@ def tool_player_cast_spell_like(args):
         raise ToolError("player_cast_spell_like flags "
                         "HAS_POSITION (0x2) needs "
                         "'position' - [x, y, z]")
-    before = {t["text"] for t in
-              CTX.player.perception_snapshot()
-              ["server_texts"]}
+    fallback = _server_text_mark(
+        CTX.player.perception_snapshot()["server_texts"])
     try:
         settle = CTX.player.cast_spell_like_ability(
             spell_id, caster_level, flags, target,
@@ -4418,17 +4446,8 @@ def tool_player_cast_spell_like(args):
         raise ToolError(str(e))
     waited = (settle or {}).get("waited_s") or 0.0
     age = (settle or {}).get("age_s")
-    t0 = time.time()
-    seen = None
-    while time.time() - t0 < timeout:
-        for t in CTX.player.perception_snapshot() \
-                ["server_texts"]:
-            if t["text"] not in before:
-                seen = t["text"]
-                break
-        if seen:
-            break
-        time.sleep(0.25)
+    seen = _watch_server_text(
+        timeout, _receipt_mark(settle, fallback))
     lines = [
         f"Spell-like cast sent on the player session "
         f"(wire message 6/23, spell {spell_id}, caster "
@@ -4448,8 +4467,11 @@ def tool_player_cast_spell_like(args):
             f"before sending, so the cast went out "
             f"{age_txt} (cast-family threshold).")
     if seen:
-        lines.append(f"New server text within the watch "
-                     f"window: \"{seen}\".")
+        lines.append(
+            f"New server text within the watch window "
+            f"(unbound - not bound to this verb; any "
+            f"post-queue text reads this way): "
+            f"\"{seen}\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4480,28 +4502,18 @@ def tool_player_memorize(args):
                          default=0, lo=0, hi=0xFF)
     timeout = _tail_timeout(args, "player_memorize",
                             default=4.0)
-    before = {t["text"] for t in
-              CTX.player.perception_snapshot()
-              ["server_texts"]}
+    fallback = _server_text_mark(
+        CTX.player.perception_snapshot()["server_texts"])
     try:
-        CTX.player.memorize_spell(
+        receipt = CTX.player.memorize_spell(
             spell_id, spell_slot, multi_class,
             domain_level, meta_type)
     except SessionError as e:
         raise ToolError(str(e))
     except ValueError as e:
         raise ToolError(str(e))
-    t0 = time.time()
-    seen = None
-    while time.time() - t0 < timeout:
-        for t in CTX.player.perception_snapshot() \
-                ["server_texts"]:
-            if t["text"] not in before:
-                seen = t["text"]
-                break
-        if seen:
-            break
-        time.sleep(0.25)
+    seen = _watch_server_text(
+        timeout, _receipt_mark(receipt, fallback))
     lines = [
         f"Memorize sent on the player session (wire "
         f"message 6/10, spell {spell_id} into slot "
@@ -4510,8 +4522,11 @@ def tool_player_memorize(args):
         f"memorize is NOT yet live-proven - this tool "
         f"is the probe vehicle."]
     if seen:
-        lines.append(f"New server text within the watch "
-                     f"window: \"{seen}\".")
+        lines.append(
+            f"New server text within the watch window "
+            f"(unbound - not bound to this verb; any "
+            f"post-queue text reads this way): "
+            f"\"{seen}\".")
     else:
         lines.append(
             f"No new server text within {timeout:g} s - "
@@ -4704,17 +4719,35 @@ def tool_player_unmemorize(args):
     multi_class = _int_arg(
         args, "multi_class", "player_unmemorize",
         default=0, lo=0, hi=0xFF)
+    timeout = _tail_timeout(args, "player_unmemorize",
+                            default=4.0)
+    fallback = _server_text_mark(
+        CTX.player.perception_snapshot()["server_texts"])
     try:
-        CTX.player.unmemorize_spell(
+        receipt = CTX.player.unmemorize_spell(
             spell_level, spell_slot, multi_class)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
-    return _text(
+    seen = _watch_server_text(
+        timeout, _receipt_mark(receipt, fallback))
+    lines = [
         f"Unmemorize sent on the player session (wire "
         f"message 6/17, level {spell_level} slot "
         f"{spell_slot}, class index {multi_class}). "
         "Witness the saved .bic after logout (the entry "
-        "leaving the list), not on the wire.")
+        "leaving the list), not on the wire."]
+    if seen:
+        lines.append(
+            f"New server text within the watch window "
+            f"(unbound - not bound to this verb; any "
+            f"post-queue text reads this way): "
+            f"\"{seen}\".")
+    else:
+        lines.append(
+            f"No new server text within {timeout:g} s - "
+            "the send is queued regardless; no text is "
+            "not proof of failure.")
+    return _text("\n".join(lines))
 
 
 def tool_player_respawn(args):
@@ -7092,6 +7125,7 @@ TOOLS = [
                 "spell_level": {"type": "integer"},
                 "spell_slot": {"type": "integer"},
                 "multi_class": {"type": "integer"},
+                "timeout": {"type": "number"},
             },
             "required": ["spell_level", "spell_slot"],
         },
