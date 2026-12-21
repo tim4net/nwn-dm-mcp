@@ -25,14 +25,15 @@ import binascii
 # historical tapwork paths. The log dir is created at arm time; if
 # the log cannot be opened the tap still arms and continues (a
 # missing log dir must never freeze the server at the gdb prompt).
-LOGPATH = os.environ.get("NWN_TAP_LOG", "/home/saskia/tapwork/capture_cast.log")
+_TAP_TAG = "pump_trace"
+LOGPATH = (os.environ.get("NWN_TAP_LOG_" + _TAP_TAG.upper())
+           or os.environ.get("NWN_TAP_LOG", "/home/saskia/tapwork/capture_cast.log"))
 try:
     LOG_MAX = int(os.environ.get("NWN_TAP_LOG_MAX", "67108864"))
 except ValueError:
     LOG_MAX = 67108864
 MAXDUMP = 16384
 DISPATCH_MAJORS = (2, 29, 6)
-_TAP_TAG = "pump_trace"
 
 
 class _NullLog(object):
@@ -58,46 +59,59 @@ def _open_log(path):
         return _NullLog()
 
 
-log = _open_log(LOGPATH)
-try:
-    _log_bytes = os.path.getsize(LOGPATH)
-except Exception:
-    _log_bytes = 0
-_log_capped = False
-_log_broken = False
-
-# Re-source guard: the registry lives on the gdb module so sourcing
-# this file twice into one gdb session deletes the prior breakpoint
-# set (and closes its log handle) instead of doubling every line
-# and orphaning the old set beyond pump_off/arm reach.
 _registry = getattr(gdb, "_tap_family_registry", None)
 if _registry is None:
     _registry = {}
     gdb._tap_family_registry = _registry
-_prior = _registry.pop(_TAP_TAG, None)
-if _prior:
-    for _bp in _prior.get("bps", []):
-        try:
-            _bp.delete()
-        except Exception:
-            pass
+# Prior set is NOT deleted here (#416): finish_arm swaps only on a
+# clean verdict, so a failed re-source keeps the working tap.
+_prior = _registry.get(_TAP_TAG)
+log = _open_log(LOGPATH)
+# Shared per-path counter (#416): taps sharing one log file (the
+# cast/pump capture_cast.log pair, or one NWN_TAP_LOG for all)
+# account cap bytes jointly instead of each counting only itself.
+_log_counters = _registry.setdefault("_log_counters", {})
+_log_key = os.path.abspath(LOGPATH)
+if _log_key not in _log_counters:
     try:
-        if _prior.get("log") is not log:
-            _prior["log"].close()
+        _initial_bytes = os.path.getsize(LOGPATH)
     except Exception:
-        pass
+        _initial_bytes = 0
+    _log_counters[_log_key] = [_initial_bytes, False, False]
+_log_state = _log_counters[_log_key]
+_log_bytes = _log_state[0]
+_log_capped = _log_state[1]
+_log_broken = _log_state[2]
+_GEN = (_prior.get("gen", 0) + 1) if _prior else 1
+_SETUP_FAILED = [False]
 
 ARMED = []
 FAILED = []
 BPS = []
-HITS = {"dispatch_seen": 0, "dispatch_interesting": 0,
-        "dispatch_gap": 0, "handler": 0}
-_SEQ = [0]
+HITS = (_prior.get("hits") if _prior else None) or {
+    "dispatch_seen": 0, "dispatch_interesting": 0,
+    "dispatch_gap": 0, "dispatch_filtered": 0, "handler": 0}
+HITS.setdefault("dispatch_filtered", 0)
+_SEQ = (_prior.get("seq") if _prior else None) or [0]
+_LOADCHAR_SEEN = {}
 
 
 def ts():
-    t = time.time()
-    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ("%.3f" % (t % 1))[1:] + "Z"
+    # Round via total milliseconds so .9999 rolls the second
+    # instead of printing .000 against the un-incremented second.
+    ms_total = int(round(time.time() * 1000))
+    sec, ms = divmod(ms_total, 1000)
+    return (time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(sec))
+            + ".%03dZ" % ms)
+
+
+def _console(msg):
+    """Mirror a verdict line to the gdb console (#416): with an
+    unwritable log the verdict otherwise lands in a null sink."""
+    try:
+        gdb.write(msg if msg.endswith("\n") else msg + "\n")
+    except Exception:
+        pass
 
 
 def safe_log(msg):
@@ -107,21 +121,24 @@ def safe_log(msg):
     Past LOG_MAX bytes the log is capped (named once) instead of
     filling the disk and then triggering that same path."""
     global _log_bytes, _log_capped, _log_broken
-    if _log_capped or _log_broken:
+    if _log_state[1] or _log_state[2]:
         return
     try:
-        if _log_bytes + len(msg) > LOG_MAX:
+        if _log_state[0] + len(msg) > LOG_MAX:
+            _log_state[1] = True
             _log_capped = True
             try:
                 log.write("### log-cap reached cap=%d bytes=%d; "
                           "further tap lines dropped\n"
-                          % (LOG_MAX, _log_bytes))
+                          % (LOG_MAX, _log_state[0]))
             except Exception:
                 pass
             return
         log.write(msg)
-        _log_bytes += len(msg)
+        _log_state[0] += len(msg)
+        _log_bytes = _log_state[0]
     except Exception:
+        _log_state[2] = True
         _log_broken = True
         try:
             gdb.write("### tap log write FAILED; tap logging "
@@ -156,6 +173,7 @@ def arm(factory, label):
     constructor args actually arm), verify the breakpoint resolved
     (a pending breakpoint may never bind), and record the outcome
     for the armed N/M verdict. Returns the bp or None."""
+    bp = None
     try:
         bp = factory()
         if getattr(bp, "pending", False):
@@ -163,30 +181,82 @@ def arm(factory, label):
                 bp.delete()
             except Exception:
                 pass
+            bp = None
             raise RuntimeError("breakpoint pending/unresolved")
+        # Evaluate location BEFORE registering (#416): if it
+        # raises, the label must not read FAILED while a live bp
+        # stays registered behind a NOT-ARMED verdict.
+        loc = bp.location
         BPS.append(bp)
         ARMED.append(label)
-        safe_log("### armed %s at %s\n" % (label, bp.location))
+        safe_log("### armed %s at %s\n" % (label, loc))
         return bp
     except Exception as e:
+        if bp is not None and label not in ARMED:
+            try:
+                bp.delete()
+            except Exception:
+                pass
         FAILED.append(label)
-        safe_log("### FAILED %s: %r\n" % (label, e))
+        line = "### FAILED %s: %r\n" % (label, e)
+        safe_log(line)
+        _console(line)
         return None
 
 
 def finish_arm(name, continue_after=True):
-    """Emit the armed N/M verdict, register this set for the
-    re-source guard, and (for attach taps) continue the inferior
-    even when arming failed -- a failed tap must never leave
-    nwserver stopped at the gdb prompt."""
+    """Emit the armed N/M verdict (log AND console, #416),
+    register this set for the re-source guard, swap out the prior
+    set only on a clean verdict (a failed re-source deletes the
+    new set and keeps the prior working tap), and continue the
+    inferior even when arming or setup failed -- a failed tap
+    must never leave nwserver stopped at the gdb prompt."""
     total = len(ARMED) + len(FAILED)
     verdict = "ARMED" if not FAILED and total else "NOT-ARMED"
-    safe_log("### %s armed %d/%d failed=%s verdict=%s log_cap=%d %s\n"
-             % (name, len(ARMED), total, FAILED, verdict, LOG_MAX,
-                ts()))
-    _registry[_TAP_TAG] = {"bps": list(BPS), "log": log}
-    if continue_after:
-        gdb.execute("continue")
+    line = ("### %s armed %d/%d failed=%s verdict=%s log=%s "
+            "log_cap=%d gen=%d %s\n"
+            % (name, len(ARMED), total, FAILED, verdict, LOGPATH,
+               LOG_MAX, _GEN, ts()))
+    safe_log(line)
+    _console(line)
+    if not FAILED and total:
+        if _prior:
+            for _bp in _prior.get("bps", []):
+                try:
+                    _bp.delete()
+                except Exception:
+                    pass
+            try:
+                if _prior.get("log") is not log:
+                    _prior["log"].close()
+            except Exception:
+                pass
+        _registry[_TAP_TAG] = {"bps": list(BPS), "log": log,
+                               "seq": _SEQ, "hits": HITS,
+                               "gen": _GEN}
+    elif _prior:
+        for _bp in list(BPS):
+            try:
+                _bp.delete()
+            except Exception:
+                pass
+        BPS[:] = list(_prior.get("bps", []))
+        _registry[_TAP_TAG] = _prior
+        kept = ("### %s re-source FAILED; prior gen=%d tap "
+                "retained (%d bps)\n"
+                % (name, _prior.get("gen", 0), len(BPS)))
+        safe_log(kept)
+        _console(kept)
+    else:
+        _registry[_TAP_TAG] = {"bps": list(BPS), "log": log,
+                               "seq": _SEQ, "hits": HITS,
+                               "gen": _GEN}
+    if continue_after or _SETUP_FAILED[0]:
+        try:
+            gdb.execute("continue")
+        except Exception as e:
+            _console("### %s continue FAILED: %r; inferior may "
+                     "still be stopped\n" % (name, e))
 
 
 def setup_gdb():
@@ -225,12 +295,18 @@ class ProdBP(gdb.Breakpoint):
             # buffer carries it (p + major + minor), instead of
             # assuming it from which breakpoint fired.
             major_note = "major=unverified-framing"
+            observed_major = None
             if blen >= 3 and p > 0x10000:
                 try:
                     head = read_mem(p, 3)
                     if head[0:1] == b"p":
-                        if head[1] == self.tap_major:
+                        observed_major = head[1]
+                        if head[1] == self.tap_major and head[2] == minor:
                             major_note = "major=0x%02x verified" % head[1]
+                        elif head[1] == self.tap_major:
+                            major_note = ("minor-mismatch major=0x%02x "
+                                          "minor-reg=0x%02x minor-buf=0x%02x"
+                                          % (head[1], minor, head[2]))
                         else:
                             major_note = ("major-mismatch expected=0x%02x "
                                           "observed=0x%02x minor-buf=0x%02x"
@@ -255,7 +331,8 @@ class ProdBP(gdb.Breakpoint):
                 safe_log("  buf-gap bad-buffer-ptr ptr=0x%x; no dump\n"
                          % p)
                 return False
-            if self.tap_major == 0x02 or "login" in self.tap_name:
+            if (self.tap_major == 0x02 or observed_major == 0x02
+                    or "login" in self.tap_name):
                 # Login payloads carry credentials; length + framing
                 # only, never the payload bytes.
                 safe_log("  buf@+0x38 ptr=0x%x n=%d redacted=login "
@@ -284,7 +361,10 @@ class ProdBP(gdb.Breakpoint):
                         " truncated" if truncated else "",
                         " short-read" if short else "",
                         binascii.hexlify(data).decode()))
-            safe_log("  asc@+0x38 %s\n" % asc(data[:512]))
+            safe_log("  asc@+0x38 %s%s\n"
+                     % (asc(data[:512]),
+                        " asc-truncated shown=512 of %d" % len(data)
+                        if len(data) > 512 else ""))
         except Exception as e:
             safe_log("ERR %r\n" % (e,))
         return False
@@ -307,10 +387,13 @@ class DispatchBP(gdb.Breakpoint):
             seq = next_seq()
             if HITS["dispatch_seen"] % 1000 == 0:
                 safe_log("=== %s dispatch-heartbeat seen=%d "
-                         "interesting=%d gap=%d handler=%d\n"
+                         "interesting=%d gap=%d filtered=%d "
+                         "handler=%d\n"
                          % (ts(), HITS["dispatch_seen"],
                             HITS["dispatch_interesting"],
-                            HITS["dispatch_gap"], HITS["handler"]))
+                            HITS["dispatch_gap"],
+                            HITS.get("dispatch_filtered", 0),
+                            HITS["handler"]))
             if ln == 0 or ln > 200000:
                 HITS["dispatch_gap"] += 1
                 safe_log("=== %s dispatch-gap seq=%d reason=%s "
@@ -343,40 +426,89 @@ class DispatchBP(gdb.Breakpoint):
                     safe_log("=== %s dispatch-unframed seq=%d "
                              "a1(rsi)=%d len=%d head=%s; not minted\n"
                              % (ts(), seq, a1, ln,
-                                binascii.hexlify(head).decode()))
+                                "redacted-login" if head[0] == 0x02
+                                else binascii.hexlify(head).decode()))
+                else:
+                    HITS["dispatch_filtered"] = \
+                        HITS.get("dispatch_filtered", 0) + 1
                 return False
             if head[1] in DISPATCH_MAJORS:
                 HITS["dispatch_interesting"] += 1
                 safe_log("=== %s dispatch seq=%d a1(rsi)=%d len=%d "
                          "major=0x%02x minor=0x%02x head=%s\n"
                          % (ts(), seq, a1, ln, head[1], head[2],
-                            binascii.hexlify(head).decode()))
+                            "redacted-login" if head[1] == 0x02
+                            else binascii.hexlify(head).decode()))
+            else:
+                HITS["dispatch_filtered"] = \
+                    HITS.get("dispatch_filtered", 0) + 1
         except Exception as e:
             safe_log("ERR dispatch %r\n" % (e,))
         return False
 
 
 class LoadCharBP(gdb.Breakpoint):
+    """One load, two symbols: the CServerExoApp and Internal
+    aliases both fire for a single character load (#416), so the
+    second alias hit for the same (type, player) inside the dedupe
+    window logs as alias-deduped instead of a second loadchar
+    witness. The CResRef argument (rcx) is logged when readable
+    so the witness binds to a character."""
+
+    def __init__(self, spec, label="loadchar"):
+        super(LoadCharBP, self).__init__(spec, gdb.BP_BREAKPOINT)
+        self.tap_name = label
+
     def stop(self):
         try:
             frame = gdb.selected_frame()
             typ = int(frame.read_register("rsi")) & 0xFF
             playerp = int(frame.read_register("rdx"))
-            safe_log("=== %s loadchar seq=%d type=0x%02x player=0x%x\n"
-                     % (ts(), next_seq(), typ, playerp))
+            resref = "unreadable"
+            try:
+                rcx = int(frame.read_register("rcx"))
+                if 0x10000 < rcx <= 0x7FFFFFFFFFFF:
+                    raw = read_mem(rcx, 16).split(b"\x00")[0]
+                    text = asc(raw)
+                    if text and all(32 <= ord(c) < 127 for c in text):
+                        resref = text
+            except Exception:
+                pass
+            key = (typ, playerp)
+            now = time.time()
+            prev = _LOADCHAR_SEEN.get(key)
+            _LOADCHAR_SEEN[key] = (now, self.tap_name)
+            if prev and prev[1] != self.tap_name and now - prev[0] < 2.0:
+                safe_log("=== %s loadchar-alias-deduped type=0x%02x "
+                         "player=0x%x resref=%s via=%s\n"
+                         % (ts(), typ, playerp, resref, self.tap_name))
+                return False
+            safe_log("=== %s loadchar seq=%d type=0x%02x player=0x%x "
+                     "resref=%s via=%s\n"
+                     % (ts(), next_seq(), typ, playerp, resref,
+                        self.tap_name))
         except Exception as e:
             safe_log("ERR loadchar %r\n" % (e,))
         return False
-
 
 
 try:
     PUMP_RATE = int(os.environ.get("NWN_PUMP_RATE", "20"))
 except ValueError:
     PUMP_RATE = 20
+if PUMP_RATE < 1:
+    _rate_line = ("### NWN_PUMP_RATE=%d invalid (must be >= 1); "
+                  "clamped to 1\n" % PUMP_RATE)
+    PUMP_RATE = 1
+    safe_log(_rate_line)
+    _console(_rate_line)
 
 
 class PumpBP(gdb.Breakpoint):
+    """Sliding 1s window (#416): the fixed int-second window
+    admitted 2x rate across a boundary and the suppressed summary
+    was lost if traffic stopped mid-window; pump_off flushes it."""
+
     def __init__(self, spec, name):
         super(PumpBP, self).__init__(spec, gdb.BP_BREAKPOINT)
         self.tap_name = name
@@ -384,24 +516,28 @@ class PumpBP(gdb.Breakpoint):
         self.suppressed = 0
         self._window = 0
         self._window_count = 0
+        self._stamps = []
+
+    def flush_suppressed(self):
+        if self.suppressed:
+            safe_log("=== %s PUMP %s suppressed=%d hits=%d\n"
+                     % (ts(), self.tap_name, self.suppressed,
+                        self.hits))
+            self.suppressed = 0
 
     def stop(self):
         try:
             self.hits += 1
-            now = int(time.time())
-            if now != self._window:
-                if self.suppressed:
-                    safe_log("=== %s PUMP %s suppressed=%d in prior "
-                             "window hits=%d\n"
-                             % (ts(), self.tap_name, self.suppressed,
-                                self.hits))
-                    self.suppressed = 0
-                self._window = now
-                self._window_count = 0
-            if self._window_count >= PUMP_RATE:
+            now = time.time()
+            self._stamps = [s for s in self._stamps
+                            if now - s < 1.0]
+            if len(self._stamps) >= PUMP_RATE:
                 self.suppressed += 1
                 return False
-            self._window_count += 1
+            self.flush_suppressed()
+            self._stamps.append(now)
+            self._window = int(now)
+            self._window_count = len(self._stamps)
             thisp = int(gdb.selected_frame().read_register("rdi"))
             safe_log("=== %s PUMP %s seq=%d this=0x%x hits=%d\n"
                      % (ts(), self.tap_name, next_seq(), thisp,
@@ -419,8 +555,15 @@ def pump_off():
     succeeded, retain failures for a retry, and say already-off on
     a second call instead of logging OFF again (#378)."""
     if not PUMP_BPS:
-        safe_log("### pump trace already-off %s\n" % ts())
+        line = "### pump trace already-off %s\n" % ts()
+        safe_log(line)
+        _console(line)
         return
+    for bp in list(PUMP_BPS):
+        try:
+            bp.flush_suppressed()
+        except Exception:
+            pass
     remaining = []
     for bp in list(PUMP_BPS):
         try:
@@ -431,17 +574,29 @@ def pump_off():
             safe_log("ERR pump_off %s %r\n" % (bp.tap_name, e))
     PUMP_BPS[:] = remaining
     if remaining:
-        safe_log("### pump trace NOT-OFF remaining=%s %s\n"
-                 % ([bp.tap_name for bp in remaining], ts()))
+        line = ("### pump trace NOT-OFF remaining=%s %s\n"
+                % ([bp.tap_name for bp in remaining], ts()))
     else:
-        safe_log("### pump trace OFF %s\n" % ts())
+        line = "### pump trace OFF %s\n" % ts()
+    safe_log(line)
+    _console(line)
 
 
-setup_gdb()
-arm(lambda: PumpBP("_ZN10CNWSObject10RunActionsEjjm", "RunActions"),
-    "pump-RunActions")
-arm(lambda: PumpBP("_ZN12CNWSCreature17UpdateActionQueueEv",
-                   "UpdateActionQueue"), "pump-UpdateActionQueue")
-# Sourced into a live session: the operator continues via the FIFO,
-# so no auto-continue here.
-finish_arm("pump trace", continue_after=False)
+try:
+    try:
+        setup_gdb()
+    except Exception as _e:
+        _SETUP_FAILED[0] = True
+        _line = ("### setup FAILED: %r; arming anyway, continue "
+                 "forced so the live server is not frozen\n" % (_e,))
+        safe_log(_line)
+        _console(_line)
+    arm(lambda: PumpBP("_ZN10CNWSObject10RunActionsEjjm", "RunActions"),
+        "pump-RunActions")
+    arm(lambda: PumpBP("_ZN12CNWSCreature17UpdateActionQueueEv",
+                       "UpdateActionQueue"), "pump-UpdateActionQueue")
+finally:
+    # Sourced into a live session: the operator continues via the
+    # FIFO, so no auto-continue here -- unless setup failed, in
+    # which case finish_arm forces the continue (#416).
+    finish_arm("pump trace", continue_after=False)
