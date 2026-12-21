@@ -128,6 +128,7 @@ def frame(fid, ftype, payload, lenfield=None):
     hdr[0] = 0x4D
     hdr[3:5] = fid.to_bytes(2, "big")
     hdr[7] = ftype
+    hdr[8:10] = (1).to_bytes(2, "big")
     hdr[10:12] = lf.to_bytes(2, "big")
     return bytes(hdr) + payload
 
@@ -167,7 +168,7 @@ def test_walk_corrupt_length_and_bad_header():
 
 def test_analyze_gates_verdict():
     bufs = [frame(1, 10, msg(4, 1)) + b"junkjunkjunk"]
-    lines, clean, _worst = lane.analyze(bufs, [[0, 10]])
+    lines, clean, _worst = lane.analyze(bufs, [[1, 10, 7]])
     text = "\n".join(lines)
     assert not clean and "NOT-CLEAN" in text
     assert text.index("PROBLEMS") < text.index("VERDICT")
@@ -175,16 +176,16 @@ def test_analyze_gates_verdict():
 
 def test_analyze_clean_and_crosscheck():
     bufs = [frame(1, 10, msg(4, 1)), frame(2, 10, msg(5, 1))]
-    _lines, clean, _w = lane.analyze(bufs, [[0, 10], [1, 10]])
+    _lines, clean, _w = lane.analyze(bufs, [[1, 10, 7], [2, 10, 7]])
     assert clean
-    _lines, clean, _w = lane.analyze(bufs, [[0, 10]])
+    _lines, clean, _w = lane.analyze(bufs, [[1, 10, 7]])
     assert not clean
 
 
 def test_analyze_excluded_and_duplicate():
     bufs = [b"\x01\x02", frame(1, 10, msg(4, 1)),
             frame(1, 10, msg(4, 1))]
-    lines, clean, _w = lane.analyze(bufs, [[0, 10], [1, 10]])
+    lines, clean, _w = lane.analyze(bufs, [[1, 10, 7], [1, 10, 7]])
     assert "excluded non-framed: 1" in "\n".join(lines)
     assert not clean
 
@@ -208,7 +209,7 @@ def test_main_exit_nonzero_on_not_clean():
         with open(os.path.join(td, "examine_lane2d.json"), "w") as f:
             json.dump({"buffers": [{"hex": buf.hex()}]}, f)
         with open(os.path.join(td, "lane2d_frames.json"), "w") as f:
-            json.dump([[0, 10]], f)
+            json.dump([[1, 10, 7]], f)
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             rc = lane.main([], tap=td)

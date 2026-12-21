@@ -13,13 +13,22 @@ datagrams, their frames can be walked here -- no new live probe.
 Reads $TAPWORK/examine_lane2d.json and $TAPWORK/lane2d_frames.json
 (default ~/tapwork). Run: python3 rig/lane2d_batched_check.py
 
-Integrity (#376): frame magic is checked at every frame offset,
-not just the first; truncated frames, leftover bytes, the
-consume-rest special case, walk-stop reasons, excluded
-non-framed buffers, duplicate buffers, and any disagreement
-between the two input files are reported as problems BEFORE the
-verdict, and any problem makes the verdict NOT-CLEAN with a
-nonzero exit -- a bare maximum is only printed for a capture the
+Integrity (#376, #415): frame magic (or the zeroed later-frame
+header the session layer accepts) is checked at every frame
+offset; unknown masked frame types, total-frames/length-field
+inconsistencies, zero-length non-control frames, truncated
+frames, leftover bytes, the consume-rest special case, walk-stop
+reasons, excluded non-framed buffers (empty included), duplicate
+buffers, fid reordering, and any disagreement between the two
+input files are problems BEFORE the verdict, and any problem
+makes the verdict NOT-CLEAN with a nonzero exit. An empty
+capture is NOT-CLEAN, never a vacuous maximum. Buffer numbers
+are original capture indices everywhere. The frames file is
+compared as an ordered (fid, ftype, lenfield[, payload]) sequence
+against the walked frames, not as counts. Data frames are the
+masked type (ftype & 0x3F) == 0x0A, so the 0x4A in-world form
+walks exactly like 0x0A. Inputs load with duplicate-key refusal
+and size caps. A bare maximum is only printed for a capture the
 walk fully consumed and both files agree on.
 """
 import json
@@ -29,6 +38,17 @@ import sys
 
 _HEX = re.compile(r"\A(?:[0-9a-fA-F]{2})*\Z")
 MAX_PLAUSIBLE_MAJOR = 64
+MAX_INPUT_BYTES = 64 * 1024 * 1024
+MAX_HEX_CHARS = 4 * 1024 * 1024
+# Masked frame types the transport knows (session.py
+# _KNOWN_FRAME_BASES): compressed fragments, data, standalone
+# compressed, compressed start, control.
+KNOWN_FRAME_BASES = frozenset((0x08, 0x0A, 0x0E, 0x0F, 0x10))
+DATA_BASE = 0x0A
+
+
+def _is_data(ftype):
+    return (ftype & 0x3F) == DATA_BASE
 
 
 def split_frames(buf):
@@ -42,16 +62,45 @@ def split_frames(buf):
                 "truncated frame header at %d: %d bytes left"
                 % (pos, n - pos))
             break
-        if buf[pos] != 0x4D:
+        # First frame carries the 0x4D magic; later batched
+        # headers may be seven zero bytes (session.py
+        # _iter_buffer_frames). Anything else is corruption
+        # wearing a header.
+        magic = buf[pos] == 0x4D
+        zeroed = pos > 0 and buf[pos:pos + 7] == b"\x00" * 7
+        if not magic and not zeroed:
             problems.append(
                 "bad frame magic 0x%02x at %d (frame %d); "
                 "refusing to mint frames on length fit alone"
                 % (buf[pos], pos, len(frames)))
             break
         ftype = buf[pos + 7]
+        base = ftype & 0x3F
+        total = int.from_bytes(buf[pos + 8:pos + 10], "big")
         lenf = int.from_bytes(buf[pos + 10:pos + 12], "big")
-        consume_rest = (ftype & 0x3F) in (0x0F, 0x08) and lenf == 0
+        if base not in KNOWN_FRAME_BASES:
+            problems.append(
+                "unknown masked frame type 0x%02x (base 0x%02x) "
+                "at %d; payload zeros or corruption wearing a "
+                "header" % (ftype, base, pos))
+        if base == 0x10:
+            if total != 0 or lenf != 0:
+                problems.append(
+                    "control frame at %d carries total %d "
+                    "lenfield %d; the control form is 12 bytes "
+                    "with an all-zero tail" % (pos, total, lenf))
+        elif total == 0:
+            problems.append(
+                "frame at %d (ftype 0x%02x) carries total-frames "
+                "0; a data/compressed frame belongs to a message "
+                "of at least 1 frame" % (pos, ftype))
+        consume_rest = base in (0x0F, 0x08) and lenf == 0
         plen = n - (pos + 12) if consume_rest else lenf
+        if plen == 0 and not consume_rest and base != 0x10:
+            problems.append(
+                "zero-length frame at %d (ftype 0x%02x, lenfield "
+                "0, not consume-rest); an empty payload must not "
+                "count toward cross-file agreement" % (pos, ftype))
         if pos + 12 + plen > n:
             problems.append(
                 "truncated frame at %d: declared payload %d "
@@ -65,11 +114,13 @@ def split_frames(buf):
                 "is invisible by construction" % (pos, ftype, plen))
         frames.append({
             "fid": int.from_bytes(buf[pos + 3:pos + 5], "big"),
+            "ack": int.from_bytes(buf[pos + 5:pos + 7], "big"),
             "ftype": ftype,
-            "total": int.from_bytes(buf[pos + 8:pos + 10], "big"),
+            "total": total,
             "lenfield": lenf,
             "payload": buf[pos + 12:pos + 12 + plen],
             "consume_rest": consume_rest,
+            "zeroed_header": zeroed,
         })
         pos += 12 + plen
     return frames, n - pos, problems
@@ -78,13 +129,20 @@ def split_frames(buf):
 def walk_declared(payload):
     """Walk [dir][major][minor][u32 LE len] messages. Returns
     (messages, end_pos, stop_reason_or_None). A stop before the
-    payload end is named, never silently an undercount maximum."""
+    payload end is named, never silently an undercount maximum.
+    The direction byte is pinned to 0x50 (server-to-client, as
+    every session/protocol parser pins it); minor is a subtype
+    with no documented bound and stays unpinned."""
     pos, n = 0, len(payload)
     out = []
     while pos < n:
         if pos + 7 > n:
             return out, pos, ("trailing %d bytes too short for a "
                               "message header at %d" % (n - pos, pos))
+        if payload[pos] != 0x50:
+            return out, pos, ("direction byte 0x%02x at %d is not "
+                              "0x50 (server-to-client); walk "
+                              "desynced" % (payload[pos], pos))
         major = payload[pos + 1]
         mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
         if major == 0 or major > MAX_PLAUSIBLE_MAJOR:
@@ -102,15 +160,42 @@ def walk_declared(payload):
     return out, pos, None
 
 
+def _no_dup_object(pairs):
+    out = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError("duplicate JSON key %r; refusing "
+                             "last-wins input" % k)
+        out[k] = v
+    return out
+
+
+def _load_json(path):
+    with open(path, "rb") as f:
+        raw = f.read(MAX_INPUT_BYTES + 1)
+    if len(raw) > MAX_INPUT_BYTES:
+        raise ValueError("%s exceeds %d bytes; refusing oversize "
+                         "input" % (path, MAX_INPUT_BYTES))
+    return json.loads(raw.decode("utf-8"),
+                      object_pairs_hook=_no_dup_object)
+
+
+def _check_int(value, lo, hi, what):
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or not lo <= value <= hi:
+        raise ValueError("%s must be an int in %d..%d, got %r"
+                         % (what, lo, hi, value))
+    return value
+
+
 def load_inputs(tap):
     if not os.path.isdir(tap):
         raise ValueError("TAPWORK %r is not a directory" % tap)
     try:
-        with open(os.path.join(tap, "examine_lane2d.json")) as f:
-            d2 = json.load(f)
-        with open(os.path.join(tap, "lane2d_frames.json")) as f:
-            lf = json.load(f)
-    except (OSError, ValueError) as e:
+        d2 = _load_json(os.path.join(tap, "examine_lane2d.json"))
+        lf = _load_json(os.path.join(tap, "lane2d_frames.json"))
+    except (OSError, ValueError, RecursionError,
+            UnicodeDecodeError) as e:
         raise ValueError("cannot load lane2d inputs from %r: %s"
                          % (tap, e))
     if not isinstance(d2, dict) or not isinstance(
@@ -124,24 +209,68 @@ def load_inputs(tap):
             raise ValueError(
                 "examine_lane2d.json buffer %d: hex must be an "
                 "even-length hex string with no whitespace" % i)
+        extra = sorted(set(b) - {"hex", "t"})
+        if extra:
+            raise ValueError(
+                "examine_lane2d.json buffer %d: unknown key(s) "
+                "%s; refusing input the walk would ignore"
+                % (i, ", ".join(extra)))
+        if len(b["hex"]) > MAX_HEX_CHARS:
+            raise ValueError(
+                "examine_lane2d.json buffer %d: hex exceeds %d "
+                "chars; refusing oversize buffer"
+                % (i, MAX_HEX_CHARS))
         bufs.append(bytes.fromhex(b["hex"]))
     if not isinstance(lf, list):
         raise ValueError("lane2d_frames.json: expected a list")
     for i, e in enumerate(lf):
-        if (not isinstance(e, (list, tuple)) or len(e) < 2
-                or not isinstance(e[1], int)
-                or isinstance(e[1], bool)):
+        # Entry shape: [fid, ftype, lenfield] or
+        # [fid, ftype, lenfield, payload_hex].
+        if not isinstance(e, list) or len(e) not in (3, 4):
             raise ValueError(
-                "lane2d_frames.json entry %d: expected a list "
-                "whose [1] is an integer ftype" % i)
+                "lane2d_frames.json entry %d: expected "
+                "[fid, ftype, lenfield] or [fid, ftype, "
+                "lenfield, payload_hex]" % i)
+        _check_int(e[0], 0, 65535,
+                   "lane2d_frames.json entry %d fid" % i)
+        _check_int(e[1], 0, 255,
+                   "lane2d_frames.json entry %d ftype" % i)
+        _check_int(e[2], 0, 65535,
+                   "lane2d_frames.json entry %d lenfield" % i)
+        if len(e) == 4:
+            if not isinstance(e[3], str) or not _HEX.match(e[3]) \
+                    or len(e[3]) > MAX_HEX_CHARS:
+                raise ValueError(
+                    "lane2d_frames.json entry %d: payload must "
+                    "be an even-length hex string within the "
+                    "size cap" % i)
+            if len(e[3]) // 2 != e[2] and not (
+                    (e[1] & 0x3F) in (0x0F, 0x08) and e[2] == 0):
+                raise ValueError(
+                    "lane2d_frames.json entry %d: payload is %d "
+                    "bytes but lenfield says %d"
+                    % (i, len(e[3]) // 2, e[2]))
     return bufs, lf
 
 
 def analyze(bufs, lf):
     """Returns (lines, clean, worst_batched_messages)."""
     lines, problems = [], []
-    framed = [b for b in bufs if b and b[0] == 0x4D]
-    excluded = len(bufs) - len(framed)
+    if not bufs:
+        problems.append(
+            "empty capture: zero buffers; a maximum over no "
+            "capture is vacuous, not clean")
+    framed = [(i, b) for i, b in enumerate(bufs)
+              if b and b[0] == 0x4D]
+    excluded = [(i, b) for i, b in enumerate(bufs)
+                if not b or b[0] != 0x4D]
+    for i, b in excluded:
+        problems.append(
+            "buffer %d excluded as non-framed (%s); batched "
+            "frames inside an excluded buffer would be "
+            "invisible to the verdict"
+            % (i, "empty" if not b else
+               "first byte 0x%02x" % b[0]))
     if bufs and not framed:
         problems.append("no framed buffers at all; capture may "
                         "use a different framing")
@@ -150,15 +279,20 @@ def analyze(bufs, lf):
         if b in seen:
             problems.append(
                 "duplicate buffer %d identical to buffer %d; a "
-                "duplicated capture segment double-counts frames"
-                % (i, seen[b]))
+                "duplicated capture segment double-counts "
+                "frames (a genuine retransmit is "
+                "indistinguishable from a duplicated segment "
+                "here)" % (i, seen[b]))
         else:
             seen[b] = i
-    multi, batched_ftype10 = [], []
-    nframes = ftype10 = leftover_total = 0
+    multi, batched_data = [], []
+    nframes = data_frames = leftover_total = 0
     all_frames = []
-    for bi, buf in enumerate(framed):
+    per_buffer = []
+    last_fid = None
+    for bi, buf in framed:
         fr, left, probs = split_frames(buf)
+        per_buffer.append((bi, fr))
         leftover_total += left
         problems.extend("buffer %d: %s" % (bi, p) for p in probs)
         if left and not probs:
@@ -166,49 +300,87 @@ def analyze(bufs, lf):
                             % (bi, left))
         nframes += len(fr)
         all_frames.extend(fr)
+        # Fid sequence over magic-header frames: retransmits
+        # repeat a fid, batched zeroed headers carry fid 0;
+        # a decrease is reordering or a spliced capture.
+        for f in fr:
+            if f["zeroed_header"] or f["fid"] == 0:
+                continue
+            if last_fid is not None and f["fid"] < last_fid:
+                problems.append(
+                    "buffer %d fid %d follows fid %d; frame ids "
+                    "reordered or capture spliced"
+                    % (bi, f["fid"], last_fid))
+            last_fid = max(last_fid or 0, f["fid"])
         if len(fr) > 1:
             multi.append((bi, [(f["fid"], f["ftype"],
                                  f["lenfield"], len(f["payload"]))
                                 for f in fr]))
-            batched_ftype10.extend(
-                (bi, f) for f in fr if f["ftype"] == 10)
-        ftype10 += sum(1 for f in fr if f["ftype"] == 10)
-    # Cross-check the two input files against each other.
-    lf_ftype10 = sum(1 for e in lf if e[1] == 10)
-    if len(lf) != nframes:
+            batched_data.extend(
+                (bi, f) for f in fr if _is_data(f["ftype"]))
+        data_frames += sum(1 for f in fr if _is_data(f["ftype"]))
+    # Cross-check the two input files as an ordered sequence.
+    walked = [(f["fid"], f["ftype"], f["lenfield"])
+              for f in all_frames]
+    recorded = []
+    for i, e in enumerate(lf):
+        if not isinstance(e, list) or len(e) not in (3, 4):
+            problems.append(
+                "lane2d_frames.json entry %d is not [fid, "
+                "ftype, lenfield(, payload_hex)]; files cannot "
+                "be bound" % i)
+            recorded.append(None)
+            continue
+        recorded.append((e[0], e[1], e[2]))
+        if len(e) == 4 and i < len(all_frames) \
+                and isinstance(e[3], str) \
+                and _HEX.match(e[3]) \
+                and bytes.fromhex(e[3]) \
+                != all_frames[i]["payload"]:
+            problems.append(
+                "lane2d_frames.json entry %d payload differs "
+                "from walked frame %d payload; files disagree"
+                % (i, i))
+    if recorded != walked:
+        detail = ""
+        for i, (r, w) in enumerate(zip(recorded, walked)):
+            if r != w:
+                detail = ("; first divergence at entry %d: "
+                          "recorded %r vs walked %r" % (i, r, w))
+                break
         problems.append(
-            "lane2d_frames.json has %d entries but the buffers "
-            "walk to %d frames; files disagree (stale or "
-            "mismatched capture)" % (len(lf), nframes))
-    if lf_ftype10 != ftype10:
-        problems.append(
-            "lane2d_frames.json has %d ftype-10 entries but the "
-            "buffers walk to %d" % (lf_ftype10, ftype10))
+            "lane2d_frames.json sequence (%d entries) does not "
+            "match the walked frame sequence (%d frames)%s; "
+            "files disagree (stale, permuted, or mismatched "
+            "capture)" % (len(lf), nframes, detail))
     lines.append(
         "buffers: %d framed: %d excluded non-framed: %d frames "
-        "total: %d ftype-10 frames: %d leftover bytes total: %d"
-        % (len(bufs), len(framed), excluded, nframes, ftype10,
-           leftover_total))
+        "total: %d data frames (masked 0x0A): %d leftover "
+        "bytes total: %d"
+        % (len(bufs), len(framed), len(excluded), nframes,
+           data_frames, leftover_total))
     lines.append("multi-frame datagrams: %d" % len(multi))
     for bi, fr in multi:
         lines.append("  buffer %d %s" % (bi, fr))
     worst = 0
-    for bi, f in batched_ftype10:
+    batched_ids = set()
+    for bi, f in batched_data:
+        batched_ids.add(id(f))
         msgs, end, reason = walk_declared(f["payload"])
         worst = max(worst, len(msgs))
         if reason:
             problems.append(
-                "batched ftype-10 buffer %d fid %d: walk stopped "
+                "batched data buffer %d fid %d: walk stopped "
                 "at %d/%d: %s" % (bi, f["fid"], end,
                                    len(f["payload"]), reason))
         lines.append(
-            "  batched ftype-10 buffer %d fid %d msgs: %s end %d "
+            "  batched data buffer %d fid %d msgs: %s end %d "
             "len %d" % (bi, f["fid"], msgs, end, len(f["payload"])))
-    # Anomalies across every ftype-10 payload, before the verdict.
-    for bi, buf in enumerate(framed):
-        fr, _left, _probs = split_frames(buf)
+    # Anomalies across every data payload not already walked
+    # above, so one walk stop is never reported twice.
+    for bi, fr in per_buffer:
         for f in fr:
-            if f["ftype"] != 10:
+            if not _is_data(f["ftype"]) or id(f) in batched_ids:
                 continue
             msgs, end, reason = walk_declared(f["payload"])
             if reason or not msgs:
@@ -218,16 +390,21 @@ def analyze(bufs, lf):
                     % (bi, f["fid"], len(f["payload"]), end,
                        len(msgs), reason or "no messages",
                        f["payload"].hex()))
-    lines.append("lane2d_frames entries: %d ftype-10 entries: %d"
-                 % (len(lf), lf_ftype10))
+    lf_data = sum(1 for e in lf
+                  if isinstance(e, list) and len(e) >= 2
+                  and isinstance(e[1], int)
+                  and not isinstance(e[1], bool)
+                  and _is_data(e[1]))
+    lines.append("lane2d_frames entries: %d data entries: %d"
+                 % (len(lf), lf_data))
     if problems:
         lines.append("PROBLEMS (%d):" % len(problems))
         lines.extend("  " + p for p in problems)
         lines.append(
-            "VERDICT NOT-CLEAN batched ftype-10 payloads max "
+            "VERDICT NOT-CLEAN batched data payloads max "
             "messages (lower bound only): %d" % worst)
         return lines, False, worst
-    lines.append("VERDICT batched ftype-10 payloads max "
+    lines.append("VERDICT batched data payloads max "
                  "messages: %d" % worst)
     return lines, True, worst
 
