@@ -65,7 +65,9 @@ with tempfile.TemporaryDirectory() as td:
     assert D.load_flood_frames(fp) == [fr]
     with open(fp, "w") as f: f.write((bytes(bad)).hex() + "\n")
     assert raises(D.load_flood_frames, fp)
-assert D.is_chat_witness(b"Pxx gatewitness dm chat check", "gatewitness dm chat check")
+import struct as _struct
+_echo = b"P\x09\x0e" + _struct.pack("<I", 25) + b"gatewitness dm chat check"
+assert D.is_chat_witness(_echo, "gatewitness dm chat check")
 assert not D.is_chat_witness(b"xx gatewitness dm chat check", "gatewitness dm chat check")
 assert not D.is_chat_witness(b"Pxx other", "gatewitness dm chat check")
 
