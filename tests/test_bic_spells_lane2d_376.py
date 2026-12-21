@@ -122,15 +122,34 @@ def test_bad_file_no_partial_census_and_argv():
     assert bic.main(["a", "b"]) == 2
 
 
-def frame(fid, ftype, payload, lenfield=None):
+
+_CRC_TABLE = []
+for _i in range(256):
+    _c = _i
+    for _ in range(8):
+        _c = (_c >> 1) ^ 0xEDB88320 if _c & 1 else _c >> 1
+    _CRC_TABLE.append(_c)
+
+
+def stamp(frame_bytes):
+    crc = 0
+    for b in frame_bytes[3:]:
+        crc = (crc >> 8) ^ _CRC_TABLE[(crc ^ b) & 0xFF]
+    out = bytearray(frame_bytes)
+    out[1] = (crc >> 8) & 0xFF
+    out[2] = crc & 0xFF
+    return bytes(out)
+
+def frame(fid, ftype, payload, lenfield=None, ack=0, total=1):
     lf = len(payload) if lenfield is None else lenfield
     hdr = bytearray(12)
     hdr[0] = 0x4D
     hdr[3:5] = fid.to_bytes(2, "big")
+    hdr[5:7] = ack.to_bytes(2, "big")
     hdr[7] = ftype
-    hdr[8:10] = (1).to_bytes(2, "big")
+    hdr[8:10] = total.to_bytes(2, "big")
     hdr[10:12] = lf.to_bytes(2, "big")
-    return bytes(hdr) + payload
+    return stamp(bytes(hdr) + payload)
 
 
 def msg(major, minor, body=b""):
@@ -175,9 +194,16 @@ def test_analyze_gates_verdict():
 
 
 def test_analyze_clean_and_crosscheck():
-    bufs = [frame(1, 10, msg(4, 1)), frame(2, 10, msg(5, 1))]
-    _lines, clean, _w = lane.analyze(bufs, [[1, 10, 7], [2, 10, 7]])
+    # #459: CLEAN needs a batched data frame and payload-bound
+    # (4-entry) cross-file records; tuple-only records and a
+    # capture with nothing batched are NOT-CLEAN.
+    bufs = [frame(1, 10, msg(4, 1)) + frame(2, 10, msg(5, 1))]
+    _lines, clean, _w = lane.analyze(
+        bufs, [[1, 10, 7, msg(4, 1).hex()],
+               [2, 10, 7, msg(5, 1).hex()]])
     assert clean
+    _lines, clean, _w = lane.analyze(bufs, [[1, 10, 7], [2, 10, 7]])
+    assert not clean
     _lines, clean, _w = lane.analyze(bufs, [[1, 10, 7]])
     assert not clean
 
