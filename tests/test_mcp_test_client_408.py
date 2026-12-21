@@ -61,7 +61,9 @@ for line in sys.stdin:
                            "version": "stub"}}})
     elif method == "tools/list":
         send({"jsonrpc": "2.0", "id": rid, "result": {
-            "tools": [{"name": t} for t in tools]}})
+            "tools": [{"name": t, "inputSchema":
+                           {"type": "object"}}
+                          for t in tools]}})
     elif method == "tools/call":
         name = msg["params"]["name"]
         args = msg["params"].get("arguments") or {}
@@ -84,16 +86,22 @@ for line in sys.stdin:
             conn.execute("CREATE TABLE IF NOT EXISTS "
                          "bridge_action_queue (id INTEGER PRIMARY "
                          "KEY AUTOINCREMENT, action TEXT, "
-                         "target_tag TEXT, status TEXT)")
+                         "target_tag TEXT, location TEXT, "
+                         "param TEXT, status TEXT)")
             cur = conn.execute(
                 "INSERT INTO bridge_action_queue "
-                "(action, target_tag, status) VALUES (?, ?, ?)",
-                (name[3:], args.get("target_tag"), "pending"))
+                "(action, target_tag, location, param, status) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (name[3:], args.get("target_tag"),
+                 args.get("location"), args.get("resref"),
+                 "pending"))
             conn.commit(); row = cur.lastrowid; conn.close()
-            if scenario == "bridge-wrong-target":
-                text = f"Queued bridge action as row #{row}"
-            else:
-                text = f"Queued bridge action as row #{row}"
+            text = (f"Queued bridge action {name[3:]!r} as row "
+                    f"#{row} (status 'pending') in stub")
+        elif name == "dm_who":
+            text = "Present as DM: stub (in-world for 1 s)"
+        elif name == "dm_say":
+            text = "DM chat queued on the session (stub)"
         elif name == "dm_connect":
             text = "Connected and in-world as DM stub."
         elif name == "dm_disconnect":
@@ -235,7 +243,7 @@ def main():
         if os.path.exists(pid_path):
             os.remove(pid_path)
         p = run_client(tmp, ["bridge"], extra_env={
-            "NWN_BRIDGE_DB": os.path.join(ROOT, "live-bridge.db")})
+            "NWN_BRIDGE_DB": "/live-bridge.db"})
         check("bridge refuses non-scratch DB pre-spawn",
               p.returncode != 0 and "not under the scratch dir"
               in p.stderr and stub_pid(tmp) is None, p.stderr)
@@ -250,10 +258,14 @@ def main():
               p.returncode == 0 and len(rows) == 4
               and rows[0] == ("jump", "wp_entry"), p.stderr)
 
+        e2e_file = os.path.join(tmp, "e2e-input")
+        open(e2e_file, "w").write("stub")
         e2e_env = {
             "NWN_TEST_HOST": "stub-host", "NWN_TEST_ACCOUNT": "a",
-            "NWN_TEST_PUBLIC_ID": "p", "NWN_TEST_PASS_FILE": "x",
-            "NWN_TEST_CDKEY_INI": "x", "NWN_TEST_FLOOD_FILE": "x",
+            "NWN_TEST_PUBLIC_ID": "p",
+            "NWN_TEST_PASS_FILE": e2e_file,
+            "NWN_TEST_CDKEY_INI": e2e_file,
+            "NWN_TEST_FLOOD_FILE": e2e_file,
             "NWN_TEST_HOLD": "0",
         }
         p = run_client(tmp, ["e2e"], scenario="e2e-ok",
