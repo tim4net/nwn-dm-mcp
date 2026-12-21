@@ -47,7 +47,10 @@ import struct
 import sys
 import time
 
-sys.path.insert(0, "/home/saskia/nwn-dm-mcp/src")
+sys.path.insert(0, os.environ.get(
+    "NWN_DM_MCP_SRC",
+    os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "src")))
 
 from nwn_dm_mcp import hydrogen  # noqa: E402
 from nwn_dm_mcp.protocol import (  # noqa: E402
@@ -59,9 +62,12 @@ from nwn_dm_mcp.session import (  # noqa: E402
 
 hydrogen.load()
 
-DB = "/home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee"
-OUT = "/home/saskia/tapwork/celie_walk_caveat_0735.json"
-LOG = "/tmp/probe-walk-caveat-0735.log"
+DB = os.environ.get(
+    "NWN_PROBE_DB",
+    "/home/saskia/nwn-spike/database/rougaroux_spike.sqlite3nwnxee")
+OUT = os.environ.get(
+    "NWN_PROBE_OUT", "/home/saskia/tapwork/celie_walk_caveat_0735.json")
+LOG = os.environ.get("NWN_PROBE_LOG", "/tmp/probe-walk-caveat-0735.log")
 CELIE_TAG = "RGX_MOUTHPIECE"
 SEED = {"area_tag": "RiverthrowVillageSquare",
         "area_resref": "riverthrowvillag",
@@ -88,11 +94,18 @@ def build_dialog_reply(object_id, reply_index, entry_index, flag=0):
     """(20,3): OBJECTID + DWORD reply_index + BYTE flag + DWORD
     entry_index + trailing zero byte (pass 17: the trailing byte
     is structural; the 13-byte form is silently dropped)."""
+    for name, value, hi in (("object_id", object_id, 0xFFFFFFFF),
+                            ("reply_index", reply_index, 0xFFFFFFFF),
+                            ("entry_index", entry_index, 0xFFFFFFFF),
+                            ("flag", flag, 0xFF)):
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or not 0 <= value <= hi:
+            raise ValueError("%s out of range: %r" % (name, value))
     return build_message(0x14, 0x03,
-                         struct.pack("<I", object_id & 0xFFFFFFFF)
-                         + struct.pack("<I", reply_index & 0xFFFFFFFF)
-                         + bytes([flag & 0xFF])
-                         + struct.pack("<I", entry_index & 0xFFFFFFFF)
+                         struct.pack("<I", object_id)
+                         + struct.pack("<I", reply_index)
+                         + bytes([flag])
+                         + struct.pack("<I", entry_index)
                          + b"\x00")
 
 
@@ -100,11 +113,12 @@ def dialog_20_2_overhang(body):
     """Overhang bytes of a (20,2) message past its declared span:
     B = 3 leading + 2 header BOOLs + 1 locstring BOOL per visible
     reply; frag_bytes = ceil(B / 8); overhang = frag_bytes - 1.
-    Returns 0 when the body does not parse (no claim then)."""
+    Returns None when the body does not parse: a malformed (20,2)
+    is inconclusive, never zero overhang (#451)."""
     try:
         _ei, replies, _gated, _tail = parse_dialog_replies_frame(body)
     except Exception:
-        return 0
+        return None
     b = 5 + len(replies)
     return (b + 7) // 8 - 1
 
@@ -112,20 +126,35 @@ def dialog_20_2_overhang(body):
 def physical_walk(payload):
     """Re-walk a frame payload stepping (20,2) messages by their
     physical span (declared + overhang) instead of the declared
-    span. Returns (message list, end position)."""
+    span. Returns (message list, end position, inconclusive count):
+    an unparseable (20,2) or a span stepping past the payload end
+    counts as inconclusive instead of silently agreeing (#451)."""
     out = []
     pos, n = 0, len(payload)
-    while pos + 7 <= n:
+    inconclusive = 0
+    while pos < n:
+        if pos + 7 > n:
+            inconclusive += 1
+            break
         mlen = int.from_bytes(payload[pos + 3:pos + 7], "little")
         if mlen < 6 or pos + 1 + mlen > n:
+            inconclusive += 1
             break
         maj, mino = payload[pos + 1], payload[pos + 2]
         total = 1 + mlen
         if (maj, mino) == (20, 2):
-            total += dialog_20_2_overhang(payload[pos + 7:pos + total])
+            overhang = dialog_20_2_overhang(
+                payload[pos + 7:pos + total])
+            if overhang is None:
+                inconclusive += 1
+            else:
+                total += overhang
+        if pos + total > n:
+            inconclusive += 1
+            break
         out.append((pos, payload[pos], maj, mino, total))
         pos += total
-    return out, pos
+    return out, pos, inconclusive
 
 
 class FrameSession(PlayerSession):
@@ -144,9 +173,10 @@ class FrameSession(PlayerSession):
         now = time.time()
         msgs = list(_walk_messages(payload))
         consumed = sum(t for _o, _d, _m, _n, t in msgs)
-        phys, phys_end = physical_walk(payload)
-        diverges = ([(m, n) for _o, _d, m, n, _t in msgs]
-                    != [(m, n) for _o, _d, m, n, _t in phys])
+        phys, phys_end, phys_inconclusive = physical_walk(payload)
+        # Divergence over full (offset, dir, major, minor, span)
+        # tuples and consumed end, not kinds alone (#451).
+        diverges = (list(msgs) != phys or consumed != phys_end)
         frame = {
             "at": now, "payload_len": len(payload),
             "messages": [[o, d, m, n, t] for o, d, m, n, t in msgs],
@@ -154,11 +184,14 @@ class FrameSession(PlayerSession):
             "physical_messages": [[o, d, m, n, t]
                                   for o, d, m, n, t in phys],
             "physical_consumed": phys_end,
+            "physical_inconclusive": phys_inconclusive,
             "diverges": diverges,
         }
-        # Keep full payload bytes only for frames where the two
-        # walks disagree (the verification frame, if it exists).
-        if diverges:
+        # Keep full payload bytes for divergent frames and for every
+        # (20,2) frame: a false-negative divergence must not discard
+        # the verification bytes (#451).
+        if diverges or any((m, n) == (20, 2)
+                           for _o, _d, m, n, _t in msgs):
             frame["payload_hex"] = payload.hex()
         self.frames.append(frame)
         for off, d, maj, mino, total in msgs:
@@ -182,39 +215,66 @@ def log(msg):
         pass
 
 
+def _connect_db():
+    if not os.path.exists(DB):
+        raise RuntimeError("probe DB does not exist: %s" % DB)
+    return sqlite3.connect(DB)
+
+
 def read_row():
-    con = sqlite3.connect(DB)
-    row = con.execute(
-        "SELECT area_tag, area_resref, x, y, z, facing"
-        " FROM arc1_player_location WHERE account = 'taptest3'").fetchone()
-    con.close()
+    con = _connect_db()
+    try:
+        row = con.execute(
+            "SELECT area_tag, area_resref, x, y, z, facing"
+            " FROM arc1_player_location"
+            " WHERE account = 'taptest3'").fetchone()
+    finally:
+        con.close()
+    if row is None:
+        raise RuntimeError("no arc1_player_location row for taptest3")
     return {"area_tag": row[0], "area_resref": row[1], "x": row[2],
             "y": row[3], "z": row[4], "facing": row[5]}
 
 
 def write_row(r):
-    con = sqlite3.connect(DB)
-    con.execute(
-        "UPDATE arc1_player_location SET area_tag = ?, area_resref = ?,"
-        " x = ?, y = ?, z = ?, facing = ? WHERE account = 'taptest3'",
-        (r["area_tag"], r["area_resref"], r["x"], r["y"], r["z"],
-         r["facing"]))
-    con.commit()
-    con.close()
+    con = _connect_db()
+    try:
+        cur = con.execute(
+            "UPDATE arc1_player_location SET area_tag = ?,"
+            " area_resref = ?, x = ?, y = ?, z = ?, facing = ?"
+            " WHERE account = 'taptest3'",
+            (r["area_tag"], r["area_resref"], r["x"], r["y"], r["z"],
+             r["facing"]))
+        if cur.rowcount != 1:
+            raise RuntimeError(
+                "seed/restore updated %d rows, expected 1"
+                % cur.rowcount)
+        con.commit()
+    finally:
+        con.close()
 
 
 def quest_counts():
-    con = sqlite3.connect(DB)
-    total = con.execute(
-        "SELECT COUNT(*) FROM arc1_quest_state").fetchone()[0]
-    mine = con.execute(
-        "SELECT COUNT(*) FROM arc1_quest_state"
-        " WHERE account = 'taptest3'").fetchone()[0]
-    con.close()
-    return total, mine
+    """Per-row snapshot, not counts: net-zero quest mutations must
+    not read as unchanged (#451)."""
+    con = _connect_db()
+    try:
+        total = con.execute(
+            "SELECT COUNT(*) FROM arc1_quest_state").fetchone()[0]
+        mine = con.execute(
+            "SELECT * FROM arc1_quest_state"
+            " WHERE account = 'taptest3' ORDER BY 1, 2, 3").fetchall()
+    finally:
+        con.close()
+    return total, tuple(mine)
 
 
 def connect_a():
+    password = os.environ.get("NWN_PROBE_PASSWORD")
+    if not password:
+        raise RuntimeError(
+            "NWN_PROBE_PASSWORD not set; refusing to connect with a "
+            "hardcoded credential")
     cdkey = load_cdkey_token(
         "/home/saskia/nwn-dm-mcp-runtime/botwork/playbot3/cdkey.ini")
     with open("/home/saskia/nwn-dm-mcp-runtime/flood_frames.txt") as f:
@@ -222,12 +282,15 @@ def connect_a():
     for attempt in range(6):
         s = FrameSession()
         try:
-            st = s.connect("127.0.0.1", 51220, "taptest3", "N6DCP6YA",
+            st = s.connect("127.0.0.1", 51220, "taptest3", password,
                            "", cdkey, flood, in_world_timeout=45.0,
                            character="legalplayer3")
         except SessionError as e:
             log("connect A attempt %d refused: %s"
                 % (attempt + 1, str(e)[:80]))
+            if "auth" in str(e).lower() or "password" in str(e).lower():
+                raise RuntimeError("connect A auth refused; not "
+                                   "retrying: %s" % str(e)[:80])
             time.sleep(25)
             continue
         log("connect A attempt %d: %s %s"
@@ -263,8 +326,13 @@ def dialog_frames_since(a, mark_census):
 
 
 def parse_dialog_pair(frames20):
-    entry_fr = next((fr for fr in frames20 if fr["minor"] == 1), None)
-    replies_fr = next((fr for fr in frames20 if fr["minor"] == 2), None)
+    entries = [fr for fr in frames20 if fr["minor"] == 1]
+    replies_list = [fr for fr in frames20 if fr["minor"] == 2]
+    if len(entries) > 1 or len(replies_list) > 1:
+        # Entry/replies from different nodes must not pair (#451).
+        return None
+    entry_fr = entries[0] if entries else None
+    replies_fr = replies_list[0] if replies_list else None
     if not entry_fr and not replies_fr:
         return None
     out = {}
@@ -296,7 +364,8 @@ def select_reply(a, celie_oid, position, entry_index, watch=10.0):
     frames20 = []
     while time.time() < deadline:
         frames20 = dialog_frames_since(a, mark_census)
-        if len(frames20) >= 2:
+        if any(fr["minor"] == 1 for fr in frames20) and \
+                any(fr["minor"] == 2 for fr in frames20):
             break
         time.sleep(0.2)
     kinds = {"%d,%d" % k: v - mark_kinds.get(k, 0)
@@ -320,8 +389,16 @@ def select_reply(a, celie_oid, position, entry_index, watch=10.0):
 
 
 def dump(result):
-    with open(OUT, "w") as f:
-        json.dump(result, f, indent=1, default=str)
+    """Atomic, unique witness file; unserializable evidence fails
+    loudly instead of being masked by default=str (#451)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base, ext = os.path.splitext(OUT)
+    path = "%s-%s%s" % (base, stamp, ext or ".json")
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(result, f, indent=1)
+    os.replace(tmp, path)
+    return path
 
 
 def analyze_frames(frames):
@@ -357,69 +434,101 @@ def analyze_frames(frames):
 
 
 def main():
+    """Exit codes (#451): 0 = verdict (b), every (20,2) last-in-frame
+    in a complete drive; 1 = verdict (a), mid-frame (20,2) or walk
+    divergence found; 2 = inconclusive/failure on any leg, including
+    an unverified seed restore. No path exits 0 by falling through."""
     result = {"phase": "celie_walk_caveat_0735", "legs": {}}
     orig = read_row()
     log("original taptest3 row: %s" % orig)
     result["original_row"] = orig
     q_before = quest_counts()
-    log("arc1_quest_state before: total=%d taptest3=%d" % q_before)
-    result["quest_before"] = q_before
+    log("arc1_quest_state before: total=%d taptest3_rows=%d"
+        % (q_before[0], len(q_before[1])))
+    result["quest_before"] = [q_before[0], [list(r) for r in q_before[1]]]
     q = BridgeQueue(DB)
     insp_id = q.enqueue("inspect", target_tag=CELIE_TAG)
     q.close()
-    write_row(SEED)
-    log("seeded taptest3 saved location -> Célie standoff %s" % (SEED,))
-    a = connect_a()
-    t_inworld = time.time()
+    code = 2
+    a = None
+    seeded = False
     try:
-        wait_stream(a)
+        write_row(SEED)
+        seeded = True
+        log("seeded taptest3 saved location -> Celie standoff %s"
+            % (SEED,))
+        a = connect_a()
+        t_inworld = time.time()
+        if wait_stream(a) <= 0:
+            log("object stream never populated -- inconclusive")
+            result["verdict"] = "inconclusive: empty object stream"
+            dump(result)
+            return 2
         time.sleep(3)
         q = BridgeQueue(DB)
         row = q.row(insp_id)
         q.close()
         log("inspect row: %s" % row)
-        mm = re.search(r"oid:([0-9a-fA-F]+)", (row or {}).get("result") or "")
+        # Identity-bound oid: status done, the done: inspect shape,
+        # and tag=CELIE_TAG in the same result; range-checked.
+        mm = None
+        if row and row.get("status") == "done":
+            mm = re.search(
+                r"done: inspect type=\S+ oid:([0-9a-fA-F]{1,8})"
+                r" tag=" + re.escape(CELIE_TAG) + r"(?=\s|$)",
+                row.get("result") or "")
         if not mm:
-            log("inspect did NOT resolve -- no Dialog, verdict is the inspect")
+            log("inspect did NOT resolve identity-bound -- no Dialog")
             result["legs"]["inspect"] = {"row": row, "celie_oid": None}
+            result["verdict"] = "inconclusive: inspect unresolved"
             dump(result)
-            return
+            return 2
         celie_oid = int(mm.group(1), 16)
-        log("Célie oid: 0x%08x" % celie_oid)
+        if not 0 < celie_oid <= 0xFFFFFFFF:
+            log("inspect oid out of range: %r" % mm.group(1))
+            result["verdict"] = "inconclusive: oid out of range"
+            dump(result)
+            return 2
+        log("Celie oid: 0x%08x" % celie_oid)
         result["celie_oid"] = celie_oid
 
         age = time.time() - t_inworld
         if age < 20:
             time.sleep(20 - age)
-        log("A settled (age %.0f s), 1 m from Célie"
-            % (time.time() - t_inworld))
+        log("A settled (age %.0f s); seed area %s (position not "
+            "independently verified)" % (time.time() - t_inworld,
+                                         SEED["area_tag"]))
 
-        # --- open the dialog
         mark_frames = len(a.frames)
         w = a.dialog_witnessed(celie_oid, timeout=60.0)
-        log("dialog_witnessed on Célie (60 s window): opened=%s frames=%d"
-            % (w["opened"], len(w["frames"])))
+        log("dialog_witnessed on Celie (60 s window): opened=%s "
+            "frames=%d" % (w["opened"], len(w["frames"])))
         result["legs"]["open"] = w
         result["legs"]["open_frames"] = a.frames[mark_frames:]
         dump(result)
         if not w["opened"]:
             log("DIALOG DID NOT OPEN -- talk legs cannot run")
-            return
+            result["verdict"] = "inconclusive: dialog did not open"
+            dump(result)
+            return 2
         root = parse_dialog_pair(
             [fr for fr in w["frames"] if fr["major"] == 20])
         if root is None or root.get("entry_index") is None:
             log("no (20,2) at open -- cannot drive replies")
-            return
+            result["verdict"] = "inconclusive: no (20,2) at open"
+            dump(result)
+            return 2
         cur_entry = root["entry_index"]
-        log("root replies match .dlg order: %s"
-            % ([t for _, t in (root.get("replies") or [])] == ROOT_REPLIES))
+        root_match = ([t for _, t in (root.get("replies") or [])]
+                      == ROOT_REPLIES)
+        log("root replies match .dlg order: %s" % root_match)
         result["legs"]["open_parsed"] = root
         dump(result)
+        if not root_match:
+            result["verdict"] = "inconclusive: root replies mismatch"
+            dump(result)
+            return 2
 
-        # --- drive: bag -> hub -> livestock -> hub -> charms -> hub
-        #     -> silver -> hub -> exit. Full indices (pass 18):
-        #     bag 0, livestock 2, charms 3, silver 4, exit 6;
-        #     hub-return 0 at every topic entry.
         drive = [(0, 1, "bag"), (0, 7, "bag-hub"),
                  (2, 2, "livestock"), (0, 7, "livestock-hub"),
                  (3, 3, "charms"), (0, 7, "charms-hub"),
@@ -446,33 +555,43 @@ def main():
                    step["replies_match"]))
             result["legs"][leg] = step
             dump(result)
-            if not step["advanced"]:
-                log("%s did NOT advance -- stopping the drive" % leg)
-                return
-            cur_entry = node.get("entry_index")
+            # Mismatch gates the drive, not just the log (#451).
+            if not step["advanced"] or not step["entry_match"] \
+                    or not step["text_match"] \
+                    or not step["replies_match"] \
+                    or node.get("entry_index") is None:
+                log("%s mismatch/non-advance -- stopping the drive" % leg)
+                result["verdict"] = ("inconclusive: %s mismatch" % leg)
+                dump(result)
+                return 2
+            cur_entry = node["entry_index"]
 
-        # --- exit: full index 6 at the hub. A close draws NO new
-        # (20,1)/(20,2); the (9,12) echo is the acceptance signal.
         exit_step = select_reply(a, celie_oid, 6, cur_entry, watch=10.0)
         exit_step["leg"] = "exit"
         exit_step["exit_accepted"] = (
             exit_step.get("nine_twelve", 0) >= 1
-            and not exit_step.get("advanced"))
+            and not exit_step.get("advanced")
+            and not exit_step.get("frames"))
         log("exit: (9,12) frames=%d closed=%s dialog frames=%d"
             % (exit_step.get("nine_twelve", 0),
                exit_step["exit_accepted"], len(exit_step["frames"])))
         result["legs"]["exit"] = exit_step
         dump(result)
+        if not exit_step["exit_accepted"]:
+            result["verdict"] = "inconclusive: exit not accepted"
+            dump(result)
+            return 2
 
         q_after = quest_counts()
-        log("arc1_quest_state after: total=%d taptest3=%d" % q_after)
-        result["quest_after"] = q_after
+        log("arc1_quest_state after: total=%d taptest3_rows=%d"
+            % (q_after[0], len(q_after[1])))
+        result["quest_after"] = [q_after[0],
+                                 [list(r) for r in q_after[1]]]
         result["quest_unchanged"] = (q_after == q_before)
         loc = read_row()
         log("DB location after probe: %s" % (loc,))
         result["db_location"] = loc
 
-        # --- the verdict: per-frame analysis over the whole session
         analysis = analyze_frames(a.frames)
         log("FRAME ANALYSIS: %d frames, %d (20,2)s, %d last-in-frame, "
             "%d mid-frame, divergent frames %s"
@@ -484,27 +603,49 @@ def main():
             % (analysis["trailing_after_last_20_2"],))
         result["frame_analysis"] = analysis
         result["all_frames"] = a.frames
+        inconclusive_frames = sum(
+            fr.get("physical_inconclusive", 0) for fr in a.frames)
+        result["physical_inconclusive_frames"] = inconclusive_frames
+        if analysis["20_2_mid_frame"] or analysis["divergent_frames"]:
+            result["verdict"] = "a: producing flow / divergence found"
+            code = 1
+        elif not analysis["frames_with_20_2"] or inconclusive_frames \
+                or not result["quest_unchanged"]:
+            result["verdict"] = ("inconclusive: no (20,2) witnessed, "
+                                 "unparseable frames, or quest state "
+                                 "changed")
+            code = 2
+        else:
+            result["verdict"] = "b: every (20,2) last-in-frame"
+            code = 0
         dump(result)
+        return code
     finally:
-        try:
-            a.disconnect()
-        except Exception as e:
-            log("disconnect failed: %s" % e)
-        time.sleep(2)
-        write_row(orig)
-        # The server exit-save can land after our restore and
-        # overwrite it (01:35 lesson) -- re-read and re-apply.
-        time.sleep(8)
-        now = read_row()
-        if now != orig:
-            log("restore raced by exit-save (%s) -- re-applying" % (now,))
-            write_row(orig)
+        if a is not None:
+            try:
+                a.disconnect()
+            except Exception as e:
+                log("disconnect failed: %s" % e)
             time.sleep(2)
+        if seeded:
+            # Restore covers connect failure too: this finally starts
+            # at seeding, not after connect_a returns (#451).
+            write_row(orig)
+            time.sleep(8)
             now = read_row()
-        log("taptest3 saved location restored -> %s (verified %s)"
-            % (orig, now == orig))
-    log("DONE")
+            if now != orig:
+                log("restore raced by exit-save (%s) -- re-applying"
+                    % (now,))
+                write_row(orig)
+                time.sleep(2)
+                now = read_row()
+            log("taptest3 saved location restored -> %s (verified %s)"
+                % (orig, now == orig))
+            if now != orig:
+                raise RuntimeError(
+                    "seed restore unverified: %r != %r" % (now, orig))
+        log("DONE")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
