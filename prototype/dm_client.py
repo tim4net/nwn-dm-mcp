@@ -46,7 +46,9 @@ broadcast in cleartext polls); it is taken from --public-id /
 NWN_PUBLIC_ID.
 """
 import argparse
+import configparser
 import hashlib
+import math
 import os
 import re
 import socket
@@ -66,6 +68,54 @@ BUILD_REVISION = 37
 BUILD_POSTFIX = 17
 BUILD_GITHASH = b"26c6e573"
 BNCS_CONN_BYTE = 0x20  # connection-record byte at BNCS[6] (DM)
+
+
+class ProtocolRefusal(ValueError):
+    """Named, value-free refusal for malformed/unbound input."""
+
+
+def _require(cond, reason):
+    if not cond:
+        raise ProtocolRefusal(reason)
+
+
+def _byte_len_field(value, name):
+    raw = value.encode() if isinstance(value, str) else bytes(value)
+    _require(0 < len(raw) <= 255, name + " length out of range")
+    return bytes([len(raw)]) + raw
+
+
+def validate_public_id(public_id):
+    _require(isinstance(public_id, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", public_id or "") is not None,
+             "public_id charset invalid")
+    return public_id
+
+
+class AckTracker:
+    """Contiguous ack for data frames only, wrap-safe, bounded seen."""
+    def __init__(self, window=4096):
+        self.last_ack = 0xFFFF
+        self.seen = set()
+        self.window = window
+    def observe(self, frame_id, ftype):
+        if ftype not in (0x0A, 0x4A):
+            return self.last_ack
+        fid = frame_id & 0xFFFF
+        # prune ids far behind last_ack (wrap-aware distance)
+        if len(self.seen) > self.window:
+            self.seen = {x for x in self.seen if ((x - self.last_ack) & 0xFFFF) < self.window}
+        if fid in self.seen:
+            return self.last_ack
+        self.seen.add(fid)
+        expect = 0 if self.last_ack == 0xFFFF else (self.last_ack + 1) & 0xFFFF
+        # advance through any buffered contiguous ids; gap stalls but
+        # later arrival of missing id resumes (no permanent freeze)
+        while expect in self.seen:
+            self.last_ack = expect
+            self.seen.discard(expect)
+            expect = (self.last_ack + 1) & 0xFFFF
+        return self.last_ack
+
 
 
 def md5hex(s: str) -> str:
@@ -96,6 +146,12 @@ def bnvs_strings(cdkey: str, public_id: str, password: str,
     s1 = public_id + md5hex(cdkey + ch2)
     s2 = GCNR("", ch3)
     s3 = md5hex(password + ch1)"""
+    validate_public_id(public_id)
+    _require(isinstance(challenges, (list, tuple)) and len(challenges) == 3,
+             "BNCR challenge count invalid")
+    for ch in challenges:
+        _require(isinstance(ch, str) and re.fullmatch(r"[0-9a-f]{32}", ch) is not None,
+                 "BNCR challenge shape invalid")
     ch1, ch2, ch3 = challenges
     s1 = public_id + md5hex(cdkey + ch2)
     s2 = community_name_response("", ch3)
@@ -104,15 +160,25 @@ def bnvs_strings(cdkey: str, public_id: str, password: str,
 
 
 def load_cdkey_token(ini_path: str) -> str:
-    """Extract the CD key exactly as stored in cdkey.ini (the first
-    long alnum/dash token) - the form the client hashes with.
-    The value is never printed."""
-    with open(ini_path) as f:
-        text = f.read()
-    m = re.search(r"[A-Za-z0-9][A-Za-z0-9\- ]{7,}", text)
-    if not m:
-        raise SystemExit("no CD key token found in cdkey.ini")
-    return m.group(0).strip()
+    """Extract [CDKEY] Key1 (41-char stored form); never printed."""
+    parser = configparser.ConfigParser(interpolation=None, strict=True)
+    try:
+        with open(ini_path, encoding="utf-8-sig") as f:
+            parser.read_file(f)
+    except Exception:
+        raise ProtocolRefusal("cdkey.ini unreadable or malformed") from None
+    candidates = []
+    for section in parser.sections():
+        if section.strip().lower() != "cdkey":
+            continue
+        for key, value in parser.items(section):
+            if key.strip().lower() == "key1":
+                candidates.append(value.strip())
+    _require(len(candidates) == 1, "cdkey.ini [CDKEY] Key1 missing or ambiguous")
+    token = candidates[0]
+    _require(re.fullmatch(r"[A-Za-z0-9]{5}(?:-[A-Za-z0-9]{5}){6}", token) is not None,
+             "cdkey token shape invalid")
+    return token
 
 
 # ---------------------------------------------------------------- BN messages
@@ -120,6 +186,9 @@ def load_cdkey_token(ini_path: str) -> str:
 def build_bncs(account: str, public_id: str, udp_port: int,
                client_random: int) -> bytes:
     """Assemble a fresh BNCS (layout per SendBNCSMessage)."""
+    validate_public_id(public_id)
+    _require(isinstance(udp_port, int) and 0 <= udp_port <= 65535, "udp_port out of range")
+    _require(isinstance(client_random, int) and 0 <= client_random <= 0xFFFFFFFF, "client_random out of range")
     psi = platform_specific_identifier()
     out = bytearray()
     out += b"BNCS"
@@ -129,23 +198,30 @@ def build_bncs(account: str, public_id: str, udp_port: int,
     out += struct.pack("<H", 3)                 # [11:13]
     out += b"\x00"                              # [13]
     out += struct.pack("<I", client_random)     # [14:18]
-    out += bytes([len(account)]) + account.encode()
-    out += bytes([len(public_id)]) + public_id.encode()
+    out += _byte_len_field(account, "account")
+    out += _byte_len_field(public_id, "public_id")
     out += b"\x00"                              # DM string (empty)
     out += bytes([PLATFORM_ID])
-    out += bytes([len(psi)]) + psi.encode()
+    out += _byte_len_field(psi, "psi")
     out += struct.pack("<I", BUILD_REVISION)
-    out += bytes([len(BUILD_GITHASH)]) + BUILD_GITHASH
+    out += _byte_len_field(BUILD_GITHASH, "githash")
     out += struct.pack("<I", BUILD_POSTFIX)
     return bytes(out)
 
 
 def parse_bncr(packet: bytes) -> list:
-    """BNCR carries the server's challenges as 32-char hex strings."""
-    return [m.decode() for m in re.findall(rb"[0-9a-f]{32}", packet)]
+    """BNCR challenges: exactly three standalone 32-char lowercase hex
+    tokens (not substrings of longer hex runs). Refuse otherwise."""
+    _require(isinstance(packet, (bytes, bytearray)) and packet[:4] == b"BNCR", "BNCR header invalid")
+    found = [m.decode() for m in re.findall(rb"(?<![0-9a-fA-F])[0-9a-f]{32}(?![0-9a-fA-F])", bytes(packet))]
+    _require(len(found) == 3, "BNCR challenge count invalid")
+    return found
 
 
 def build_bnvs(s1: str, s2: str, s3: str) -> bytes:
+    for v in (s1, s2, s3):
+        _require(isinstance(v, str) and v and " " not in v and all(33 <= ord(c) <= 126 for c in v),
+                 "BNVS field invalid")
     return (b"BNVS" + b"\x50\x01\x28" + s1.encode() + b" "
             + s2.encode() + b" " + s3.encode())
 
@@ -157,7 +233,7 @@ def parse_bnvr(packet: bytes):
         return ("rejected", packet[5])
     if len(packet) == 21 and packet[4] == 0x41:
         return ("success", None)
-    return ("unknown", packet.hex())
+    return ("unknown", None)
 
 
 # ---------------------------------------------------------------- frame layer
@@ -188,6 +264,12 @@ def build_frame(frame_id: int, ack: int, ftype: int,
     """Build one 0x4D frame. DATA frames (0x0A login phase, 0x4A
     in-world) carry [8:10]=00 01, [10]=0, [11]=first message
     length; control frames (0x10) are 12 bytes, all-zero tail."""
+    _require(isinstance(frame_id, int) and 0 <= frame_id <= 0xFFFF, "frame_id out of range")
+    _require(isinstance(ack, int) and 0 <= ack <= 0xFFFF, "ack out of range")
+    _require(isinstance(ftype, int) and 0 <= ftype <= 255, "ftype out of range")
+    _require(isinstance(payload, (bytes, bytearray)), "payload type invalid")
+    if ftype != 0x10:
+        _require(len(payload) <= 255, "frame payload too large; split required")
     out = bytearray(b"\x4d\x00\x00")
     out += struct.pack(">H", frame_id & 0xFFFF)
     out += struct.pack(">H", ack & 0xFFFF)
@@ -196,7 +278,7 @@ def build_frame(frame_id: int, ack: int, ftype: int,
         out += b"\x00\x00\x00\x00"
     else:
         out += b"\x00\x01\x00"
-        out += bytes([len(payload) if len(payload) < 256 else 255])
+        out += bytes([len(payload)])
         out += payload
     cks = frame_checksum(bytes(out))
     out[1] = (cks >> 8) & 0xFF
@@ -205,13 +287,18 @@ def build_frame(frame_id: int, ack: int, ftype: int,
 
 
 def parse_frame(buf: bytes) -> dict:
+    _require(isinstance(buf, (bytes, bytearray)) and len(buf) >= 12,
+             "frame too short")
+    _require(buf[0] == 0x4D, "frame magic invalid")
+    _require(frame_checksum(bytes(buf))
+             == int.from_bytes(buf[1:3], "big"),
+             "frame checksum invalid")
     return {
-        "checksum_ok": len(buf) >= 3
-        and frame_checksum(buf) == int.from_bytes(buf[1:3], "big"),
+        "checksum_ok": True,
         "frame_id": int.from_bytes(buf[3:5], "big"),
         "ack": int.from_bytes(buf[5:7], "big"),
         "type": buf[7],
-        "payload": buf[12:],
+        "payload": bytes(buf[12:]),
     }
 
 
@@ -221,6 +308,7 @@ def build_message(major: int, minor: int, body: bytes) -> bytes:
     byte] + body. (Settings-sync and server messages use this
     form; CNWCMessage::SendPlayerToServerMessage products do NOT -
     see build_chat.)"""
+    _require(all(isinstance(x, int) and 0 <= x <= 255 for x in (major, minor)), "message major/minor out of range")
     return (b"p" + bytes([major, minor])
             + struct.pack("<I", 2 + 4 + len(body)) + body)
 
@@ -233,6 +321,8 @@ def build_chat(major: int, minor: int, text: str,
     text). NO total-length field - the receiver parses by the
     (major, minor) schema. Verified against the buffer arithmetic
     in SendPlayerToServerChat_* (buffer = textlen + 4 of body)."""
+    _require(all(isinstance(x, int) and 0 <= x <= 255 for x in (major, minor)), "chat major/minor out of range")
+    _require(isinstance(text, str), "chat text type invalid")
     t = text.encode()
     body = (struct.pack("<I", len(t)) + t) if inner_len else t
     return b"p" + bytes([major, minor]) + body
@@ -263,8 +353,22 @@ class NWNSession:
         self.sock.sendto(data, self.addr)
 
     def _recv(self) -> bytes:
-        data, _ = self.sock.recvfrom(65535)
+        data, addr = self.sock.recvfrom(65535)
+        # bind to configured server; resolve host once for comparison
+        expected = getattr(self, "_resolved_addr", None)
+        if expected is None:
+            try:
+                expected = (socket.gethostbyname(self.addr[0]), self.addr[1])
+            except Exception:
+                expected = self.addr
+            self._resolved_addr = expected
+        _require(addr == expected, "datagram source mismatch")
         return data
+    def close(self):
+        try:
+            self.sock.close()
+        except Exception:
+            pass
 
     def probe_bnes(self) -> bytes:
         self._send(b"BNES\xca\xa0" + b"\x00" * 12)
@@ -272,35 +376,68 @@ class NWNSession:
 
     def handshake(self):
         """BNK1..BNK4 with a fresh random static keypair, NULL PSK."""
+        _require(self.kx is None and self.session_id is None, "handshake already done")
         pk, sk = hydrogen.keygen()
         self.kx = XXClient(pk, sk, psk=None)
         self._send(b"BNK1" + self.kx.packet1())
         resp = self._recv()
-        assert resp[:4] == b"BNK2" and len(resp) == 84, resp[:8]
+        _require(resp[:4] == b"BNK2" and len(resp) == 84, "BNK2 shape invalid")
         packet3 = self.kx.finish(resp[4:])
         self._send(b"BNK3" + packet3)
         resp = self._recv()
-        assert resp[:4] == b"BNK4" and len(resp) == 8, resp[:8]
+        _require(resp[:4] == b"BNK4" and len(resp) == 8, "BNK4 shape invalid")
         self.session_id = resp[4:8]
         return self.kx.session
 
     def send_plaintext(self, plain: bytes):
+        _require(self.kx is not None and self.session_id is not None, "session not established")
         tx = self.kx.session[1]
         cipher = secretbox_encrypt(plain, 0, PLAYER_CTX, tx)
         self._send(b"\x49" + self.session_id + cipher)
 
     def recv_plaintext(self, timeout: float = None) -> bytes:
+        _require(self.kx is not None and self.session_id is not None, "session not established")
+        old = self.sock.gettimeout()
         if timeout is not None:
             self.sock.settimeout(timeout)
-        data = self._recv()
-        assert data[0] == 0x49 and data[1:5] == self.session_id
+        try:
+            data = self._recv()
+        finally:
+            if timeout is not None:
+                self.sock.settimeout(old)
+        _require(len(data) >= 5 and data[0] == 0x49 and data[1:5] == self.session_id,
+                 "session frame header invalid")
         rx = self.kx.session[0]
         return secretbox_decrypt(data[5:], 0, PLAYER_CTX, rx)
 
 
+
+def validate_hold(hold):
+    _require(isinstance(hold,(int,float)) and math.isfinite(hold) and hold>=0, "hold invalid")
+    return float(hold)
+
+def load_flood_frames(path):
+    frames=[]
+    with open(path) as f:
+        for ln in f:
+            ln=ln.strip()
+            if not ln: continue
+            try: fr=bytes.fromhex(ln)
+            except Exception: raise ProtocolRefusal("flood frame hex invalid") from None
+            parse_frame(fr)  # length/magic/checksum gate
+            frames.append(fr)
+    _require(frames, "flood file empty")
+    return frames
+
+def is_chat_witness(payload, text):
+    """Bound witness: server P-frame carrying exact chat text."""
+    return isinstance(payload,(bytes,bytearray)) and payload[:1]==b"P" and text.encode() in bytes(payload)
+
 # ---------------------------------------------------------------- gate run
 
 def run_gate(args) -> int:
+    validate_hold(args.hold); validate_public_id(args.public_id)
+    flood_frames = load_flood_frames(args.flood) if args.flood else None
     with open(os.path.expanduser(args.pass_file)) as f:
         password = f.read().strip()
     cdkey = load_cdkey_token(os.path.expanduser(args.cdkey_ini))
@@ -318,29 +455,29 @@ def run_gate(args) -> int:
     sess.send_plaintext(bncs)
     bncr = sess.recv_plaintext()
     if bncr[:4] != b"BNCR" or len(bncr) < 40:
-        print(f"unexpected login reply ({len(bncr)} B): "
-              f"{bncr.hex()}")
-        return 1
+        print(f"unexpected login reply ({len(bncr)} B); values not printed")
+        sess.close(); return 1
     challenges = parse_bncr(bncr)
     print(f"BNCR received ({len(bncr)} B), {len(challenges)} "
           f"challenges (values not printed)")
-    assert len(challenges) == 3, challenges
     s1, s2, s3 = bnvs_strings(cdkey, args.public_id, password,
                               challenges)
     sess.send_plaintext(build_bnvs(s1, s2, s3))
     print("BNVS sent (responses computed locally)")
 
     bnvr = sess.recv_plaintext()
-    assert bnvr[:4] == b"BNVR", bnvr[:4]
+    _require(bnvr[:4] == b"BNVR", "BNVR header invalid")
     verdict, code = parse_bnvr(bnvr)
     print(f"BNVR: {verdict}" + (f" code {code}" if code else ""))
     if verdict != "success":
-        return 1
+        sess.close(); return 1
 
     # ---- framed phase ----
     next_id = 0
-    last_ack = 0xFFFF       # last contiguous server frame id
-    seen_server_ids = set()
+    tracker = AckTracker()
+    last_ack = tracker.last_ack
+    chat_frame_ids = []
+    delivery_witness = None
     in_world_at = None
     chat_sent_at = None
     start = time.time()
@@ -348,26 +485,24 @@ def run_gate(args) -> int:
 
     def send_data(ftype, payload, first_len=None):
         nonlocal next_id, last_send
-        frame = build_frame(next_id, last_ack, ftype, payload)
+        fid = next_id
+        frame = build_frame(fid, tracker.last_ack, ftype, payload)
         sess.send_plaintext(frame)
         next_id = (next_id + 1) & 0xFFFF
         last_send = time.time()
+        return fid
 
     def send_control():
         nonlocal last_send
-        sess.send_plaintext(build_frame(0, last_ack, 0x10))
+        sess.send_plaintext(build_frame(0, tracker.last_ack, 0x10))
         last_send = time.time()
 
-    if args.flood:
-        with open(args.flood) as f:
-            flood = [bytes.fromhex(ln.strip()) for ln in f
-                     if ln.strip()]
-        for fr_bytes in flood:
+    if flood_frames is not None:
+        for fr_bytes in flood_frames:
             sess.send_plaintext(fr_bytes)
             time.sleep(0.01)
-        next_id = len(flood)
-        print(f"replayed {len(flood)} captured frames (3 tiny "
-              f"requests + settings flood)")
+        next_id = len(flood_frames) & 0xFFFF
+        print(f"replayed {len(flood_frames)} validated captured frames")
     else:
         for tiny in (b"p\x01\x00", b"p\x11\x01", b"p\x31\x01"):
             send_data(0x0A, tiny)
@@ -392,7 +527,7 @@ def run_gate(args) -> int:
                                                  inner_len=False)),
                 ]
                 for name, msg in variants:
-                    send_data(0x4A, msg)
+                    chat_frame_ids.append(send_data(0x4A, msg))
                     print(f"chat variant sent: {name}")
                     time.sleep(3)
                 chat_sent_at = time.time()
@@ -400,45 +535,46 @@ def run_gate(args) -> int:
                 body = struct.pack("<I", 13) + b"gateF dm test"
                 msg = (b"p\x09\x0e"
                        + struct.pack("<I", len(body)) + body)
-                send_data(0x4A, msg)
+                chat_frame_ids.append(send_data(0x4A, msg))
                 print("chat variant sent: F dm len=bodylen")
                 time.sleep(3)
                 body = struct.pack("<I", 15) + b"gateF talk test"
                 msg = (b"p\x09\x01"
                        + struct.pack("<I", len(body)) + body)
-                send_data(0x4A, msg)
+                chat_frame_ids.append(send_data(0x4A, msg))
                 print("chat variant sent: F talk len=bodylen")
                 chat_sent_at = time.time()
             else:
-                send_data(0x4A, build_dm_chat(args.chat_text))
+                chat_frame_ids.append(send_data(0x4A, build_dm_chat(args.chat_text)))
                 chat_sent_at = now
                 print(f"chat sent at +{now - start:.1f}s: "
                       f"{args.chat_text!r}")
-        if chat_sent_at and now - chat_sent_at >= 8:
-            print(f"gate complete: held "
-                  f"{now - in_world_at:.1f}s in-world, chat sent")
-            return 0
+        if chat_sent_at and delivery_witness:
+            print(f"gate complete: held {now - in_world_at:.1f}s in-world, delivery witness {delivery_witness}")
+            sess.close(); return 0
+        if chat_sent_at and now - chat_sent_at >= 15:
+            print("gate FAIL: no delivery witness for chat frame", file=sys.stderr)
+            sess.close(); return 1
         if now - last_send >= 1.5:
             send_control()
         try:
             plain = sess.recv_plaintext(timeout=0.5)
         except socket.timeout:
             continue
-        except AssertionError:
+        except ProtocolRefusal:
             continue
         if not plain or plain[0] != 0x4D:
             continue
-        fr = parse_frame(plain)
+        try:
+            fr = parse_frame(plain)
+        except ProtocolRefusal:
+            continue
         fid = fr["frame_id"]
-        if fr["type"] in (0x0A, 0x4A):
-            print(f"  frame in: type {fr['type']:#x} id {fid} "
-                  f"payload[:9] {fr['payload'][:9].hex()}")
-        if fid not in seen_server_ids:
-            seen_server_ids.add(fid)
-            expect = 0 if last_ack == 0xFFFF else (last_ack + 1) \
-                & 0xFFFF
-            if fid == expect:
-                last_ack = fid
+        tracker.observe(fid, fr["type"])
+        if chat_frame_ids and any(((fr["ack"] - fid) & 0xFFFF) < 32768 for fid in chat_frame_ids):
+            delivery_witness = "server ack of chat frame"
+        if chat_sent_at and is_chat_witness(fr["payload"], args.chat_text):
+            delivery_witness = "server echo of chat text"
         payload = fr["payload"]
         if fr["type"] in (0x0A, 0x4A) and payload[:1] == b"P":
             if payload[1:3] == b"\x31\x03" and not in_world_at:
@@ -450,7 +586,7 @@ def run_gate(args) -> int:
         if fr["type"] == 0x10:
             send_control()
     print("gate timed out before completion", file=sys.stderr)
-    return 1
+    sess.close(); return 1
 
 
 # ---------------------------------------------------------------- pair test
@@ -464,13 +600,14 @@ def _login(sess, account, public_id, cdkey, password):
                                    sess.local_port, client_random))
     bncr = sess.recv_plaintext()
     if bncr[:4] != b"BNCR" or len(bncr) < 40:
-        print(f"[{account}] unexpected BNCR reply "
-              f"({len(bncr)} B): {bncr.hex()}")
+        print(f"[{account}] unexpected BNCR reply ({len(bncr)} B); values not printed")
         return False
     challenges = parse_bncr(bncr)
     s1, s2, s3 = bnvs_strings(cdkey, public_id, password, challenges)
     sess.send_plaintext(build_bnvs(s1, s2, s3))
     bnvr = sess.recv_plaintext()
+    if bnvr[:4] != b"BNVR":
+        return False
     verdict, code = parse_bnvr(bnvr)
     print(f"[{account}] BNVR: {verdict}"
           + (f" code {code}" if code else ""))
@@ -493,39 +630,40 @@ def run_pair_test(args) -> int:
     with open(os.path.expanduser(args.pass_file)) as f:
         password = f.read().strip()
     real_key = load_cdkey_token(os.path.expanduser(args.cdkey_ini))
-    with open(args.flood) as f:
-        flood_frames = [bytes.fromhex(ln.strip()) for ln in f
-                        if ln.strip()]
+    validate_public_id(args.public_id)
+    flood_frames = load_flood_frames(args.flood)
     fake_key = "WITNESSKEY" + "X" * 31  # 41 chars, fabricated
     state = {"witness_in_world": threading.Event(),
              "talker_in_world": threading.Event(),
              "done": False, "chat_seen": None}
 
     def hold_loop(sess, tag, in_world_evt, on_payload=None):
-        next_ack = {"last": 0xFFFF, "seen": set()}
+        tracker = AckTracker(); errors = 0
         sess.sock.settimeout(0.5)
         last_send = 0.0
         start = time.time()
         while time.time() - start < 55 and not state["done"]:
             now = time.time()
             if now - last_send >= 1.5:
-                sess.send_plaintext(
-                    build_frame(0, next_ack["last"], 0x10))
+                sess.send_plaintext(build_frame(0, tracker.last_ack, 0x10))
                 last_send = now
             try:
                 plain = sess.recv_plaintext(timeout=0.5)
+            except socket.timeout:
+                continue
             except Exception:
+                errors += 1
+                if errors > 20:
+                    print(f"[{tag}] too many receive errors; stopping")
+                    break
                 continue
             if not plain or plain[0] != 0x4D:
                 continue
-            fr = parse_frame(plain)
-            fid = fr["frame_id"]
-            if fid not in next_ack["seen"]:
-                next_ack["seen"].add(fid)
-                expect = 0 if next_ack["last"] == 0xFFFF \
-                    else (next_ack["last"] + 1) & 0xFFFF
-                if fid == expect:
-                    next_ack["last"] = fid
+            try:
+                fr = parse_frame(plain)
+            except ProtocolRefusal:
+                errors += 1; continue
+            tracker.observe(fr["frame_id"], fr["type"])
             payload = fr["payload"]
             if fr["type"] in (0x0A, 0x4A) and payload:
                 if payload[:3] == b"P\x31\x03":
@@ -535,9 +673,9 @@ def run_pair_test(args) -> int:
                     on_payload(payload)
 
     def witness_payload(payload):
-        if b"gatewitness" in payload:
-            state["chat_seen"] = payload
-            print(f"[witness] CHAT DELIVERED: {payload!r}")
+        if is_chat_witness(payload, "gatewitness dm chat check"):
+            state["chat_seen"] = True
+            print("[witness] CHAT DELIVERED (bound P-frame exact-text witness)")
 
     def witness():
         sess = NWNSession(args.host, args.port)
@@ -546,9 +684,11 @@ def run_pair_test(args) -> int:
             print("[witness] login failed (key auth is real)")
             state["done"] = True
             return
-        _flood(sess, flood_frames)
-        hold_loop(sess, "witness", state["witness_in_world"],
-                  witness_payload)
+        try:
+            _flood(sess, flood_frames)
+            hold_loop(sess, "witness", state["witness_in_world"], witness_payload)
+        finally:
+            sess.close()
         print("[witness] exiting")
 
     def talker():
@@ -560,8 +700,7 @@ def run_pair_test(args) -> int:
         _flood(sess, flood_frames)
         # talker needs its own mini hold until both are in-world
         sess.sock.settimeout(0.5)
-        last_ack = 0xFFFF
-        seen = set()
+        tracker = AckTracker(); errors = 0
         last_send = 0.0
         start = time.time()
         sent = False
@@ -570,39 +709,45 @@ def run_pair_test(args) -> int:
             if not sent and state["witness_in_world"].is_set() \
                     and state["talker_in_world"].is_set():
                 sess.send_plaintext(build_frame(
-                    72, last_ack, 0x4A,
+                    len(flood_frames) & 0xFFFF, tracker.last_ack, 0x4A,
                     build_dm_chat("gatewitness dm chat check")))
                 print("[talker] DM chat sent")
                 sent = True
                 time.sleep(6)
                 break
             if now - last_send >= 1.5:
-                sess.send_plaintext(build_frame(0, last_ack, 0x10))
+                sess.send_plaintext(build_frame(0, tracker.last_ack, 0x10))
                 last_send = now
             try:
                 plain = sess.recv_plaintext(timeout=0.5)
+            except socket.timeout:
+                continue
             except Exception:
+                errors += 1
+                if errors > 20: break
                 continue
             if not plain or plain[0] != 0x4D:
                 continue
-            fr = parse_frame(plain)
-            fid = fr["frame_id"]
-            if fid not in seen:
-                seen.add(fid)
-                expect = 0 if last_ack == 0xFFFF \
-                    else (last_ack + 1) & 0xFFFF
-                if fid == expect:
-                    last_ack = fid
+            try:
+                fr = parse_frame(plain)
+            except ProtocolRefusal:
+                errors += 1; continue
+            tracker.observe(fr["frame_id"], fr["type"])
             if fr["payload"][:3] == b"P\x31\x03":
                 state["talker_in_world"].set()
                 print("[talker] in-world")
+        sess.close()
         state["done"] = True
 
     wt = threading.Thread(target=witness, daemon=True)
     wt.start()
     time.sleep(2)
     talker()
-    wt.join(timeout=20)
+    state["done"] = True
+    wt.join(timeout=60)
+    if wt.is_alive():
+        print("PAIR TEST FAIL: witness thread did not exit")
+        return 1
     if state["chat_seen"]:
         print("PAIR TEST PASS: witness received the DM chat")
         return 0
@@ -647,7 +792,8 @@ def main():
                     help="legacy spike mode: file with hex of a "
                          "captured BNCS packet")
     args = ap.parse_args()
-
+    validate_hold(args.hold)
+    _require(isinstance(args.port,int) and 1 <= args.port <= 65535, "port out of range")
     hydrogen.load()
     if args.pair_test:
         return run_pair_test(args)
@@ -655,8 +801,11 @@ def main():
         return run_gate(args)
 
     sess = NWNSession(args.host, args.port)
-    sess.handshake()
-    print("handshake OK; session id", sess.session_id.hex())
+    try:
+        sess.handshake()
+    except Exception:
+        sess.close(); raise
+    print("handshake complete (session id not printed)")
     if args.replay_bncs:
         with open(args.replay_bncs) as f:
             bncs = bytes.fromhex(f.read().strip())
@@ -665,9 +814,9 @@ def main():
         challenges = parse_bncr(bncr)
         print(f"BNCR received ({len(bncr)} B); {len(challenges)} "
               f"challenges (values not printed)")
-        return 0
+        sess.close(); return 0
     print("handshake-only run complete (use --gate for full login)")
-    return 0
+    sess.close(); return 0
 
 
 if __name__ == "__main__":
