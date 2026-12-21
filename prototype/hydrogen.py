@@ -9,8 +9,10 @@ and loaded-library state instead of a copy that can drift.
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                "..", "src"))
+_SRC = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+if not os.path.isfile(os.path.join(_SRC, "nwn_dm_mcp", "hydrogen.py")):
+    raise ImportError("prototype hydrogen shim: audited src tree not found")
+sys.path.insert(0, _SRC)
 
 from nwn_dm_mcp.hydrogen import (  # noqa: E402,F401
     MAX_SECRETBOX_BYTES,
@@ -23,3 +25,7 @@ from nwn_dm_mcp.hydrogen import (  # noqa: E402,F401
     secretbox_decrypt,
     secretbox_encrypt,
 )
+
+import nwn_dm_mcp.hydrogen as _impl  # noqa: E402
+if os.path.realpath(_impl.__file__) != os.path.join(_SRC, "nwn_dm_mcp", "hydrogen.py"):
+    raise ImportError("prototype hydrogen shim: unexpected implementation path")
