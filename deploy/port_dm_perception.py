@@ -34,9 +34,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -54,18 +64,25 @@ def main():
     vm_server = repo_src("server.py")
 
     # ---- extract verbatim spans from the repo ----
-    dm_tool = extract_before(
-        vm_server, "def tool_dm_perception(args):",
-        "def tool_player_chat(args):", "tool_dm_perception")
+    dm_tool = extract_def(vm_server, "tool_dm_perception")
     table_entry = extract(
         vm_server, '    {\n        "name": "dm_perception",',
         '"handler": tool_dm_perception,\n    },',
         "tool table entry")
+    assert_span_names(dm_tool, {"tool_dm_perception"}, "tool")
+    assert_span_names(table_entry, {"dm_perception"}, "entry")
 
     # ---- server.py ----
     v = xps1_src("server.py")
     for name in ("tool_dm_perception", '"dm_perception"'):
         require_absent(v, name, "server.py")
+    for name in ("CTX", "_tool_chat", "perception_snapshot",
+                 "tool_dm_chat", "tool_inspect"):
+        require_present(
+            v, name, "server.py",
+            "deployed tree must carry the DM session + "
+            "perception_snapshot server_texts base first "
+            "(no port script adds it)")
     v = replace_once(
         v,
         "def tool_dm_chat(args):\n"
@@ -84,6 +101,8 @@ def main():
         '    {\n        "name": "player_connect",',
         "server tool table")
 
+    assert_tool_entry(v, "dm_perception",
+                      "tool_dm_perception")
     write_outputs(out_dir, {"server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_dm_perception.py")
     return 0

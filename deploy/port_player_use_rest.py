@@ -39,9 +39,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -61,10 +71,7 @@ def main():
     vm_server = repo_src("server.py")
 
     # ---- extract verbatim spans from the repo ----
-    rest_builder = extract(
-        vm_protocol, "def build_input_rest() -> bytes:",
-        'return build_message(0x06, 0x0D, b"\\x00")',
-        "build_input_rest")
+    rest_builder = extract_def(vm_protocol, "build_input_rest")
     witness_init = extract(
         vm_session,
         "# Recent (5, 1) UpdateObject records carrying a",
@@ -75,23 +82,39 @@ def main():
         "# Witness events for the interaction verbs:",
         '"oids": oids})',
         "witness block")
-    own_oid = extract_before(
-        vm_session, "    def _own_object_id(self):",
-        "    def perception_snapshot", "_own_object_id")
-    use_witnessed = extract_before(
-        vm_session,
-        "    def use_object_witnessed(self, object_id: int,",
-        "    def change_door_state", "use_object_witnessed")
-    rest_method = extract_before(
-        vm_session, "    def rest(self):",
-        "    def cast_spell(", "rest")
-    use_rest_tools = extract_before(
+    own_oid = extract_def(vm_session, "_own_object_id")
+    use_witnessed = extract_def(vm_session,
+                                "use_object_witnessed")
+    rest_method = extract_def(vm_session, "rest")
+    use_forms = extract(
         vm_server, "#: player_use bit forms:",
-        "def _party_object_id", "use/rest tools")
-    table_entries = extract(
+        '"close_inventory": 0xB0}', "use forms")
+    use_rest_tools = (use_forms + "\n\n\n"
+                      + extract_def(vm_server,
+                                    "tool_player_use")
+                      + "\n\n\n"
+                      + extract_def(vm_server,
+                                    "tool_player_rest"))
+    use_entry = extract(
         vm_server, '    {\n        "name": "player_use",',
+        '"handler": tool_player_use,\n    },',
+        "player_use table entry")
+    rest_entry = extract(
+        vm_server, '    {\n        "name": "player_rest",',
         '"handler": tool_player_rest,\n    },',
-        "tool table entries")
+        "player_rest table entry")
+    table_entries = use_entry + "\n" + rest_entry
+    assert_span_names(rest_builder, {"build_input_rest"},
+                      "builder")
+    assert_span_names(own_oid, {"_own_object_id"}, "own oid")
+    assert_span_names(use_witnessed,
+                      {"use_object_witnessed"}, "witnessed")
+    assert_span_names(rest_method, {"rest"}, "rest method")
+    assert_span_names(use_rest_tools,
+                      {"_USE_FORMS", "tool_player_use",
+                       "tool_player_rest"}, "use/rest tools")
+    assert_span_names(use_entry, {"player_use"}, "use entry")
+    assert_span_names(rest_entry, {"player_rest"}, "rest entry")
 
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
@@ -122,6 +145,12 @@ def main():
     for name in ("use_object_witnessed", "object_update_events",
                  "_own_object_id", "build_input_rest"):
         require_absent(s, name, "session.py")
+    for name in ("build_input_examine",
+                 "build_input_use_object"):
+        require_present(
+            s, name, "session.py",
+            "deployed tree must carry the examine/use base "
+            "first (no port script adds it)")
     s = replace_once(
         s,
         "import os\nimport queue\nimport socket\nimport threading\n",
@@ -207,8 +236,12 @@ def main():
     # ---- server.py ----
     v = xps1_src("server.py")
     for name in ("tool_player_use", "tool_player_rest",
+                 "_USE_FORMS",
                  '"player_use"', '"player_rest"'):
         require_absent(v, name, "server.py")
+    require_present(v, "tool_player_accept", "server.py",
+                    "deployed tree must carry player_accept "
+                    "first (no port script adds it)")
     v = replace_once(
         v,
         "player_chat, player_invite,\n"
@@ -229,6 +262,8 @@ def main():
         + table_entries + "\n]",
         "server tool table")
 
+    assert_tool_entry(v, "player_use", "tool_player_use")
+    assert_tool_entry(v, "player_rest", "tool_player_rest")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_player_use_rest.py")
     return 0

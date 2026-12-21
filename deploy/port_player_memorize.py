@@ -40,9 +40,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -62,26 +72,26 @@ def main():
     vm_server = repo_src("server.py")
 
     # ---- extract verbatim spans from the repo ----
-    mem_builder = extract(
-        vm_protocol, "def build_input_memorize_spell(",
-        'return build_message(0x06, 0x10, body + b"\\x00")',
-        "build_input_memorize_spell")
-    mem_method = extract_before(
-        vm_session, "    def memorize_spell(self, spell_id: int,",
-        "    # ------------------------------------------------------------ movement",
-        "memorize_spell")
-    mem_tool = extract_before(
-        vm_server, "def tool_player_memorize(args):",
-        "def _party_object_id(args):", "tool_player_memorize")
+    mem_builder = extract_def(
+        vm_protocol, "build_input_memorize_spell")
+    mem_method = extract_def(vm_session, "memorize_spell")
+    mem_tool = extract_def(vm_server, "tool_player_memorize")
     table_entry = extract(
         vm_server, '    {\n        "name": "player_memorize",',
         '"handler": tool_player_memorize,\n    },',
         "tool table entry")
+    assert_span_names(mem_builder,
+                      {"build_input_memorize_spell"}, "builder")
+    assert_span_names(mem_method, {"memorize_spell"}, "method")
+    assert_span_names(mem_tool, {"tool_player_memorize"}, "tool")
+    assert_span_names(table_entry, {"player_memorize"}, "entry")
 
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
     for name in ("build_input_memorize_spell",):
         require_absent(p, name, "protocol.py")
+    require_present(p, "build_input_cast_spell", "protocol.py",
+                    "run port_player_cast.py first")
     p = replace_once(
         p,
         'return build_message(0x06, 0x12, body + b"\\x00")\n\n\n'
@@ -96,6 +106,8 @@ def main():
     s = xps1_src("session.py")
     for name in ("memorize_spell", "build_input_memorize_spell"):
         require_absent(s, name, "session.py")
+    require_present(s, "cast_spell", "session.py",
+                    "run port_player_cast.py first")
     s = replace_once(
         s,
         "                       build_input_examine,\n",
@@ -120,6 +132,8 @@ def main():
     v = xps1_src("server.py")
     for name in ("tool_player_memorize", '"player_memorize"'):
         require_absent(v, name, "server.py")
+    require_present(v, "tool_player_cast", "server.py",
+                    "run port_player_cast.py first")
     v = replace_once(
         v,
         "                            player_rest, player_cast\n",
@@ -138,6 +152,8 @@ def main():
         + table_entry + "\n]",
         "server tool table")
 
+    assert_tool_entry(v, "player_memorize",
+                      "tool_player_memorize")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_player_memorize.py")
     return 0

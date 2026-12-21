@@ -39,9 +39,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -64,21 +74,23 @@ def main():
     cast_flags = extract(
         vm_protocol, "#: CastSpell (6, 0x12) flags byte bits (spec).",
         "CAST_FLAG_SPONTANEOUS = 0x04", "cast flags")
-    cast_builder = extract(
-        vm_protocol, "def build_input_cast_spell(",
-        'return build_message(0x06, 0x12, body + b"\\x00")',
-        "build_input_cast_spell")
-    cast_method = extract_before(
-        vm_session, "    def cast_spell(self, spell_id: int,",
-        "    # ------------------------------------------------------------ movement",
-        "cast_spell")
-    cast_tool = extract_before(
-        vm_server, "def tool_player_cast(args):",
-        "def _party_object_id(args):", "tool_player_cast")
+    cast_builder = extract_def(
+        vm_protocol, "build_input_cast_spell")
+    cast_method = extract_def(vm_session, "cast_spell")
+    cast_tool = extract_def(vm_server, "tool_player_cast")
     table_entry = extract(
         vm_server, '    {\n        "name": "player_cast",',
         '"handler": tool_player_cast,\n    },',
         "tool table entry")
+    assert_span_names(cast_flags,
+                      {"CAST_FLAG_HAS_TARGET",
+                       "CAST_FLAG_HAS_POSITION",
+                       "CAST_FLAG_SPONTANEOUS"}, "cast flags")
+    assert_span_names(cast_builder,
+                      {"build_input_cast_spell"}, "builder")
+    assert_span_names(cast_method, {"cast_spell"}, "method")
+    assert_span_names(cast_tool, {"tool_player_cast"}, "tool")
+    assert_span_names(table_entry, {"player_cast"}, "entry")
 
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
@@ -104,6 +116,8 @@ def main():
     s = xps1_src("session.py")
     for name in ("cast_spell", "build_input_cast_spell"):
         require_absent(s, name, "session.py")
+    require_present(s, "build_input_rest", "session.py",
+                    "run port_player_use_rest.py first")
     s = replace_once(
         s,
         "                       build_input_rest,\n",
@@ -126,6 +140,8 @@ def main():
     v = xps1_src("server.py")
     for name in ("tool_player_cast", '"player_cast"'):
         require_absent(v, name, "server.py")
+    require_present(v, "tool_player_rest", "server.py",
+                    "run port_player_use_rest.py first")
     v = replace_once(
         v,
         "player_accept, player_use,\n"
@@ -145,6 +161,7 @@ def main():
         + table_entry + "\n]",
         "server tool table")
 
+    assert_tool_entry(v, "player_cast", "tool_player_cast")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_player_cast.py")
     return 0

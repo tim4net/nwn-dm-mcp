@@ -41,9 +41,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -58,16 +68,14 @@ def main():
     def xps1_src(name):
         return read_text(os.path.join(xps1_dir, name))
 
-    body_len_fn = extract_before(
-        repo_src("protocol.py"),
-        "def playerupdate_body_len(rest: bytes):",
-        "\ndef parse_object_update(payload: bytes):",
-        "playerupdate_body_len")
-    lines_helper = extract_before(
-        repo_src("server.py"),
-        "def _player_update_lines(snap):",
-        "\n_REPOSITORY_TAG_LABELS = {",
-        "_player_update_lines")
+    body_len_fn = extract_def(repo_src("protocol.py"),
+                              "playerupdate_body_len")
+    lines_helper = extract_def(repo_src("server.py"),
+                               "_player_update_lines")
+    assert_span_names(body_len_fn, {"playerupdate_body_len"},
+                      "body_len fn")
+    assert_span_names(lines_helper, {"_player_update_lines"},
+                      "lines helper")
 
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
@@ -128,6 +136,10 @@ def main():
     for name in ("object_stream_player_update_samples",
                  "player_update_rest_samples"):
         require_absent(s, name, "session.py")
+    require_present(
+        s, "object_stream_unparsed_samples", "session.py",
+        "run the unparsed-tail witness port first "
+        "(its samples deque is the anchor)")
     s = replace_n(
         s,
         "        self.object_stream_unparsed_samples = "
@@ -220,6 +232,9 @@ def main():
     for name in ("_player_update_lines",
                  "player_update_rest_samples"):
         require_absent(v, name, "server.py")
+    require_present(
+        v, "_unparsed_tail_lines", "server.py",
+        "run the unparsed-tail witness port first")
     v = replace_n(
         v,
         "\n_REPOSITORY_TAG_LABELS = {",
@@ -233,6 +248,8 @@ def main():
         "    lines.extend(_player_update_lines(snap))\n",
         "server perception calls", want=2)
 
+    assert_count(v, "lines.extend(_player_update_lines(snap))",
+                 2, "server perception call sites")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_playerupdate_split.py")
     return 0
