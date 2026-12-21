@@ -247,16 +247,19 @@ def load_state(db):
     if unknown:
         return None, (f"state file has unknown keys "
                       f"{sorted(unknown)} - re-queue")
+    partial = state.get("partial", False)
+    if not isinstance(partial, bool):
+        return None, "state partial flag is not a bool - re-queue"
     ids = state.get("ids")
-    if not isinstance(ids, list) or not ids or any(
+    # A partial queue that failed on the first enqueue lands zero
+    # ids; that state must stay readable so check can report the
+    # partial verdict instead of a schema refusal (#464).
+    if not isinstance(ids, list) or (not ids and not partial) or any(
             isinstance(i, bool) or not isinstance(i, int) or i <= 0
             for i in ids):
         return None, "state ids must be positive ints - re-queue"
     if len(set(ids)) != len(ids):
         return None, "state ids contain duplicates - re-queue"
-    partial = state.get("partial", False)
-    if not isinstance(partial, bool):
-        return None, "state partial flag is not a bool - re-queue"
     row14 = state.get("row14")
     if row14 is None and not partial:
         return None, "state row14 is missing - re-queue"
