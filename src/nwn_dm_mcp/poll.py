@@ -91,10 +91,13 @@ def _identity_field(value, label: str, *, allow_empty: bool) -> bytes:
             f"poll {label} is not encodable as UTF-8") from None
 
 
-def _lp(s: bytes) -> bytes:
+def _lp(s: bytes, label: str = "field") -> bytes:
     if len(s) > 255:
+        # Name the field: an unnamed 255 error left the caller
+        # guessing whether account or public_id was refused
+        # (#468).
         raise ValueError(
-            f"length-prefixed poll field is {len(s)} bytes; "
+            f"poll {label} is {len(s)} bytes; "
             "the one-byte length prefix caps it at 255")
     return bytes([len(s)]) + s
 
@@ -107,9 +110,9 @@ def build_bnxi(account: str, public_id: str) -> bytes:
     out = bytearray()
     out += b"BNXI" + _CLIENT_TAG + b"\x06"
     out += _lp(_identity_field(account, "account",
-                               allow_empty=False))
+                               allow_empty=False), "account")
     out += _lp(_identity_field(public_id, "public_id",
-                               allow_empty=True))
+                               allow_empty=True), "public_id")
     out += b"\x00\x00"          # conn-record tail
     out += b"\x20"              # connection byte (as BNCS[6])
     out += b"\x0b"              # platform id 11
