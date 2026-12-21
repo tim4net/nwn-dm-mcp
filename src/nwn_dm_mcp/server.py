@@ -2946,20 +2946,31 @@ def tool_player_toggle_mode(args):
                 + " / ".join(sorted(_MODE_NAMES))
                 + f" or its integer (got {mode!r})")
         mode = _MODE_NAMES[mode]
-    if isinstance(mode, (bool, float)):
+    if isinstance(mode, (bool, float)) \
+            or not isinstance(mode, int) \
+            or not 0 <= mode <= 12:
         raise ToolError("player_toggle_mode needs "
                         "'mode' (name or integer 0-12); "
-                        f"got {mode!r} - a bool/float mode "
-                        "would silently toggle a "
-                        "different mode (True is stealth)")
-    try:
-        mode = int(mode)
-    except (TypeError, ValueError):
-        raise ToolError("player_toggle_mode needs "
-                        "'mode' (name or integer 0-12)")
+                        f"got {mode!r} - a bool/float/"
+                        "string/out-of-range mode would "
+                        "silently toggle a different mode "
+                        "(True is stealth)")
     oid = args.get("object_id")
     if oid is not None:
         oid = _tail_oid(args, "player_toggle_mode")
+    # Counterspell is the only mode carrying an oid
+    # (#460): refuse the pairing here, before the
+    # session, instead of relying on the builder raise
+    # arriving wrapped as a witness-shaped failure.
+    if mode == 5 and oid is None:
+        raise ToolError(
+            "player_toggle_mode counterspell (mode 5) "
+            "needs 'object_id' (the caster to counter)")
+    if mode != 5 and oid is not None:
+        raise ToolError(
+            "player_toggle_mode only counterspell "
+            "(mode 5) takes 'object_id'; other modes "
+            "are the bare mode byte")
     # timeout=0 is a real request (check once, no
     # wait), not a missing value; a non-numeric,
     # negative, or over-cap (60 s, matching the

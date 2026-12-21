@@ -3614,6 +3614,30 @@ FEAT_IMPROVED_KNOCKDOWN = 17
 FEAT_KNOCKDOWN = 23
 
 
+def _missing_verb_target_oid(object_id, allow_invalid=False):
+    """Target oid for the missing-verbs tail (#460): a
+    targeted lock/unlock/counterspell/skill/feat aimed at
+    the module object (0 or its high-bit alias) or at
+    OBJECT_INVALID ships a message that cannot land and
+    then reads as a silent gated refusal. Refuse both
+    here, as the other targeted input builders do.
+    Ground skill/feat forms pass allow_invalid: both
+    OBJECT_INVALID spellings (-1 and 0x7F000000)
+    canonicalise to OBJECT_INVALID on the wire."""
+    oid = _oid_field('object_id', object_id)
+    if oid in (OBJECT_INVALID, 0xFFFFFFFF):
+        if allow_invalid:
+            return OBJECT_INVALID
+        raise ValueError(
+            "object_id must name a target object, not "
+            f"OBJECT_INVALID, got {object_id!r}")
+    if oid & 0x7FFFFFFF == 0:
+        raise ValueError(
+            "object_id must name a target object, not "
+            f"the module object 0, got {object_id!r}")
+    return oid
+
+
 def build_input_unlock_object(object_id: int) -> bytes:
     """UnlockObject (6, 0x0C): OBJECTID only. Queues
     AddUnlockObjectAction server-side (the creature walks
@@ -3621,7 +3645,7 @@ def build_input_unlock_object(object_id: int) -> bytes:
     Open Lock skill, per the object lock settings).
     Length-fielded with the trailing zero byte."""
     return build_message(0x06, 0x0C,
-                         struct.pack("<I", _oid_field('object_id', object_id))
+                         struct.pack("<I", _missing_verb_target_oid(object_id))
                          + b"\x00")
 
 
@@ -3631,7 +3655,7 @@ def build_input_lock_object(object_id: int) -> bytes:
     lockable and currently unlocked. Length-fielded with
     the trailing zero byte."""
     return build_message(0x06, 0x0E,
-                         struct.pack("<I", _oid_field('object_id', object_id))
+                         struct.pack("<I", _missing_verb_target_oid(object_id))
                          + b"\x00")
 
 
@@ -3652,7 +3676,7 @@ def build_input_toggle_mode(mode: int,
                 "object_id - the handler reads an OBJECTID "
                 "on that branch only")
         body = (bytes([mode])
-                + struct.pack("<I", _oid_field('object_id', object_id)))
+                + struct.pack("<I", _missing_verb_target_oid(object_id)))
     else:
         if object_id is not None:
             raise ValueError(
@@ -3674,7 +3698,7 @@ def build_input_use_feat(feat_id: int, object_id: int,
     message at the underflow gate. Knockdown/disarm are
     feat 23/9 (improved 17/16) on a creature target,
     subfeat 0. Trailing zero byte."""
-    oid = _oid_field('object_id', object_id)
+    oid = _missing_verb_target_oid(object_id, allow_invalid=True)
     # #324: -1 canonicalises to OBJECT_INVALID; a ground
     # feat requires an explicit position (no origin trap).
     invalid = oid in (OBJECT_INVALID, 0xFFFFFFFF)
@@ -3708,7 +3732,8 @@ def build_input_use_skill(skill_id: int, object_id: int,
     required for targeted ones. Trailing zero byte."""
     body = (bytes([_byte_field('skill_id', skill_id),
                    _byte_field('subskill', subskill)])
-            + struct.pack("<I", _oid_field('object_id', object_id))
+            + struct.pack("<I", _missing_verb_target_oid(
+                object_id, allow_invalid=True))
             + struct.pack("<fff",
                           *_vec3_field('position', position)))
     return build_message(0x06, 0x07, body + b"\x00")
