@@ -29,6 +29,12 @@
 # guarded arm with armed N/M verdict, continue guaranteed, safe
 # capped logging, cursor-bounded redacted dumps, dispatch gaps,
 # re-source guard. Check the verdict line before trusting a capture.
+# Hardened for #414: framing-keyed login redaction on every dump
+# path (dispatch included), examine failure in FAILED + its bps
+# registered, setup/continue failures guarded, arm-then-swap
+# re-source with seq/HITS carried and RET bps retired, LOG_MAX
+# clamped with the verdict cap-exempt, dump ptr/asc/minor binding,
+# every dropped dispatch class gap-counted.
 
 import gdb
 import os
@@ -44,6 +50,10 @@ try:
     LOG_MAX = int(os.environ.get("NWN_TAP_LOG_MAX", "67108864"))
 except ValueError:
     LOG_MAX = 67108864
+# Clamp to a sane positive range (#414): zero/negative would cap
+# the log on the first line and swallow the armed verdict, and a
+# huge value removes the disk-fill protection the cap exists for.
+LOG_MAX = max(4096, min(LOG_MAX, 1073741824))
 MAXDUMP = 16384
 DISPATCH_MAJORS = (2, 29, 6)
 _TAP_TAG = "tap_session"
@@ -81,32 +91,30 @@ _log_capped = False
 _log_broken = False
 
 # Re-source guard: the registry lives on the gdb module so sourcing
-# this file twice into one gdb session deletes the prior breakpoint
-# set (and closes its log handle) instead of doubling every line
-# and orphaning the old set beyond pump_off/arm reach.
+# this file twice into one gdb session swaps the prior breakpoint
+# set for the new one instead of doubling every line and orphaning
+# the old set beyond pump_off/arm reach. Arm-then-swap (#414): the
+# prior set is NOT deleted here, before the replacement arms; it is
+# deleted in finish_arm only once the new set has armed something,
+# so a re-source that fails every arm keeps the working tap. HITS
+# and _SEQ carry over so seq numbers never restart inside one
+# capture file and CALL/RET correlation survives the boundary.
 _registry = getattr(gdb, "_tap_family_registry", None)
 if _registry is None:
     _registry = {}
     gdb._tap_family_registry = _registry
-_prior = _registry.pop(_TAP_TAG, None)
+_prior = _registry.get(_TAP_TAG)
 if _prior:
-    for _bp in _prior.get("bps", []):
-        try:
-            _bp.delete()
-        except Exception:
-            pass
-    try:
-        if _prior.get("log") is not log:
-            _prior["log"].close()
-    except Exception:
-        pass
+    _registry.pop(_TAP_TAG, None)
 
 ARMED = []
 FAILED = []
 BPS = []
-HITS = {"dispatch_seen": 0, "dispatch_interesting": 0,
-        "dispatch_gap": 0, "handler": 0}
-_SEQ = [0]
+_RET_BPS = []
+HITS = (_prior.get("hits") if _prior else None) or {
+    "dispatch_seen": 0, "dispatch_interesting": 0,
+    "dispatch_gap": 0, "handler": 0}
+_SEQ = (_prior.get("seq") if _prior else None) or [0]
 
 
 def ts():
@@ -114,17 +122,19 @@ def ts():
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ("%.3f" % (t % 1))[1:] + "Z"
 
 
-def safe_log(msg):
+def safe_log(msg, force=False):
     """Write one log line; NEVER raise. A log failure inside a
     breakpoint stop() would propagate and freeze nwserver at the
     gdb prompt, so every write in this file goes through here.
     Past LOG_MAX bytes the log is capped (named once) instead of
-    filling the disk and then triggering that same path."""
+    filling the disk and then triggering that same path. force=True
+    exempts the armed verdict from the cap (#414): a capped log
+    must never swallow the line that says whether the tap armed."""
     global _log_bytes, _log_capped, _log_broken
-    if _log_capped or _log_broken:
+    if _log_broken or (_log_capped and not force):
         return
     try:
-        if _log_bytes + len(msg) > LOG_MAX:
+        if not force and _log_bytes + len(msg) > LOG_MAX:
             _log_capped = True
             try:
                 log.write("### log-cap reached cap=%d bytes=%d; "
@@ -197,10 +207,56 @@ def finish_arm(name, continue_after=True):
     verdict = "ARMED" if not FAILED and total else "NOT-ARMED"
     safe_log("### %s armed %d/%d failed=%s verdict=%s log_cap=%d %s\n"
              % (name, len(ARMED), total, FAILED, verdict, LOG_MAX,
-                ts()))
-    _registry[_TAP_TAG] = {"bps": list(BPS), "log": log}
+                ts()), force=True)
+    if _prior and not ARMED:
+        # Arm-then-swap (#414): the replacement armed nothing, so
+        # the prior working set stays registered and live instead
+        # of being destroyed by a failed re-source.
+        safe_log("### re-source armed nothing; prior tap set "
+                 "retained (%d bps)\n" % len(_prior.get("bps", [])),
+                 force=True)
+        _registry[_TAP_TAG] = _prior
+    else:
+        if _prior:
+            # Swap: now that the new set armed, delete the prior
+            # set including its pending RetLogger finish bps (they
+            # would otherwise write through the old module state to
+            # a closed log and lose RET lines silently, #414).
+            _retired_ret = 0
+            for _bp in _prior.get("bps", []):
+                try:
+                    _bp.delete()
+                except Exception:
+                    pass
+            for _bp in _prior.get("ret_bps", []):
+                try:
+                    _bp.delete()
+                    _retired_ret += 1
+                except Exception:
+                    pass
+            if _retired_ret:
+                safe_log("### re-source retired %d pending RET "
+                         "breakpoint(s) from prior set\n"
+                         % _retired_ret, force=True)
+            try:
+                if _prior.get("log") is not log:
+                    _prior["log"].close()
+            except Exception:
+                pass
+        # Mutable lists/objects registered by reference so
+        # RetLoggers created after finish_arm are tracked too.
+        _registry[_TAP_TAG] = {"bps": BPS, "ret_bps": _RET_BPS,
+                               "hits": HITS, "seq": _SEQ,
+                               "log": log}
     if continue_after:
-        gdb.execute("continue")
+        try:
+            gdb.execute("continue")
+        except Exception as e:
+            # A continue failure must not propagate out of the
+            # finally block and mask the arm outcome (#414).
+            safe_log("### FAILED continue: %r (inferior may still "
+                     "be stopped; continue manually)\n" % (e,),
+                     force=True)
 
 
 def setup_gdb():
@@ -239,10 +295,13 @@ class ProdBP(gdb.Breakpoint):
             # buffer carries it (p + major + minor), instead of
             # assuming it from which breakpoint fired.
             major_note = "major=unverified-framing"
+            observed_major = None
+            head_unreadable = False
             if blen >= 3 and p > 0x10000:
                 try:
                     head = read_mem(p, 3)
                     if head[0:1] == b"p":
+                        observed_major = head[1]
                         if head[1] == self.tap_major:
                             major_note = "major=0x%02x verified" % head[1]
                         else:
@@ -250,8 +309,16 @@ class ProdBP(gdb.Breakpoint):
                                           "observed=0x%02x minor-buf=0x%02x"
                                           % (self.tap_major, head[1],
                                              head[2]))
+                        # Bind the rdx minor register to the buffer
+                        # minor (#414): the handler line must not
+                        # disagree with the wire silently.
+                        if head[2] != minor:
+                            major_note += (" minor-mismatch reg=0x%02x "
+                                           "buf=0x%02x"
+                                           % (minor, head[2]))
                 except gdb.MemoryError:
                     major_note = "major=unreadable-head"
+                    head_unreadable = True
             safe_log("=== %s handler=%s seq=%d %s minor=0x%02x this=0x%x "
                      "player=0x%x buflen=%d cursor=%d hits=%d\n"
                      % (ts(), self.tap_name, next_seq(), major_note,
@@ -269,11 +336,16 @@ class ProdBP(gdb.Breakpoint):
                 safe_log("  buf-gap bad-buffer-ptr ptr=0x%x; no dump\n"
                          % p)
                 return False
-            if self.tap_major == 0x02 or "login" in self.tap_name:
+            if (self.tap_major == 0x02 or "login" in self.tap_name
+                    or observed_major == 0x02 or head_unreadable):
                 # Login payloads carry credentials; length + framing
-                # only, never the payload bytes.
+                # only, never the payload bytes. Redaction keys on
+                # the OBSERVED framing (#414), not just which
+                # handler fired: login-framed bytes on the input
+                # handler redact too, and an unreadable head cannot
+                # prove the payload is not login, so it redacts.
                 safe_log("  buf@+0x38 ptr=0x%x n=%d redacted=login "
-                         "payload\n" % (p, remaining))
+                         "payload\n" % (p + cur, remaining))
                 return False
             n = min(remaining, MAXDUMP)
             truncated = remaining > MAXDUMP
@@ -292,13 +364,18 @@ class ProdBP(gdb.Breakpoint):
                     safe_log("  buf-gap unreadable ptr=0x%x n=%d\n"
                              % (p + cur, n))
                     return False
+            # Label the dump with the address the bytes actually
+            # start at (p+cur), not the buffer base (#414).
             safe_log("  buf@+0x38 ptr=0x%x n=%d of remaining=%d%s%s "
                      "hex=%s\n"
-                     % (p, len(data), remaining,
+                     % (p + cur, len(data), remaining,
                         " truncated" if truncated else "",
                         " short-read" if short else "",
                         binascii.hexlify(data).decode()))
-            safe_log("  asc@+0x38 %s\n" % asc(data[:512]))
+            safe_log("  asc@+0x38 %s%s\n"
+                     % (asc(data[:512]),
+                        " asc-truncated shown=512 of %d" % len(data)
+                        if len(data) > 512 else ""))
         except Exception as e:
             safe_log("ERR %r\n" % (e,))
         return False
@@ -352,19 +429,35 @@ class DispatchBP(gdb.Breakpoint):
                          % (ts(), seq, a1, ln, buf))
                 return False
             if head[0:1] != b"p":
+                # Every dropped class is gap-counted (#414) so
+                # census absence is never indistinguishable from
+                # dropped traffic; the heartbeat carries the count.
+                HITS["dispatch_gap"] += 1
                 if head[0] in DISPATCH_MAJORS:
-                    HITS["dispatch_gap"] += 1
+                    # Never dump unframed head bytes (#414): an
+                    # unframed login message would land credentials
+                    # in the capture log. First byte only.
                     safe_log("=== %s dispatch-unframed seq=%d "
-                             "a1(rsi)=%d len=%d head=%s; not minted\n"
-                             % (ts(), seq, a1, ln,
-                                binascii.hexlify(head).decode()))
+                             "a1(rsi)=%d len=%d head0=0x%02x "
+                             "redacted=unframed; not minted\n"
+                             % (ts(), seq, a1, ln, head[0]))
                 return False
             if head[1] in DISPATCH_MAJORS:
                 HITS["dispatch_interesting"] += 1
-                safe_log("=== %s dispatch seq=%d a1(rsi)=%d len=%d "
-                         "major=0x%02x minor=0x%02x head=%s\n"
-                         % (ts(), seq, a1, ln, head[1], head[2],
-                            binascii.hexlify(head).decode()))
+                if head[1] == 0x02:
+                    # Login framing: credentials follow the framing
+                    # bytes, so the head hex is redacted (#414).
+                    safe_log("=== %s dispatch seq=%d a1(rsi)=%d "
+                             "len=%d major=0x%02x minor=0x%02x "
+                             "head=redacted-login\n"
+                             % (ts(), seq, a1, ln, head[1], head[2]))
+                else:
+                    safe_log("=== %s dispatch seq=%d a1(rsi)=%d len=%d "
+                             "major=0x%02x minor=0x%02x head=%s\n"
+                             % (ts(), seq, a1, ln, head[1], head[2],
+                                binascii.hexlify(head).decode()))
+            else:
+                HITS["dispatch_gap"] += 1
         except Exception as e:
             safe_log("ERR dispatch %r\n" % (e,))
         return False
@@ -410,7 +503,9 @@ def _arm_ret(label):
     """Set the finish breakpoint; a failure is a named RET-UNBOUND
     line, never silently a missing RET that reads as gate death."""
     try:
-        RetLogger(gdb.newest_frame(), label)
+        # Tracked so a re-source swap retires pending RET bps
+        # instead of orphaning them on the old log handle (#414).
+        _RET_BPS.append(RetLogger(gdb.newest_frame(), label))
     except Exception as e:
         safe_log("=== %s RET-UNBOUND %s finish-bp failed: %r\n"
                  % (ts(), label, e))
@@ -500,8 +595,15 @@ class FeedbackBP(gdb.Breakpoint):
         return False
 
 
-setup_gdb()
 try:
+    # setup_gdb inside the try/finally (#414): a setup failure must
+    # still reach finish_arm so the verdict emits and the inferior
+    # is continued instead of left stopped at the gdb prompt.
+    try:
+        setup_gdb()
+    except Exception as e:
+        FAILED.append("setup_gdb")
+        safe_log("### FAILED setup_gdb: %r\n" % (e,))
     arm(lambda: ProdBP("CNWSMessage::HandlePlayerToServerInputMessage(CNWSPlayer*, unsigned char)", "input", 0x06), "input-handler")
     arm(lambda: ProdBP("CNWSMessage::HandlePlayerToServerLoginMessage(CNWSPlayer*, unsigned char)", "login", 0x02), "login-handler")
     arm(lambda: DispatchBP("CNWSMessage::HandlePlayerToServerMessage(unsigned int, unsigned char*, unsigned int)"), "dispatch")
@@ -517,10 +619,42 @@ try:
         safe_log("### WARNING examine_breakpoints.gdb sourcing: its "
                  "sender breakpoints STOP the server until continued "
                  "via the FIFO\n")
+        # Snapshot the breakpoint list so the examine set can be
+        # registered for the re-source guard (#414): unregistered
+        # stopping breakpoints orphaned by a re-source can still
+        # freeze the server beyond any pump_off reach.
+        _bps_before = []
+        try:
+            _bps_before = list(gdb.breakpoints() or [])
+        except Exception:
+            _bps_before = []
         try:
             gdb.execute("source /home/saskia/nwn-dm-mcp/rig/examine_breakpoints.gdb")
-            safe_log("### examine_breakpoints.gdb sourced\n")
+            _new_bps = []
+            try:
+                _new_bps = [b for b in (gdb.breakpoints() or [])
+                            if b not in _bps_before]
+            except Exception:
+                _new_bps = []
+            if _new_bps:
+                BPS.extend(_new_bps)
+                ARMED.append("examine-breakpoints")
+                safe_log("### examine_breakpoints.gdb sourced, %d "
+                         "breakpoint(s) registered\n" % len(_new_bps))
+            elif hasattr(gdb, "breakpoints"):
+                # Sourced clean but armed nothing: that is a failed
+                # examine session, not an armed one.
+                FAILED.append("examine-breakpoints")
+                safe_log("### FAILED examine source: no breakpoints "
+                         "registered\n")
+            else:
+                ARMED.append("examine-breakpoints")
+                safe_log("### examine_breakpoints.gdb sourced\n")
         except Exception as e:
+            # Examine failure goes into FAILED (#414) so the verdict
+            # cannot read ARMED for a session missing the requested
+            # stopping breakpoints.
+            FAILED.append("examine-breakpoints")
             safe_log("### FAILED examine source: %r\n" % (e,))
     else:
         safe_log("### examine_breakpoints.gdb skipped "
