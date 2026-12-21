@@ -31,9 +31,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -48,11 +58,10 @@ def main():
     def xps1_src(name):
         return read_text(os.path.join(xps1_dir, name))
 
-    add_fn = extract_before(
-        repo_src("protocol.py"),
-        "def _bundled_add_records(bundled: bytes):",
-        "\ndef parse_object_update(payload: bytes):",
-        "_bundled_add_records")
+    add_fn = extract_def(repo_src("protocol.py"),
+                         "_bundled_add_records")
+    assert_span_names(add_fn, {"_bundled_add_records"},
+                      "add fn")
 
     p = xps1_src("protocol.py")
     require_absent(p, "_bundled_add_records", "protocol.py")
@@ -118,7 +127,7 @@ def main():
         "session bundled_add entry")
 
     v = xps1_src("server.py")
-    require_absent(v, "o.get(\"name\")", "server.py")
+    require_no_call(v, "o", "get", "name", "server.py")
     v = replace_n(
         v,
         "            label = names.get(o[\"object_id\"])\n",
@@ -126,6 +135,8 @@ def main():
         "or o.get(\"name\")\n",
         "server label fallback", want=2)
 
+    assert_count(v, 'or o.get("name")', 2,
+                 "server label fallback sites")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_bundled_add.py")
     return 0

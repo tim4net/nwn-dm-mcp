@@ -20,11 +20,26 @@ import os
 import shutil
 import sys
 import tempfile
+import textwrap
 import tokenize
+
+# Scripts check this exact value before importing helpers
+# (#417 class 7): a mixed-generation deploy directory
+# refuses by name instead of running older guard
+# semantics than the script docstring promises.
+PORTLIB_VERSION = "417-1"
 
 
 def fail(msg):
     raise SystemExit("port refused: " + msg)
+
+
+def check_portlib_version(expected):
+    if PORTLIB_VERSION != expected:
+        fail("_portlib version mismatch: script wants "
+             + expected + ", library is "
+             + PORTLIB_VERSION
+             + "; copy deploy/ as one generation")
 
 
 def parse_port_args(prog, argv=None):
@@ -145,6 +160,144 @@ def extract_before(text, start, end_marker, name):
     return span
 
 
+def _segment(text, node):
+    lines = text.splitlines(keepends=True)
+    start = node.lineno
+    for d in getattr(node, "decorator_list", []):
+        start = min(start, d.lineno)
+    return "".join(lines[start - 1:node.end_lineno]).rstrip("\n")
+
+
+def extract_def(text, name, label=None):
+    """Exactly one named def, AST-bounded (#417 class 1):
+    neighbours added between section markers never ride
+    along, unlike banner-bounded extract_before spans."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        fail("extract " + (label or name)
+             + ": source does not parse: " + str(e))
+    hits = [n for n in ast.walk(tree)
+            if isinstance(n, (ast.FunctionDef,
+                              ast.AsyncFunctionDef))
+            and n.name == name]
+    if len(hits) != 1:
+        fail("extract " + (label or name) + ": def " + name
+             + " occurs " + str(len(hits))
+             + " times, want 1")
+    span = _segment(text, hits[0])
+    _EXTRACTED.append((label or name, span, text))
+    return span
+
+
+def extract_assign(text, name, label=None):
+    """Exactly one top-level assignment of name, AST-bounded."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        fail("extract " + (label or name)
+             + ": source does not parse: " + str(e))
+    hits = []
+    for node in tree.body:
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        if any(isinstance(t, ast.Name) and t.id == name
+               for t in targets):
+            hits.append(node)
+    if len(hits) != 1:
+        fail("extract " + (label or name) + ": assignment "
+             + name + " occurs " + str(len(hits))
+             + " times, want 1")
+    span = _segment(text, hits[0])
+    _EXTRACTED.append((label or name, span, text))
+    return span
+
+
+def assert_span_names(span, expected, name):
+    """Span defines exactly the scope names (#417 1/6)."""
+    try:
+        tree = ast.parse(textwrap.dedent(span))
+    except SyntaxError as e:
+        fail("span " + name + " does not parse: " + str(e))
+    got = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef,
+                             ast.AsyncFunctionDef,
+                             ast.ClassDef)):
+            got.add(node.name)
+        elif isinstance(node, ast.Assign):
+            for t in node.targets:
+                for n in ast.walk(t):
+                    if isinstance(n, ast.Name):
+                        got.add(n.id)
+                    elif isinstance(n, ast.Attribute):
+                        got.add(n.attr)
+        elif isinstance(node, ast.AnnAssign) \
+                and isinstance(node.target, ast.Name):
+            got.add(node.target.id)
+        elif isinstance(node, ast.Expr):
+            for n in ast.walk(node):
+                if isinstance(n, ast.Dict):
+                    for k, v in zip(n.keys, n.values):
+                        if (isinstance(k, ast.Constant)
+                                and k.value == "name"
+                                and isinstance(v, ast.Constant)
+                                and isinstance(v.value, str)):
+                            got.add(v.value)
+    if got != set(expected):
+        fail("span " + name + " defines "
+             + (", ".join(sorted(got)) or "nothing")
+             + ", want exactly "
+             + ", ".join(sorted(expected)))
+
+
+def assert_count(text, marker, want, name):
+    got = len(code_occurrences(text, marker))
+    if got != want:
+        fail(name + ": " + repr(marker) + " occurs "
+             + str(got) + " times in code, want "
+             + str(want))
+
+
+def assert_tool_entry(text, tool, handler):
+    """Exactly one table entry for tool, wired to a handler
+    that exists in the same file (#417 class 6)."""
+    for marker in ('"name": "' + tool + '"',
+                   '"handler": ' + handler + ","):
+        got = len(code_occurrences(text, marker))
+        if got != 1:
+            fail("tool entry " + tool + ": " + repr(marker)
+                 + " occurs " + str(got)
+                 + " times, want 1")
+    if handler not in _defined_names(text):
+        fail("tool entry " + tool + ": handler " + handler
+             + " is not defined in the same file")
+
+
+def require_no_call(text, obj, method, arg, where):
+    """AST guard for obj.method(arg) in any spelling, where a
+    substring guard is evaded by respacing (#417 class 5)."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == method
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == obj
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == arg):
+            fail(where + " already contains " + obj + "."
+                 + method + "(" + repr(arg)
+                 + ") (double port refused)")
+
+
 def replace_n(text, old, new, name, want=1):
     hits = code_occurrences(text, old)
     if len(hits) != want:
@@ -241,8 +394,21 @@ def require_absent(text, name, where):
 
 def require_present(text, name, where, hint=""):
     n = _normalize(name)
-    ok = (n in _defined_names(text)) if n.isidentifier() \
-        else bool(code_occurrences(text, name))
+    if n.isidentifier():
+        ok = n in _defined_names(text)
+        if not ok:
+            try:
+                tree = ast.parse(text)
+            except SyntaxError:
+                tree = None
+            if tree is not None:
+                ok = any(
+                    (isinstance(x, ast.Attribute)
+                     and x.attr == n)
+                    or (isinstance(x, ast.Name) and x.id == n)
+                    for x in ast.walk(tree))
+    else:
+        ok = bool(code_occurrences(text, name))
     if not ok:
         fail(where + " lacks prerequisite " + n
              + ((": " + hint) if hint else ""))

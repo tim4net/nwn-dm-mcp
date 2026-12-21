@@ -41,9 +41,19 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from _portlib import (extract, extract_before, replace_n,
-                      replace_once, parse_port_args,
-                      read_text, require_absent,
+import _portlib as _pl
+if getattr(_pl, "PORTLIB_VERSION", None) != "417-1":
+    raise SystemExit(
+        "port refused: _portlib version mismatch: script "
+        "wants 417-1, library is "
+        + str(getattr(_pl, "PORTLIB_VERSION", "missing"))
+        + "; copy deploy/ as one generation")
+from _portlib import (assert_count, assert_span_names,
+                      assert_tool_entry, extract,
+                      extract_assign, extract_before,
+                      extract_def, replace_n, replace_once,
+                      parse_port_args, read_text,
+                      require_absent, require_no_call,
                       require_present, write_outputs)
 
 def main():
@@ -63,24 +73,41 @@ def main():
     vm_server = repo_src("server.py")
 
     # ---- extract verbatim spans from the repo ----
-    feedback_block = extract(
-        vm_protocol,
-        "# Feedback ids observed in the ctrl2 census, named from",
-        "    return out",
-        "feedback block")
+    # AST-bounded pieces, not the old banner-to-first-return
+    # span (stale marker at HEAD, and it truncated
+    # parse_feedback_message at its first return).
+    feedback_block = "\n\n\n".join([
+        extract_assign(vm_protocol, "FEEDBACK_NAMES"),
+        extract_assign(vm_protocol,
+                       "PICKPOCKET_PREDICTED_FEEDBACK"),
+        extract_assign(vm_protocol, "FEEDBACK_EMPTY_IDS"),
+        extract_def(vm_protocol, "_feedback_text"),
+        extract_def(vm_protocol, "parse_feedback_message")])
     texts_loop = extract(
         vm_session,
-        "        texts = []\n",
+        "        texts = []\n"
+        "        for e in server_texts:\n",
         "            texts.append(entry)",
         "snapshot texts loop")
-    helper = extract_before(
-        vm_server, "def _server_text_line(t):",
-        "def tool_dm_chat(args):", "server text helper")
+    helper = extract_def(vm_server, "_server_text_line")
+    assert_span_names(
+        feedback_block,
+        {"FEEDBACK_NAMES", "PICKPOCKET_PREDICTED_FEEDBACK",
+         "FEEDBACK_EMPTY_IDS", "_feedback_text",
+         "parse_feedback_message"}, "feedback block")
+    assert_span_names(helper, {"_server_text_line"}, "helper")
 
     # ---- protocol.py ----
     p = xps1_src("protocol.py")
-    for name in ("FEEDBACK_NAMES", "parse_feedback_message"):
+    for name in ("FEEDBACK_NAMES", "parse_feedback_message",
+                 "PICKPOCKET_PREDICTED_FEEDBACK",
+                 "FEEDBACK_EMPTY_IDS", "_feedback_text"):
         require_absent(p, name, "protocol.py")
+    for name in ("_bytes_like", "_capped_hex"):
+        require_present(
+            p, name, "protocol.py",
+            "sync the protocol byte helpers first "
+            "(no port script adds them)")
     p = replace_once(
         p,
         "    out[\"strings\"] = _scan_exo_strings(body)\n"
@@ -102,6 +129,11 @@ def main():
     s = xps1_src("session.py")
     for name in ("parse_feedback_message", "feedback_id"):
         require_absent(s, name, "session.py")
+    for name in ("server_texts", "server_messages"):
+        require_present(
+            s, name, "session.py",
+            "deployed tree must record (18, 0x0b) server "
+            "texts first (dm_perception base)")
     s = replace_once(
         s,
         "                       parse_character_list, parse_chat_message,\n"
@@ -146,6 +178,8 @@ def main():
         "        f\"Stream: area_loaded_sent=\"\n",
         "server player render")
 
+    assert_count(v, "_server_text_line(t)", 2,
+                 "server render sites")
     write_outputs(out_dir, {"protocol.py": p, "session.py": s, "server.py": v},
                   [xps1_dir, os.path.join(repo, "src", "nwn_dm_mcp")], "port_feedback_witness.py")
     return 0
