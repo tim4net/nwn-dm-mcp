@@ -4374,10 +4374,22 @@ def _dialog_result_parts(res, verb):
 
 
 def _dialog_kinds_txt(res):
+    # Session kinds is a {kind: count} dict (#527):
+    # rendering it as invalid hid the ambient-traffic
+    # census on every honest no-open. Legacy list/tuple
+    # shapes still render; anything else is named.
     kinds = res.get("kinds") if isinstance(res, dict) \
         else None
     if kinds is None:
         return "missing 'kinds' field"
+    if isinstance(kinds, dict):
+        parts = []
+        for kind, count in kinds.items():
+            if not _real_int(count) or count < 0:
+                return "invalid 'kinds' field"
+            parts.append(f"{kind} x{count}")
+        return _dialog_escape_text(
+            ", ".join(parts)) or "none"
     if not isinstance(kinds, (list, tuple)):
         return "invalid 'kinds' field"
     return _dialog_escape_text(
