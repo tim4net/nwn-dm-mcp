@@ -5117,7 +5117,7 @@ def tool_player_invite(args):
     oid = _party_object_id(args, "player_invite")
     try:
         CTX.player.party_invite(oid)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         f"Party invitation queued on the player session "
@@ -5134,7 +5134,7 @@ def tool_player_accept(args):
     oid = _party_object_id(args, "player_accept")
     try:
         CTX.player.party_accept(oid)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         f"Party accept queued on the player session (wire "
@@ -5199,7 +5199,7 @@ def _tool_party_remove(args, verb):
         args, f"player_party_{verb}")
     try:
         CTX.player.party_remove(oid)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         f"Party {verb} queued on the player session "
@@ -5226,7 +5226,7 @@ def tool_player_party_say(args):
             "player_party_say needs a non-empty 'text'")
     try:
         CTX.player.party_say(text)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         "Party chat queued on the player session (wire "
@@ -5340,7 +5340,7 @@ def tool_player_party_transfer(args):
         args, "player_party_transfer")
     try:
         CTX.player.party_transfer(oid)
-    except SessionError as e:
+    except (SessionError, ValueError) as e:
         raise ToolError(str(e))
     return _text(
         f"Party leadership transfer queued on the player "
