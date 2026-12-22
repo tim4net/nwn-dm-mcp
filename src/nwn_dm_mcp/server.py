@@ -8281,7 +8281,19 @@ def run_http(bind: str, port: int) -> int:
                 # Short read at EOF: stream framing is
                 # unproven; close like every sibling
                 # refusal instead of keeping alive (#351).
+                # Refuse rather than parse the prefix
+                # (#485): a peer that declared 999 and
+                # sent a complete ping then closed had
+                # the ping EXECUTE on a body that never
+                # arrived as framed - declared-vs-actual
+                # disagreement is a parse error, same
+                # 400/-32700 shape as the length refusals.
                 self.close_connection = True
+                self._send_json(400, {
+                    "jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32700,
+                              "message": "parse error"}})
+                return
             try:
                 msg = json.loads(
                     raw.decode("utf-8"),
