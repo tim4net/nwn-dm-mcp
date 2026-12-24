@@ -65,31 +65,56 @@ fail_config() {
 # Port: digits only, 1-65535. The old scripts interpolated
 # the raw env value into hand-built JSON, so a bad value
 # corrupted the connect args (or bent them) silently.
+# Length-capped before any arithmetic: a 20-digit value
+# overflowed the test-builtin range comparisons (both
+# errored, the if read false) and was accepted. Leading
+# zeros refused for the port because the identity check
+# compares the Target port as a string.
 case "$SEAT_PORT" in
-  ''|*[!0-9]*)
+  ''|*[!0-9]*|0*|??????*)
     fail_config "invalid $SEAT_PORT_VAR=$SEAT_PORT (want a port number 1-65535)" ;;
 esac
 if [ "$SEAT_PORT" -lt 1 ] || [ "$SEAT_PORT" -gt 65535 ]; then
   fail_config "invalid $SEAT_PORT_VAR=$SEAT_PORT (want a port number 1-65535)"
 fi
-for _pair in "SEAT_CHECK_EVERY $CHECK_EVERY" \
-             "SEAT_RETRY_EVERY $RETRY_EVERY" \
-             "SEAT_CONNECT_SETTLE $CONNECT_SETTLE" \
-             "SEAT_STATUS_TIMEOUT $STATUS_TIMEOUT" \
-             "SEAT_CONNECT_TIMEOUT $CONNECT_TIMEOUT"; do
-  _name="${_pair%% *}"
-  _val="${_pair#* }"
-  case "$_val" in
-    ''|*[!0-9.]*|*.*.*|.)
-      fail_config "invalid $_name=$_val (want seconds, e.g. 60 or 0.5)" ;;
+# Seconds: decimal shape, integer part length-capped, and
+# nonzero unless the caller allows zero. Zero used to pass:
+# SEAT_STATUS_TIMEOUT=0 handed timeout(1) a zero bound,
+# which disables the timeout entirely, and zero check/retry
+# intervals busy-looped.
+valid_seconds() {
+  local val="$1" allow_zero="$2" int_part frac_part
+  case "$val" in
+    ''|*[!0-9.]*|*.*.*|.) return 1 ;;
   esac
+  int_part="${val%%.*}"
+  case "$int_part" in ???????*) return 1 ;; esac
+  if [ "$allow_zero" != "1" ]; then
+    frac_part="${val#*.}"
+    [ "$frac_part" = "$val" ] && frac_part=""
+    case "$int_part$frac_part" in
+      *[!0]*) ;;
+      *) return 1 ;;
+    esac
+  fi
+  return 0
+}
+for _pair in "SEAT_CHECK_EVERY $CHECK_EVERY 0" \
+             "SEAT_RETRY_EVERY $RETRY_EVERY 0" \
+             "SEAT_CONNECT_SETTLE $CONNECT_SETTLE 1" \
+             "SEAT_STATUS_TIMEOUT $STATUS_TIMEOUT 0" \
+             "SEAT_CONNECT_TIMEOUT $CONNECT_TIMEOUT 0"; do
+  set -- $_pair
+  if ! valid_seconds "$2" "$3"; then
+    fail_config "invalid $1=$2 (want seconds, e.g. 60 or 0.5)"
+  fi
 done
 case "$ESCALATE_AFTER" in
-  ''|*[!0-9]*|0)
+  ''|*[!0-9]*|0|00*|??????????*)
     fail_config "invalid SEAT_ESCALATE_AFTER=$ESCALATE_AFTER (want a positive integer)" ;;
 esac
 case "$LOG_MAX_BYTES" in
-  ''|*[!0-9]*|0)
+  ''|*[!0-9]*|0|00*|?????????????*)
     fail_config "invalid SEAT_LOG_MAX_BYTES=$LOG_MAX_BYTES (want a positive integer)" ;;
 esac
 case "$SEAT_STATUS_KIND" in
@@ -165,8 +190,12 @@ fi
 dm_remote_bounded() {
   local bound="$1"
   shift
+  # 9>&- : children must not inherit the singleton lock fd.
+  # An orphaned nap sleep used to hold the flock for up to
+  # CHECK_EVERY after the supervisor exited, refusing the
+  # restart that was supposed to replace it.
   timeout -k 5 "$bound" python3 "$DM_REMOTE" \
-    --config "$SEAT_CONFIG" "$@"
+    --config "$SEAT_CONFIG" "$@" 9>&-
 }
 
 STATUS_CLASS=""
@@ -195,18 +224,33 @@ seat_status() {
   # The old unanchored substring grep read any output
   # mentioning the phase string (echoed args, another seat
   # in a shared config) as in-world.
+  # Kind-specific header (a player seat must not accept a
+  # dm-shaped status or vice versa), CR stripped (CRLF
+  # output used to leave the CR on the target port), and
+  # first matching line wins (a duplicated/trailing line
+  # used to silently replace the real one).
+  if [ "$SEAT_STATUS_KIND" = "player" ]; then
+    _header_prefix="Player session state: "
+  else
+    _header_prefix="Session state: "
+  fi
   while IFS= read -r line; do
+    line="${line%$(printf "\\r")}"
     case "$line" in
-      "Session state: "*" (phase: "*")"|"Player session state: "*" (phase: "*")")
-        state="${line#*state: }"
-        state="${state%% *}"
-        phase="${line##*phase: }"
-        phase="${phase%)}"
+      "$_header_prefix"*" (phase: "*")")
+        if [ -z "$state" ]; then
+          state="${line#*state: }"
+          state="${state%% *}"
+          phase="${line##*phase: }"
+          phase="${phase%)}"
+        fi
         ;;
       "Target: "*" @ "*":"*)
-        account="${line#Target: }"
-        account="${account%% @ *}"
-        tport="${line##*:}"
+        if [ -z "$tport" ]; then
+          account="${line#Target: }"
+          account="${account%% @ *}"
+          tport="${line##*:}"
+        fi
         ;;
     esac
   done < <(printf '%s\n' "$out")
@@ -284,14 +328,22 @@ restart_if_stale() {
   local out rc pid starttime
   out=$(dm_remote_bounded 10 stale-check 2>&1)
   rc=$?
-  if [ "$rc" -ne 3 ]; then
+  # rc 0 = heartbeat fresh, rc 4 = no heartbeat: healthy.
+  # Any other rc (timeout, config error, missing binary)
+  # used to return healthy too, silently disabling the
+  # guard exactly when dm_remote was broken.
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 4 ]; then
     return 0
+  fi
+  if [ "$rc" -ne 3 ]; then
+    log "ERROR stale-check failed rc=$rc: $(printf '%s' "$out" | head -n 1 | cut -c 1-200)"
+    return 2
   fi
   log "driver daemon heartbeat STALE ($out); restarting daemon"
   dm_remote_bounded 10 stop >>"$LOG" 2>&1 || true
   pid=$(awk 'NR==1 {print $1}' "$HEARTBEAT_FILE" 2>/dev/null)
   case "$pid" in
-    ''|*[!0-9]*)
+    ''|*[!0-9]*|0|???????????*)
       log "stale daemon heartbeat names no usable pid; not signalling anything"
       return 0
       ;;
@@ -353,7 +405,7 @@ backoff_seconds() {
 }
 
 nap() {
-  sleep "$1" &
+  sleep "$1" 9>&- &
   wait $! 2>/dev/null
 }
 
@@ -366,13 +418,20 @@ on_term() {
   log "seat supervisor ($SEAT_LABEL) exiting"
   exit 0
 }
-trap on_term TERM INT
+trap on_term TERM INT HUP
 
 log "seat supervisor ($SEAT_LABEL) starting (target port $SEAT_PORT, config $SEAT_CONFIG, expected account ${SEAT_EXPECTED_ACCOUNT:-<unconfigured>})"
 while true; do
-  if ! restart_if_stale; then
-    note_failure "stale-daemon-uncleared" \
-      "stale daemon could not be cleared safely"
+  restart_if_stale
+  _stale_rc=$?
+  if [ "$_stale_rc" -ne 0 ]; then
+    if [ "$_stale_rc" -eq 2 ]; then
+      note_failure "stale-check-error" \
+        "stale-check itself failed; guard cannot verify daemon"
+    else
+      note_failure "stale-daemon-uncleared" \
+        "stale daemon could not be cleared safely"
+    fi
     nap "$(backoff_seconds)"
     continue
   fi
