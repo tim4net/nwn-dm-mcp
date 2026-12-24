@@ -372,9 +372,14 @@ def load_config(path):
     # Keys must be canonical port strings (#297):
     # "05122" / "5122.0" / "spike" never matched a call
     # port and never warned, silently dropping pairing.
+    # Length first (#624): a key with thousands of digits
+    # crashed int() with a bare ValueError (the digit
+    # conversion limit) instead of this DriverError;
+    # canonical ports are at most 5 digits.
     if bridge is not None and (
             not isinstance(bridge, dict)
             or not all(isinstance(k, str)
+                       and len(k) <= 5
                        and k.isdigit()
                        and str(int(k)) == k
                        and 1 <= int(k) <= 65535
