@@ -192,9 +192,16 @@ def _as_bytes(name, data, size=None, max_size=None):
     return bytes(data)
 
 
-def _buf(n, data=None, name="data"):
+_NO_DATA = object()
+
+
+def _buf(n, data=_NO_DATA, name="data"):
+    # Explicit None is a caller value, not "no data": it must refuse
+    # like any other non-bytes input instead of silently becoming a
+    # zero buffer (zero seed / ctx / key / packet). Only the omitted
+    # argument (the empty-msg scratch buffer) skips validation.
     b = ctypes.create_string_buffer(n)
-    if data is not None:
+    if data is not _NO_DATA:
         raw = _as_bytes(name, data, n)
         ctypes.memmove(b, raw, n)
     return b
