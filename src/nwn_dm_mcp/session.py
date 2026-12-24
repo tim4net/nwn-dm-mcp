@@ -4468,6 +4468,28 @@ def _session_target_oid(name, value):
 _BASELINE_UNSET = object()
 
 
+def _examine_record_payload(rec):
+    """Wire payload for one recorded examine reply, or
+    None when the record is malformed (#688): a minor
+    outside byte range or a non-bytes body used to crash
+    examine_witnessed (before the send from history,
+    after it from a fresh arrival) instead of reading
+    as a non-matching record."""
+    if not isinstance(rec, dict):
+        return None
+    minor = rec.get("minor")
+    body = rec.get("body")
+    if isinstance(minor, bool) \
+            or not isinstance(minor, int) \
+            or not 0 <= minor <= 0xFF \
+            or not isinstance(body, (bytes, bytearray,
+                                     memoryview)):
+        return None
+    body = bytes(body)
+    return (b"P\x1b" + bytes([minor])
+            + struct.pack("<I", 6 + len(body)) + body)
+
+
 def _strict_bool(name, value):
     """Strict session bool (#357): truthiness let the
     string "false" lock/accept a trade and open windows."""
@@ -5094,8 +5116,19 @@ class PlayerSession(DMSession):
                         "elapsed_s": round(
                             time.monotonic() - t0, 3)}
             for e in events:
-                mask = e.get("mask") or 0
+                # Malformed event fields never crash the
+                # witness after the verb queued (#688): a
+                # non-int mask reads as no action group, a
+                # non-int decoded target is not a decoded
+                # match, and a non-sequence census is empty.
+                mask = e.get("mask")
+                if isinstance(mask, bool) \
+                        or not isinstance(mask, int):
+                    mask = 0
                 decoded = e.get("action_target_id")
+                if isinstance(decoded, bool) \
+                        or not isinstance(decoded, int):
+                    decoded = None
                 actor = e.get("object_id")
                 if own is not None and actor != own:
                     continue
@@ -5111,10 +5144,16 @@ class PlayerSession(DMSession):
                                 "mask": mask,
                                 "evidence":
                                     "decoded_action_target",
-                                "age_s": round(
-                                    time.time()
-                                    - e.get("received_at",
-                                            time.time()), 1),
+                                "age_s": (
+                                    round(time.time()
+                                          - e["received_at"], 1)
+                                    if isinstance(
+                                        e.get("received_at"),
+                                        (int, float))
+                                    and not isinstance(
+                                        e.get("received_at"),
+                                        bool)
+                                    else None),
                                 "header_hex":
                                     e.get("header_hex"),
                                 "raw_hex": e.get("raw_hex")},
@@ -5127,7 +5166,9 @@ class PlayerSession(DMSession):
                         "actor unbound" if own is None else
                         "decoded target without mask 0x40 "
                         "action group")
-                elif target in e.get("oids", ()):
+                elif isinstance(e.get("oids"),
+                                (list, tuple, set, frozenset)) \
+                        and target in e["oids"]:
                     evidence = (
                         "census fallback under mask 0x40, "
                         "action group undecoded"
@@ -5242,11 +5283,26 @@ class PlayerSession(DMSession):
         timeout = _witness_timeout(timeout)
         packed = _session_target_oid("object_id", object_id)
         if previous_reply is not _BASELINE_UNSET \
-                and previous_reply is not None \
-                and not isinstance(previous_reply, dict):
-            raise SessionError(
-                "previous_reply must be a parsed reply dict "
-                f"or None, got {previous_reply!r}")
+                and previous_reply is not None:
+            # A parsed reply always carries strings as
+            # (offset, text) pairs; a malformed baseline
+            # refuses BEFORE any send instead of crashing
+            # the diff after the frame queued (#688).
+            strings = previous_reply.get("strings") \
+                if isinstance(previous_reply, dict) else None
+            if not isinstance(strings, (list, tuple)) \
+                    or any(
+                        not isinstance(pair, (list, tuple))
+                        or len(pair) != 2
+                        or isinstance(pair[0], bool)
+                        or not isinstance(pair[0], int)
+                        or pair[0] < 0
+                        or not isinstance(pair[1], str)
+                        for pair in strings):
+                raise SessionError(
+                    "previous_reply must be a parsed reply "
+                    "dict or None, got "
+                    f"{previous_reply!r}")
         lock = getattr(self, "_examine_witness_lock", None)
         if lock is None:
             lock = self._examine_witness_lock = threading.Lock()
@@ -5271,14 +5327,9 @@ class PlayerSession(DMSession):
         previous_generation = None
         if previous_reply is _BASELINE_UNSET:
             for rec in reversed(history):
-                if not isinstance(rec, dict) \
-                        or "minor" not in rec \
-                        or "body" not in rec:
+                payload = _examine_record_payload(rec)
+                if payload is None:
                     continue
-                payload = (b"P\x1b" + bytes([rec["minor"]])
-                           + struct.pack(
-                               "<I", 6 + len(rec["body"]))
-                           + rec["body"])
                 parsed = parse_examine_reply(payload)
                 if parsed is not None and parsed.get(
                         "target_oid", 0) & 0x7FFFFFFF == want:
@@ -5323,14 +5374,9 @@ class PlayerSession(DMSession):
                 return result(False, None, 0, None, [], [],
                               reset=True)
             for index, rec in enumerate(fresh):
-                if not isinstance(rec, dict) \
-                        or "minor" not in rec \
-                        or "body" not in rec:
+                payload = _examine_record_payload(rec)
+                if payload is None:
                     continue
-                payload = (b"P\x1b" + bytes([rec["minor"]])
-                           + struct.pack(
-                               "<I", 6 + len(rec["body"]))
-                           + rec["body"])
                 parsed = parse_examine_reply(payload)
                 if parsed is None:
                     continue
