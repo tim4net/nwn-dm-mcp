@@ -23,17 +23,26 @@ Pins:
 Run: python3 tests/test_cast_rest_360_residual.py
 """
 import os
-import queue
 import sys
 import threading
 import time
 
 sys.path.insert(0, os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.realpath(__file__))),
     "src"))
 
 from nwn_dm_mcp import server, session as session_mod  # noqa: E402
 from nwn_dm_mcp.session import PlayerSession, SessionError  # noqa: E402
+
+
+CHECKS = 0
+
+
+def check(cond, msg=""):
+    global CHECKS
+    CHECKS += 1
+    if not cond:
+        raise AssertionError(msg or "check %d failed" % CHECKS)
 
 
 def bare():
@@ -43,11 +52,7 @@ def bare():
 
 
 def queue_empty(s):
-    try:
-        s._raw_queue.get_nowait()
-    except queue.Empty:
-        return True
-    return False
+    return s._raw_queue.qsize() == 0
 
 
 class Stub:
@@ -57,6 +62,7 @@ class Stub:
         self.receipt_seq = 0
         self.error = None
         self.after = None
+        self.calls = []
 
     def _receipt(self):
         if self.error is not None:
@@ -69,15 +75,19 @@ class Stub:
                 "waited_s": 0.0, "age_s": 30.0}
 
     def cast_spell(self, *a, **k):
+        self.calls.append(("cast_spell", a, k))
         return self._receipt()
 
     def cast_spell_like_ability(self, *a, **k):
+        self.calls.append(("cast_spell_like_ability", a, k))
         return self._receipt()
 
     def memorize_spell(self, *a, **k):
+        self.calls.append(("memorize_spell", a, k))
         return self._receipt()
 
     def unmemorize_spell(self, *a, **k):
+        self.calls.append(("unmemorize_spell", a, k))
         return self._receipt()
 
     def rest(self):
@@ -109,12 +119,22 @@ def main():
         t0 = time.time()
         try:
             s.cast_spell(0x42, 200)
-        except ValueError:
-            pass
+        except ValueError as e:
+            check(str(e) != "", "invalid cast message empty")
         else:
             raise AssertionError("invalid cast accepted")
-        assert time.time() - t0 < 0.2, time.time() - t0
-        assert queue_empty(s)
+        check(time.time() - t0 < 0.2, time.time() - t0)
+        check(queue_empty(s))
+        # Invalid SLA likewise refused before settle.
+        t0 = time.time()
+        try:
+            s.cast_spell_like_ability(1, caster_level=256)
+        except ValueError as e:
+            check(str(e) != "", "invalid SLA message empty")
+        else:
+            raise AssertionError("invalid SLA accepted")
+        check(time.time() - t0 < 0.2, time.time() - t0)
+        check(queue_empty(s))
 
         # Future anchor: capped, measured wait.
         s = bare()
@@ -126,11 +146,12 @@ def main():
         t0 = time.time()
         th.start()
         th.join(3.0)
-        assert not th.is_alive(), "future anchor parked cast"
-        assert time.time() - t0 < 1.5
-        assert out["waited_s"] <= 0.5, out
-        assert out["queued"] is True and "generation" in out
-        assert "server_text_seq" in out and "queued_at" in out
+        check(not th.is_alive(), "future anchor parked cast")
+        check(time.time() - t0 < 1.5)
+        check(0.3 <= out["waited_s"] <= 0.5, out)
+        check(out["age_s"] < 0, out)
+        check(out["queued"] is True and "generation" in out)
+        check("server_text_seq" in out and "queued_at" in out)
 
         # Disconnect during settle: nothing queued.
         s = bare()
@@ -147,16 +168,15 @@ def main():
         time.sleep(0.1)
         s.state = "disconnected"
         th.join(3.0)
-        assert errs and "settle" in errs[0], errs
-        assert queue_empty(s)
+        check(not th.is_alive(), "settle thread parked")
+        check(errs and "settle" in errs[0], errs)
+        check(queue_empty(s))
 
         # Reconnect during settle: generation change refuses.
         s = bare()
         s.in_world_at = time.time()
         errs = []
-        th = threading.Thread(target=do_cast.__wrapped__
-                              if hasattr(do_cast, "__wrapped__")
-                              else lambda: _cast_err(s, errs),
+        th = threading.Thread(target=lambda: _cast_err(s, errs),
                               daemon=True)
         th.start()
         time.sleep(0.1)
@@ -164,36 +184,39 @@ def main():
             s, "_witness_generation", 0) + 1
         s.in_world_at = time.time()
         th.join(3.0)
-        assert errs and "settle" in errs[0], errs
-        assert queue_empty(s)
+        check(not th.is_alive(), "settle thread parked")
+        check(errs and "settle" in errs[0], errs)
+        check(queue_empty(s))
 
         # Uniform receipts.
         s = bare()
         s.server_messages_total = 7
         for receipt in (s.rest(), s.memorize_spell(1, 0),
                         s.unmemorize_spell(1, 0)):
-            assert receipt["queued"] is True, receipt
-            assert receipt["server_text_seq"] == 7, receipt
-            assert "generation" in receipt
-            assert "queued_at" in receipt
+            check(receipt["queued"] is True, receipt)
+            check(receipt["server_text_seq"] == 7, receipt)
+            check("generation" in receipt)
+            check("queued_at" in receipt)
+            check("waited_s" not in receipt, receipt)
+            check("age_s" not in receipt, receipt)
 
         # Manual AreaLoaded: attributed, non-suppressing.
         s = bare()
         s.area_loaded_reanswer()
-        assert s._area_loaded_sent is False
-        assert s.area_loaded_answers == 1
+        check(s._area_loaded_sent is False)
+        check(s.area_loaded_answers == 1)
         rec = list(s.entry_timeline)[-1]
-        assert rec["source"] == "manual", rec
-        assert rec["satisfies_entry"] is False, rec
+        check(rec["source"] == "manual", rec)
+        check(rec["satisfies_entry"] is False, rec)
         s._raw_queue.get_nowait()
         # Scheduled entry answer still fires after manual.
         s._area_loaded_due_at = time.time() - 1
         s.stream_ticks = 1
         s._tick(time.time())
-        assert s._area_loaded_sent is True
-        assert s.area_loaded_answers == 2
+        check(s._area_loaded_sent is True)
+        check(s.area_loaded_answers == 2)
         rec = list(s.entry_timeline)[-1]
-        assert rec["source"] == "scheduled", rec
+        check(rec["source"] == "scheduled", rec)
     finally:
         session_mod.CAST_SETTLE_SECONDS = old_cap
 
@@ -206,8 +229,8 @@ def main():
         out = server.tool_player_cast(
             {"spell_id": 1, "timeout": 0.3})
         text = out["content"][0]["text"]
-        assert "unrelated bark" not in text, text
-        assert "No new server text" in text, text
+        check("unrelated bark" not in text, text)
+        check("No new server text" in text, text)
     with_stub(t_settle_text)
 
     def t_duplicate_and_unbound(stub):
@@ -218,8 +241,8 @@ def main():
         out = server.tool_player_cast(
             {"spell_id": 1, "timeout": 0.5})
         text = out["content"][0]["text"]
-        assert "Feedback text" in text, text
-        assert "unbound" in text.lower(), text
+        check(text.count("Feedback text") >= 1, text)
+        check("unbound" in text.lower(), text)
     with_stub(t_duplicate_and_unbound)
 
     def t_rest_pinned(stub):
@@ -229,7 +252,7 @@ def main():
                       (2, "arrested development")]
         out = server.tool_player_rest({"timeout": 0.3})
         text = out["content"][0]["text"]
-        assert "No rest server text" in text, text
+        check("No rest server text" in text, text)
         # Duplicate identical rest text after queue witnesses.
         stub.texts = [(1, "You have begun to rest")]
         stub.receipt_seq = 1
@@ -237,16 +260,28 @@ def main():
                       (2, "You have begun to rest")]
         out = server.tool_player_rest({"timeout": 0.5})
         text = out["content"][0]["text"]
-        assert "Server witness" in text, text
+        check("Server witness" in text, text)
     with_stub(t_rest_pinned)
+
+    def t_memorize(stub):
+        stub.texts = []
+        stub.receipt_seq = 0
+        stub.after = [(1, "memorize text")]
+        out = server.tool_player_memorize(
+            {"spell_id": 1, "spell_slot": 0, "timeout": 0.5})
+        text = out["content"][0]["text"]
+        check("memorize text" in text, text)
+        check(stub.calls and stub.calls[0][0] == "memorize_spell",
+              stub.calls)
+    with_stub(t_memorize)
 
     def t_unmemorize(stub):
         stub.error = ValueError("builder range")
         try:
             server.tool_player_unmemorize(
                 {"spell_level": 1, "spell_slot": 0})
-        except server.ToolError:
-            pass
+        except server.ToolError as e:
+            check("builder range" in str(e), str(e))
         else:
             raise AssertionError("ValueError escaped")
         stub.error = None
@@ -257,11 +292,11 @@ def main():
             {"spell_level": 1, "spell_slot": 0,
              "timeout": 0.5})
         text = out["content"][0]["text"]
-        assert "some text" in text, text
-        assert "unbound" in text.lower(), text
+        check("some text" in text, text)
+        check("unbound" in text.lower(), text)
     with_stub(t_unmemorize)
 
-    print("test_cast_rest_360_residual: PASS")
+    print("test_cast_rest_360_residual: PASS (%d checks)" % CHECKS)
     return 0
 
 
