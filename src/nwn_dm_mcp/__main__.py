@@ -1,4 +1,8 @@
-"""Run the MCP server: python -m nwn_dm_mcp (stdio)."""
+"""Run the MCP server: python -m nwn_dm_mcp.
+
+Stdio transport by default; --http serves HTTP POST instead and
+requires the NWN_MCP_TOKEN environment variable. See --help.
+"""
 import sys
 
 from .server import main
