@@ -40,12 +40,12 @@ whose readline returns fewer bytes than requested
 without a newline is handed back as a partial line
 (the real buffered stdin does not do this); a stdin
 without .buffer raises AttributeError after the
-ready line; a stdout write failure (BrokenPipe)
-propagates out of run_stdio and the session/player
-disconnect teardown is skipped; a raising session
-disconnect skips the player disconnect (one shared
-try block); a BOM-prefixed request is accepted
+ready line; a BOM-prefixed request is accepted
 (json.loads encoding detection), not refused.
+(#704 superseded two former residuals: a stdout
+BrokenPipe is now a clean rc-0 close with both
+disconnects attempted, and a raising session
+disconnect no longer skips the player disconnect.)
 
 Run: python3 tests/test_stdio_line_cap.py
 (plain and -O must report the identical check count)
@@ -555,8 +555,8 @@ def test_eof_matrix():
         result = run_stdio_on(data)
         check_clean_run(result, [PARSE_ERROR], label)
     # Raising session disconnect is swallowed, rc 0,
-    # but the player disconnect is skipped (shared
-    # try block; residual pinned, not endorsed).
+    # and the player disconnect still runs (#704:
+    # each disconnect attempted independently).
     session = FakeSeat(raises=True)
     player = FakeSeat()
     result = run_stdio_on(PING.encode() + b"\n",
@@ -565,8 +565,8 @@ def test_eof_matrix():
     check(result["resps"] == [PING_RESP],
           "raising session responses")
     check(session.calls == 1, "raising session calls")
-    check(player.calls == 0,
-          "raising session skips player disconnect")
+    check(player.calls == 1,
+          "raising session still disconnects player")
     # Raising player disconnect is swallowed after
     # the session disconnect ran.
     session = FakeSeat()
@@ -601,9 +601,8 @@ def test_stream_residuals():
           and "buffer" in str(raised),
           "missing buffer raises %r" % (raised,))
     check(err == READY_LINE, "missing buffer ready line")
-    # Residual pinned, not endorsed: a stdout write
-    # failure propagates and disconnect teardown is
-    # skipped entirely.
+    # #704: a stdout BrokenPipe is a clean rc-0 close
+    # and both disconnects are attempted.
     class BadOut:
         def write(self, text):
             raise BrokenPipeError("gone")
@@ -623,20 +622,22 @@ def test_stream_residuals():
     server.CTX.session = session
     server.CTX.player = player
     raised = None
+    rc = None
     try:
-        server.run_stdio()
+        rc = server.run_stdio()
     except BrokenPipeError as e:
         raised = e
     err = sys.stderr.getvalue()
     (sys.stdin, sys.stdout, sys.stderr,
      server.MAX_STDIO_LINE_BYTES,
      server.CTX.session, server.CTX.player) = old
-    check(raised is not None, "broken pipe propagates")
+    check(raised is None, "broken pipe does not propagate")
+    check(rc == 0, "broken pipe clean rc 0")
     check(err == READY_LINE, "broken pipe ready line")
-    check(session.calls == 0,
-          "broken pipe skips session disconnect")
-    check(player.calls == 0,
-          "broken pipe skips player disconnect")
+    check(session.calls == 1,
+          "broken pipe disconnects session")
+    check(player.calls == 1,
+          "broken pipe disconnects player")
 
 
 def main():

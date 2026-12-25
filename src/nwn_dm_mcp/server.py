@@ -8451,10 +8451,7 @@ def _read_stdio_line(stream, cap, drain_cap=None):
     raise ValueError(f"stdio line exceeds {cap} bytes")
 
 
-def run_stdio() -> int:
-    print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
-    out = sys.stdout
-    stream = sys.stdin.buffer
+def _stdio_loop(out, stream) -> None:
     while True:
         try:
             raw = _read_stdio_line(
@@ -8519,12 +8516,51 @@ def run_stdio() -> int:
                                          "result"}})
             out.write(line_out + "\n")
             out.flush()
-    # stdin closed: drop the sessions cleanly
+
+
+def run_stdio() -> int:
+    """Stdio transport. Exit contract (#704): EOF, SIGTERM/SIGINT,
+    and a broken stdout pipe are all clean closes returning 0,
+    symmetric with run_http; sessions are disconnected on every
+    path, each disconnect attempted even if the other raises, and
+    a teardown failure does not change the exit code."""
+    print("nwn-dm-mcp server ready (stdio)", file=sys.stderr)
+    import signal as _signal
+
+    def _term(signum, frame):
+        raise KeyboardInterrupt
+
+    saved = {}
+    for sig in (_signal.SIGTERM, _signal.SIGINT):
+        try:
+            saved[sig] = _signal.signal(sig, _term)
+        except (ValueError, OSError):
+            # Not the main thread (in-process test drivers):
+            # no handler, EOF still closes cleanly.
+            pass
     try:
-        CTX.session.disconnect()
-        CTX.player.disconnect()
-    except Exception:
+        _stdio_loop(sys.stdout, sys.stdin.buffer)
+    except KeyboardInterrupt:
         pass
+    except BrokenPipeError:
+        # Client vanished mid-reply: point stdout at devnull so
+        # interpreter-shutdown flush stays quiet, then close.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except (OSError, ValueError, AttributeError):
+            pass
+    finally:
+        for sig, handler in saved.items():
+            try:
+                _signal.signal(sig, handler)
+            except (ValueError, OSError):
+                pass
+        for sess in (CTX.session, CTX.player):
+            try:
+                sess.disconnect()
+            except Exception:
+                pass
     return 0
 
 

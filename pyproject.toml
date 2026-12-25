@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nwn-dm-mcp"
 version = "0.1.0"
-description = "A protocol-level Neverwinter Nights: EE DM client exposed as an MCP server (stdio, zero runtime dependencies)"
+description = "A protocol-level Neverwinter Nights: EE DM client exposed as an MCP server (stdio by default, HTTP POST with --http + NWN_MCP_TOKEN, zero runtime dependencies)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
