@@ -31,11 +31,26 @@ and the use_item sent surface. Note the loot envelope
 gains a "minor" key only when witnessed; both shapes are
 pinned exactly so that asymmetry cannot drift silently.
 
-Residuals still open on #638, not endorsed here:
-barter/loot/identify matrix completion incl. a real
-identify success/failure bracket (e); exact ring cap +
-eviction identity and the real reset path (f); equal-gold
-confirm direction in the live client.
+Residuals still open on #638, not endorsed here: a real
+identify success/failure bracket (success is always None
+by design until a captured bracket exists) and equal-gold
+confirm direction in the live client (the desk semantics
+-- direction "unknown", witnesses either verb -- are
+pinned in section 8, the live-client meaning is not).
+
+Section 8 (#638 residual (e) matrix + (f) rings/reset):
+swapped/self/invalid barter identity, accept/lock False
+legs, close-flag variants, unknown-minor and malformed
+barter frames (empty/truncated/trailing/bad-fragment
+accept and close bodies used to witness on minor alone;
+the judges now require the parsed kind), equal/zero/
+unlimited/malformed gold, other-item confirm, pickup
+flag True, cancel across actions with slot mismatch,
+no-baseline-then-binds, exact ring cap + eviction
+identity for loot/barter/census, the real connect()
+reset path (transport stubbed at the DMSession seam),
+identify panel bound vs wrong-item, refresh landing
+matrix, drop hybrid coordinates.
 
 Run: python3 tests/test_barter_loot_store_357.py
 """
@@ -51,15 +66,17 @@ sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "src"))
 
-from nwn_dm_mcp.protocol import fragment_byte  # noqa: E402
-from nwn_dm_mcp.session import PlayerSession, SessionError  # noqa: E402
+from nwn_dm_mcp.protocol import (  # noqa: E402
+    OBJECT_INVALID, fragment_byte, parse_barter_reply)
+from nwn_dm_mcp.session import (  # noqa: E402
+    DMSession, PlayerSession, SessionError)
 
 ITEM = 0x11223344
 OTHER = 0x55667788
 OWN = 0x01020304
 
 CHECKS = [0]
-EXPECTED_CHECKS = 655
+EXPECTED_CHECKS = 775
 
 
 def check(cond, label):
@@ -798,6 +815,541 @@ def main():
     check_queued(
         q, ["7006091800000044332211000000803f0000004000004040c4"],
         "use_item")
+
+    # ---- 8. residual (e) matrix + (f) rings/reset
+    # (#638). Injections capture their session explicitly:
+    # a bare closure over s would record into whichever
+    # session is current when the timer fires.
+    def inject(sess, fn, delay=0.05):
+        threading.Timer(delay, fn).start()
+
+    def panel_frame(gold):
+        return frame(0x07, 0x04,
+                     bytes([0]) + struct.pack("<h", 100)
+                     + bytes([90, 0])
+                     + struct.pack("<iii", 0, 0, gold)
+                     + b"\x80\x90")
+
+    # Parser surface directly (dead imports in the audit):
+    # exact dicts, unknown minor / short body -> None.
+    check_eq(parse_barter_reply(
+        2, struct.pack("<II", OTHER, OWN)),
+        {"kind": "start", "object_id": OTHER,
+         "other_id": OWN, "raw": "8877665504030201"},
+        "parse start exact")
+    check_eq(parse_barter_reply(
+        11, bytes([2, 1]) + struct.pack("<I", OTHER)),
+        {"kind": "reject", "reason": 2,
+         "reason_name": "busy_recipient", "byte2": 1,
+         "object_id": OTHER, "raw": "020188776655"},
+        "parse reject exact")
+    check_eq(parse_barter_reply(99, b"\x01\x02"), None,
+             "parse unknown minor None")
+    check_eq(parse_barter_reply(2, b"\x01\x02\x03"), None,
+             "parse truncated start None")
+    check_eq(OBJECT_INVALID, 0x7F000000, "OBJECT_INVALID pin")
+
+    # Swapped partner order still binds (recipient named
+    # in either id slot); self-barter and an OBJECT_INVALID
+    # recipient refuse before anything queues.
+    barter_witnessed(
+        "barter_start swapped",
+        barter_frame(2, struct.pack("<II", OWN, OTHER)),
+        lambda s: s.barter_start_witnessed(OTHER, OWN,
+                                           timeout=1.0),
+        {"witnessed": True, "verdict": "started",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 2, "seq": 1,
+                     "body": struct.pack("<II", OWN, OTHER),
+                     "parsed": {"kind": "start",
+                                "object_id": OWN,
+                                "other_id": OTHER,
+                                "raw": "0403020188776655"}}},
+        ["7023010f000000887766550403020100"])
+    s, q = fresh()
+    refused(lambda: s.barter_start_witnessed(
+        OTHER, OTHER, timeout=1.0), q, 0,
+        msg="must differ from initiator_id")
+    refused(lambda: s.barter_start_witnessed(
+        OBJECT_INVALID, OWN, timeout=1.0), q, 0,
+        msg="must be a trade partner")
+
+    # False legs: accept-withdrawn, unlock, lock mismatch
+    # the other way, close flag False. Pinned observed
+    # semantics: the accept verdict follows the REQUEST,
+    # not the reply flags (flags [F,F] under an accept
+    # request still verdicts accepted) -- flagged on #638,
+    # not endorsed; the flag meaning is uncaptured.
+    barter_witnessed(
+        "barter_accept False witnessed",
+        barter_frame(10, bytes([fragment_byte(
+            [False, False])])),
+        lambda s: s.barter_accept_witnessed(False,
+                                            timeout=1.0),
+        {"witnessed": True, "verdict": "accept_withdrawn",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 10, "seq": 1,
+                     "body": b"\xa0",
+                     "parsed": {"kind": "accept",
+                                "flags": [False, False],
+                                "fragment": 0xA0,
+                                "raw": "a0"}}},
+        ["7023090700000080"])
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_barter(barter_frame(
+        10, bytes([fragment_byte([False, False])]))))
+    res = s.barter_accept_witnessed(True, timeout=1.0)
+    check_eq((res["witnessed"], res["verdict"]),
+             (True, "accepted"),
+             "accept verdict follows request not flags")
+    barter_witnessed(
+        "barter_lock False witnessed",
+        barter_frame(8, bytes([fragment_byte(
+            [False, True])])),
+        lambda s: s.barter_lock_witnessed(False,
+                                          timeout=1.0),
+        {"witnessed": True, "verdict": "unlocked",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 8, "seq": 1,
+                     "body": b"\xa8",
+                     "parsed": {"kind": "lock_list",
+                                "flags": [False, True],
+                                "fragment": 0xA8,
+                                "raw": "a8"}}},
+        ["7023070700000080"])
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_barter(barter_frame(
+        8, bytes([fragment_byte([True, False])]))))
+    res = s.barter_lock_witnessed(False, timeout=1.0)
+    check_eq((res["witnessed"], res["verdict"]),
+             (False, "lock_mismatch"),
+             "unlock mismatch unwitnessed")
+    barter_witnessed(
+        "barter_close flag False witnessed",
+        barter_frame(4, bytes([fragment_byte([False])])),
+        lambda s: s.barter_close_witnessed(timeout=1.0),
+        {"witnessed": True, "verdict": "closed",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 4, "seq": 1,
+                     "body": b"\x80",
+                     "parsed": {"kind": "close",
+                                "flag": False,
+                                "fragment": 0x80,
+                                "raw": "80"}}},
+        ["7023030700000090"])
+
+    # Unknown minor: recorded raw, never witnesses, and
+    # does not pollute other_replies (minor filter).
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_barter(
+        barter_frame(99, b"\x01\x02")))
+    res = s.barter_accept_witnessed(True, timeout=0.3)
+    check_envelope(res, BARTER_KEYS, barter_idle,
+                   "unknown minor unwitnessed")
+    check_eq([(e["minor"], e["parsed"], e["seq"])
+              for e in s.barter_events],
+             [(99, None, 1)], "unknown minor recorded raw")
+
+    # Malformed barter frames never witness (#638 (e) fix:
+    # empty/garbage/trailing accept and close bodies used
+    # to witness on minor alone). Each is recorded and
+    # named in other_replies with parsed None, so the leg
+    # cannot pass on a dropped event.
+    malformed = (
+        ("truncated start", 2, b"\x01\x02\x03",
+         lambda s: s.barter_start_witnessed(
+             OTHER, OWN, timeout=0.3)),
+        ("trailing start", 2,
+         struct.pack("<II", OTHER, OWN) + b"\x00",
+         lambda s: s.barter_start_witnessed(
+             OTHER, OWN, timeout=0.3)),
+        ("empty accept", 10, b"",
+         lambda s: s.barter_accept_witnessed(
+             True, timeout=0.3)),
+        ("garbage-fragment accept", 10, b"\x00",
+         lambda s: s.barter_accept_witnessed(
+             True, timeout=0.3)),
+        ("trailing accept", 10,
+         bytes([fragment_byte([True, True])]) + b"\x00",
+         lambda s: s.barter_accept_witnessed(
+             True, timeout=0.3)),
+        ("empty close in accept window", 4, b"",
+         lambda s: s.barter_accept_witnessed(
+             True, timeout=0.3)),
+        ("empty close", 4, b"",
+         lambda s: s.barter_close_witnessed(timeout=0.3)),
+        ("garbage-fragment close", 4, b"\x00",
+         lambda s: s.barter_close_witnessed(timeout=0.3)),
+        ("empty lock", 8, b"",
+         lambda s: s.barter_lock_witnessed(
+             True, timeout=0.3)),
+    )
+    for label, minor, body, call in malformed:
+        s, q = fresh()
+        inject(s, lambda s=s, m=minor, b=body:
+               s._record_barter(barter_frame(m, b)))
+        res = call(s)
+        check_envelope(
+            res, BARTER_KEYS,
+            {"witnessed": False, "verdict": None,
+             "witness": None, "reset": False,
+             "other_replies": [{"major": 0x23,
+                                "minor": minor,
+                                "parsed": None}]},
+            label + " unwitnessed exact")
+
+    # Gold matrix: equal gold is direction unknown and
+    # witnesses EITHER verb (desk semantics pinned; live
+    # meaning still open on #638); zero gold is a real
+    # buy-direction confirm; -1 is unlimited (unknown);
+    # below -1 is malformed (parsed None, other_replies);
+    # an unlimited (-1) panel baseline binds nothing.
+    for verb in ("buy", "sell"):
+        s, q = fresh()
+        s._record_loot(panel_frame(500))
+        inject(s, lambda s=s: s._record_loot(
+            confirm_frame(ITEM, 500)))
+        res = getattr(s, "store_%s_witnessed" % verb)(
+            ITEM, timeout=1.0)
+        check_eq((res["witnessed"], res["direction"],
+                  res["verdict"]),
+                 (True, "unknown", "confirmed"),
+                 "equal-gold %s unknown" % verb)
+    s, q = fresh()
+    s._record_loot(panel_frame(500))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 0)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_eq((res["witnessed"], res["direction"]),
+             (True, "buy"), "zero-gold buy direction")
+    s, q = fresh()
+    s._record_loot(panel_frame(500))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 0)))
+    res = s.store_sell_witnessed(ITEM, timeout=0.3)
+    check_eq((res["witnessed"],
+              res["other_replies"][0]["direction"]),
+             (False, "buy"), "zero-gold not sell")
+    s, q = fresh()
+    s._record_loot(panel_frame(500))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, -1)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_eq((res["witnessed"], res["direction"],
+              res["reply"]["store_gold"]),
+             (True, "unknown", -1), "unlimited gold unknown")
+    s, q = fresh()
+    s._record_loot(panel_frame(500))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, -5)))
+    res = s.store_buy_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, LOOT_KEYS,
+        {"witnessed": False, "verdict": None,
+         "reply": None, "direction": "buy", "flag": None,
+         "reset": False,
+         "other_replies": [{"major": 0x07, "minor": 3,
+                            "parsed": None}]},
+        "malformed gold unwitnessed exact")
+    s, q = fresh()
+    s._record_loot(panel_frame(-1))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 400)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_eq((res["witnessed"], res["direction"]),
+             (True, "unknown"), "unlimited baseline unknown")
+    # Confirm for a different item never witnesses, and
+    # is named exactly in other_replies.
+    s, q = fresh()
+    s._record_loot(panel_frame(500))
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(0x99999999, 400)))
+    res = s.store_buy_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, LOOT_KEYS,
+        {"witnessed": False, "verdict": None,
+         "reply": None, "direction": "buy", "flag": None,
+         "reset": False,
+         "other_replies": [
+             {"major": 0x07, "minor": 3,
+              "parsed": {"object_id": 0x99999999,
+                         "store_gold": 400,
+                         "raw": "9999999990010000"}}]},
+        "other-item confirm exact")
+    # No baseline, then the first confirm BECOMES the
+    # baseline and binds the next leg both ways.
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 500)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_eq(res["direction"], "unknown",
+             "no-baseline first unknown")
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 750)))
+    res = s.store_buy_witnessed(ITEM, timeout=0.3)
+    check_eq((res["witnessed"],
+              res["other_replies"][0]["direction"]),
+             (False, "sell"), "baseline then binds wrong-way")
+    inject(s, lambda s=s: s._record_loot(
+        confirm_frame(ITEM, 400)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_eq((res["witnessed"], res["direction"]),
+             (True, "buy"), "baseline then binds right-way")
+
+    # Pickup flag True; cancel across actions, slot
+    # mismatch pinned (a cancel naming slot 7 witnesses
+    # an equip asked for slot 4 -- the slot is reported,
+    # not judged; flagged on #638, not endorsed), a
+    # foreign-action cancel minor does not witness, and
+    # learn_scroll minor 14 verdicts confirmed, never
+    # cancelled.
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_loot(oid_flag_frame(
+        0x0C, 0x05, ITEM, flag=True)))
+    res = s.pickup_witnessed(ITEM, timeout=1.0)
+    check_envelope(
+        res, LOOT_KEYS_W,
+        {"witnessed": True, "verdict": "confirmed",
+         "direction": None, "flag": True, "minor": 5,
+         "reset": False, "other_replies": [],
+         "reply": {"object_id": ITEM, "flag": True,
+                   "fragment": 0x90,
+                   "raw": "4433221190"}},
+        "pickup flag True exact")
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_loot(frame(
+        0x0C, 0x02, struct.pack("<II", ITEM, 7)
+        + bytes([fragment_byte([False])]))))
+    res = s.inventory_witnessed("equip", ITEM, timeout=1.0,
+                                slot=4)
+    check_eq((res["witnessed"], res["verdict"],
+              res["reply"]["slot"]),
+             (True, "cancelled", 7),
+             "cancel slot mismatch reported not judged")
+    for action, minor, kw in (
+            ("unequip", 0x08, {}),
+            ("drop", 0x04, {"x": 1.0, "y": 2.0, "z": 0.0}),
+            ("repository_move", 0x0A,
+             {"repository_id": OBJECT_INVALID})):
+        s, q = fresh()
+        inject(s, lambda s=s, m=minor: s._record_loot(
+            oid_flag_frame(0x0C, m, ITEM, flag=False)))
+        res = s.inventory_witnessed(action, ITEM,
+                                    timeout=1.0, **kw)
+        check_eq((res["witnessed"], res["verdict"],
+                  res["minor"]),
+                 (True, "cancelled", minor),
+                 "%s cancel witnessed" % action)
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_loot(oid_flag_frame(
+        0x0C, 0x04, ITEM, flag=False)))
+    res = s.inventory_witnessed("equip", ITEM, timeout=0.3,
+                                slot=4)
+    check_eq((res["witnessed"], res["other_replies"]),
+             (False, []),
+             "drop-cancel minor does not witness equip")
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_loot(oid_flag_frame(
+        0x0C, 0x0E, ITEM, flag=False)))
+    res = s.inventory_witnessed("learn_scroll", ITEM,
+                                timeout=1.0)
+    check_eq((res["witnessed"], res["verdict"],
+              res["minor"]),
+             (True, "confirmed", 0x0E),
+             "learn_scroll confirmed not cancelled")
+
+    # Exact ring cap + eviction identity (f): loot,
+    # barter and census all cap at exactly 1000, oldest
+    # evicted first, seqs contiguous step 1.
+    check_eq(PlayerSession.WITNESS_RING_CAP, 1000,
+             "ring cap pin")
+    s, q = fresh()
+    for i in range(1100):
+        s._record_loot(oid_flag_frame(0x0C, 0x05,
+                                      0x9000 + i))
+    check_eq(len(s.loot_events), 1000, "loot ring exact cap")
+    check_eq([e["seq"] for e in s.loot_events],
+             list(range(101, 1101)), "loot ring seqs exact")
+    check_eq((s.loot_events[0]["parsed"]["object_id"],
+              s.loot_events[-1]["parsed"]["object_id"]),
+             (0x9064, 0x944B), "loot ring eviction identity")
+    for i in range(1100):
+        s._record_barter(barter_frame(
+            99, struct.pack("<I", i)))
+    check_eq(len(s.barter_events), 1000,
+             "barter ring exact cap")
+    check_eq([e["seq"] for e in s.barter_events],
+             list(range(101, 1101)),
+             "barter ring seqs exact")
+    check_eq((s.barter_events[0]["body"],
+              s.barter_events[-1]["body"]),
+             (struct.pack("<I", 100),
+              struct.pack("<I", 1099)),
+             "barter ring eviction identity")
+    for i in range(1100):
+        s._record_message_census(confirm_frame(ITEM, i))
+    check_eq((len(s.message_events),
+              s.message_events.maxlen), (1000, 1000),
+             "census exact cap")
+    check_eq([e["seq"] for e in s.message_events],
+             list(range(101, 1101)), "census seqs exact")
+    # Census eviction does not shift identify kinds: the
+    # full post-mark kinds dict, two kinds, exact.
+    inject(s, lambda s=s: (
+        s._record_message_census(confirm_frame(ITEM, 5)),
+        s._record_message_census(confirm_frame(ITEM, 6)),
+        s._record_message_census(panel_frame(500))))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_eq(res["message_kinds"], {"7,3": 2, "7,4": 1},
+             "identify kinds full dict after eviction")
+    check_eq(res["traffic_seen"], True,
+             "identify kinds traffic after eviction")
+
+    # Real reset path (f): PlayerSession.connect itself
+    # clears the rings and bumps the generation, seq
+    # counters stay monotonic. Transport stubbed at the
+    # DMSession seam only; the reset code under test is
+    # the real connect() body.
+    s, q = fresh()
+    s._record_loot(oid_flag_frame(0x0C, 0x05, ITEM))
+    s._record_barter(barter_frame(
+        2, struct.pack("<II", OTHER, OWN)))
+    s._record_message_census(confirm_frame(ITEM, 1))
+    gen0 = s._witness_generation
+    seqs0 = (s._loot_seq, s._barter_seq, s._census_seq)
+    real_connect = DMSession.connect
+    DMSession.connect = lambda self, *a, **k: "stubbed"
+    try:
+        check_eq(s.connect("host", 1, "acct", "pub", "pw",
+                           "cdkey", []), "stubbed",
+                 "connect reaches transport seam")
+    finally:
+        DMSession.connect = real_connect
+    check_eq(s._witness_generation, gen0 + 1,
+             "connect bumps generation")
+    check_eq((len(s.loot_events), len(s.barter_events),
+              len(s.message_events)), (0, 0, 0),
+             "connect clears rings")
+    check_eq((s._loot_seq, s._barter_seq, s._census_seq),
+             seqs0, "seq counters monotonic across reset")
+    check_eq(s.message_events.maxlen, 1000,
+             "census cap survives reset")
+    s._record_loot(oid_flag_frame(0x0C, 0x05, ITEM))
+    check_eq(s.loot_events[-1]["seq"], seqs0[0] + 1,
+             "next seq continues after reset")
+    # A witness spanning the real connect() reset reports
+    # reset, not unwitnessed (section 4 mutated the lists
+    # by hand; this drives the production path).
+    s, q = fresh()
+    s.state = "in-world"
+    s._check_in_world = lambda what: None
+
+    def real_reset(s=s):
+        DMSession.connect = lambda self, *a, **k: "stubbed"
+        try:
+            s.connect("host", 1, "acct", "pub", "pw",
+                      "cdkey", [])
+        finally:
+            DMSession.connect = real_connect
+    inject(s, real_reset)
+    res = s.pickup_witnessed(ITEM, timeout=2.0)
+    check_eq((res["witnessed"], res["verdict"],
+              res["reset"]),
+             (False, "reset", True),
+             "witness spanning real reset")
+
+    # Identify panel binding: a panel naming ITEM is
+    # bound traffic; a panel naming another item is
+    # unbound ambient. success stays None either way --
+    # no captured success bracket exists (#638 residual).
+    def exo(text):
+        raw = text.encode()
+        return struct.pack("<I", len(raw)) + raw
+
+    def panel_reply(item):
+        body = (struct.pack("<I", item) + exo("Amulet")
+                + exo("A humming amulet.") + b"\x00")
+        return frame(0x1B, 0x02, body)
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_examine_replies(
+        panel_reply(ITEM)))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_eq((len(res["new_examine_replies"]),
+              res["new_examine_replies"][0]["target_oid"],
+              res["new_unbound_examine_replies"],
+              res["traffic_seen"],
+              res["ambient_traffic_seen"], res["success"]),
+             (1, ITEM, [], True, False, None),
+             "identify panel bound to item")
+    s, q = fresh()
+    inject(s, lambda s=s: s._record_examine_replies(
+        panel_reply(0x99999999)))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_eq((res["new_examine_replies"],
+              len(res["new_unbound_examine_replies"]),
+              res["new_unbound_examine_replies"][0]
+              ["target_oid"],
+              res["traffic_seen"],
+              res["ambient_traffic_seen"], res["success"]),
+             ([], 1, 0x99999999, False, True, None),
+             "identify wrong-item panel unbound")
+
+    # Refresh landing matrix: both tags landing is the
+    # only refreshed True; missing/extra tags never
+    # refresh and extra tags are not reported.
+    def refresh_leg(tags, land):
+        s, q = fresh()
+        now = time.time()
+        s.repository_items_by_tag = {
+            t: {"received_at": now - 5, "items": {}}
+            for t in tags}
+
+        def go(s=s, land=land):
+            time.sleep(0.05)
+            for t in land:
+                s.repository_items_by_tag[t][
+                    "received_at"] = time.time()
+        threading.Thread(target=go, daemon=True).start()
+        return s.inventory_read(refresh=True, timeout=0.4)
+    res = refresh_leg(("R", "I"), ("R", "I"))
+    check_eq((res["refreshed"], res["refreshed_tags"]),
+             (True, {"R": True, "I": True}),
+             "refresh both land")
+    # Pinned observed wart: with I absent entirely, R
+    # landing alone verdicts refreshed True even though
+    # refreshed_tags reports I False -- refreshed judges
+    # only tags present at call time. Flagged on #638.
+    res = refresh_leg(("R",), ("R",))
+    check_eq((res["refreshed"], res["refreshed_tags"],
+              sorted(res["tags"])),
+             (True, {"R": True, "I": False}, ["R"]),
+             "refresh missing I tag")
+    res = refresh_leg(("R", "I", "X"), ("R", "I", "X"))
+    check_eq((res["refreshed"], res["refreshed_tags"],
+              sorted(res["tags"])),
+             (True, {"R": True, "I": True}, ["I", "R"]),
+             "refresh extra tag ignored")
+    res = refresh_leg(("R", "I"), ())
+    check_eq((res["refreshed"], res["refreshed_tags"]),
+             (False, {"R": False, "I": False}),
+             "refresh neither lands")
+
+    # Drop hybrid coordinates: y-only refuses like x-only;
+    # z-only fills x/y from perceived and queues; x/y
+    # explicit with z omitted fills z from perceived.
+    s, q = fresh()
+    s.current_area = {"position": [10.0, 20.0, 0.0]}
+    n = len(q)
+    refused(lambda: s.inventory_witnessed(
+        "drop", ITEM, y=1.0), q, n, msg="all-explicit")
+    res = s.inventory_witnessed("drop", ITEM, timeout=0,
+                                z=1.0)
+    check_eq((res["witnessed"], len(q)),
+             (False, n + 1), "drop z-only queues perceived xy")
+    res = s.inventory_witnessed("drop", ITEM, timeout=0,
+                                x=1.0, y=2.0)
+    check_eq((res["witnessed"], len(q)),
+             (False, n + 2), "drop xy explicit z perceived")
 
     if EXPECTED_CHECKS and CHECKS[0] != EXPECTED_CHECKS:
         raise AssertionError(

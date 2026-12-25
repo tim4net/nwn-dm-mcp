@@ -6756,12 +6756,22 @@ class PlayerSession(DMSession):
             timeout: float = 6.0) -> dict:
         """Accept + watch (35, 10). A (35, 4) close in the
         window verdicts "closed", witnessed=False (#357):
-        a cancel never witnesses an accept."""
+        a cancel never witnesses an accept. The reply must
+        parse as its named kind (#638 residual (e)): an
+        empty, truncated, trailing-garbage or bad-fragment
+        (35, 10)/(35, 4) body parses to None and is foreign
+        traffic, never a witness -- before this, any frame
+        with the right minor witnessed an accept/close."""
         accepted = _strict_bool("accepted", accepted)
 
         def judge(e):
+            parsed = e.get("parsed") or {}
             if e["minor"] == 4:
+                if parsed.get("kind") != "close":
+                    return None
                 return ("closed", False)
+            if parsed.get("kind") != "accept":
+                return None
             return ("accepted" if accepted
                     else "accept_withdrawn", True)
         return self._barter_witnessed(
@@ -6770,9 +6780,15 @@ class PlayerSession(DMSession):
 
     def barter_close_witnessed(
             self, timeout: float = 6.0) -> dict:
+        def judge(e):
+            # Malformed (35, 4) bodies parse to None and
+            # never witness a close (#638 residual (e)).
+            if (e.get("parsed") or {}).get(
+                    "kind") != "close":
+                return None
+            return ("closed", True)
         return self._barter_witnessed(
-            (4,), self.barter_close, timeout,
-            lambda e: ("closed", True))
+            (4,), self.barter_close, timeout, judge)
 
     # ------------------------------------------------------------ loot
 
