@@ -10,51 +10,81 @@ int/blob) crashed the regex search with TypeError.
 Malformed fields now return None; legitimate rows,
 including leading-zero oids, still parse.
 
+Audit #643 hardening: every verdict is a counted
+raise-based check (plain and -O identical, total
+pinned), legit forms pin the full result dict, cap
+boundaries are exact pairs, timing is monotonic,
+and the non-str/hostile-str matrix is widened.
+Scope is the parser contract only; no consumer-path
+leg is claimed here. Residual pinned, not fixed:
+a unicode decimal digit in nth still parses via
+int(), and surrounding whitespace/newline rows parse.
+
 Run: python3 tests/test_bridge_inspect_result_bounds.py
 """
 import os
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from nwn_dm_mcp.bridge import parse_inspect_result as p  # noqa: E402
+
+CHECKS = 0
+
+
+def check(cond, msg=""):
+    global CHECKS
+    CHECKS += 1
+    if not cond:
+        raise AssertionError(msg or "check %d failed" % CHECKS)
+
 
 
 def test_legit_rows_still_parse():
     r = p("oid:7ffffffe type:1 "
           "loc:TheReachingWoodsSouth:28.72:117.74:0.00 nth:0")
-    assert r["oid"] == 0x7FFFFFFE and r["type"] == 1
-    assert r["position"] == (28.72, 117.74, 0.0) and r["nth"] == 0
+    check(r["oid"] == 0x7FFFFFFE and r["type"] == 1)
+    check(r["position"] == (28.72, 117.74, 0.0) and r["nth"] == 0)
+    check(r == {"oid": 0x7FFFFFFE, "type": 1,
+                "area_tag": "TheReachingWoodsSouth",
+                "position": (28.72, 117.74, 0.0), "nth": 0})
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(35.0,20.0,-1.5) nth=2")
-    assert r["oid"] == 0x1A and r["position"] == (35.0, 20.0, -1.5)
-    assert r["nth"] == 2
+    check(r["oid"] == 0x1A and r["position"] == (35.0, 20.0, -1.5))
+    check(r["nth"] == 2)
+    check(r == {"oid": 0x1A, "type": "creature", "area_tag": "A",
+                "position": (35.0, 20.0, -1.5), "nth": 2})
     r = p("done: inspect type=area oid:2b tag=A nth=0")
-    assert r["oid"] == 0x2B and r["type"] == "area"
+    check(r["oid"] == 0x2B and r["type"] == "area")
+    check(r == {"oid": 0x2B, "type": "area", "area_tag": "A",
+                "position": None, "nth": 0})
+    check(p("oid:1a") == {"oid": 0x1A, "type": None,
+                          "area_tag": None, "position": None,
+                          "nth": None})
     # Leading zeros are free, however many.
-    assert p("oid:" + "0" * 5000 + "1a")["oid"] == 0x1A
-    assert p("oid:1a nth:" + "0" * 5000 + "3")["nth"] == 3
+    check(p("oid:" + "0" * 5000 + "1a")["oid"] == 0x1A)
+    check(p("oid:1a nth:" + "0" * 5000 + "3")["nth"] == 3)
 
 
 def test_overlong_int_fields_refused_not_crash():
-    assert p("oid:" + "f" * 5000) is None
-    assert p("oid:123456789") is None  # >32-bit oid
-    assert p("oid:1a nth:" + "9" * 5000) is None
-    assert p("oid:1a type:" + "9" * 5000) is None
-    assert p("oid:1a type:-" + "9" * 5000) is None
-    assert p("done: inspect type=creature oid:" + "f" * 5000 +
-             " area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a tag=A nth=" +
-             "9" * 5000) is None
+    check(p("oid:" + "f" * 5000) is None)
+    check(p("oid:123456789") is None)  # >32-bit oid
+    check(p("oid:1a nth:" + "9" * 5000) is None)
+    check(p("oid:1a type:" + "9" * 5000) is None)
+    check(p("oid:1a type:-" + "9" * 5000) is None)
+    check(p("done: inspect type=creature oid:" + "f" * 5000 +
+             " area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a tag=A nth=" +
+             "9" * 5000) is None)
 
 
 def test_nonfinite_or_overlong_coords_refused():
-    assert p("oid:1a loc:A:" + "9" * 400 + ":0:0") is None
-    assert p("oid:1a loc:A:1." + "9" * 5000 + ":0:0") is None
-    assert p("done: inspect type=creature oid:1a area=A pos=(" +
-             "9" * 400 + ",0,0)") is None
+    check(p("oid:1a loc:A:" + "9" * 400 + ":0:0") is None)
+    check(p("oid:1a loc:A:1." + "9" * 5000 + ":0:0") is None)
+    check(p("done: inspect type=creature oid:1a area=A pos=(" +
+             "9" * 400 + ",0,0)") is None)
 
 
 def test_coord_magnitude_bounded():
@@ -65,22 +95,22 @@ def test_coord_magnitude_bounded():
     # generous magnitude cap the row is consumer
     # garbage, not a live witness. Boundary still parses.
     r = p("oid:1a loc:A:1000000:-1000000:0 nth:0")
-    assert r["position"] == (1000000.0, -1000000.0, 0.0)
-    assert p("oid:1a loc:A:" + "9" * 32 + ":0:0") is None
-    assert p("oid:1a loc:A:1000000.01:0:0") is None
-    assert p("oid:1a loc:A:0:0:-1000001") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(" + "9" * 32 + ",0,0) nth=0") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,-1000001) nth=0") is None
+    check(r["position"] == (1000000.0, -1000000.0, 0.0))
+    check(p("oid:1a loc:A:" + "9" * 32 + ":0:0") is None)
+    check(p("oid:1a loc:A:1000000.01:0:0") is None)
+    check(p("oid:1a loc:A:0:0:-1000001") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(" + "9" * 32 + ",0,0) nth=0") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,-1000001) nth=0") is None)
 
 
 def test_non_str_result_refused_not_crash():
-    assert p(None) is None
-    assert p("") is None
-    assert p(123) is None
-    assert p(1.5) is None
-    assert p(b"oid:1a") is None
+    check(p(None) is None)
+    check(p("") is None)
+    check(p(123) is None)
+    check(p(1.5) is None)
+    check(p(b"oid:1a") is None)
 
 
 def test_nth_and_type_must_fit_int32():
@@ -89,17 +119,17 @@ def test_nth_and_type_must_fit_int32():
     # well-formed. type is a closed OBJECT_TYPE set (see
     # the closed-set test below), so int32-edge values
     # refuse there too.
-    assert p("oid:1a nth:2147483647")["nth"] == 2147483647
-    assert p("oid:1a nth:2147483648") is None
-    assert p("oid:1a nth:9999999999") is None
-    assert p("oid:1a type:2147483647") is None
-    assert p("oid:1a type:-2147483648") is None
-    assert p("oid:1a type:2147483648") is None
-    assert p("oid:1a type:-2147483649") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,3) nth=2147483648") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=2147483648") is None
+    check(p("oid:1a nth:2147483647")["nth"] == 2147483647)
+    check(p("oid:1a nth:2147483648") is None)
+    check(p("oid:1a nth:9999999999") is None)
+    check(p("oid:1a type:2147483647") is None)
+    check(p("oid:1a type:-2147483648") is None)
+    check(p("oid:1a type:2147483648") is None)
+    check(p("oid:1a type:-2147483649") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=2147483648") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=2147483648") is None)
 
 
 def test_result_scan_is_bounded():
@@ -108,14 +138,14 @@ def test_result_scan_is_bounded():
     # is a few hundred chars (name= included); 8192 is the
     # cap, and an otherwise-valid row past it is refused.
     row = "oid:" + "0" * 8180 + "1a nth:0"
-    assert len(row) <= 8192 and p(row)["oid"] == 0x1A
-    assert p("oid:1a nth:0 " + "x" * 9000) is None
-    assert p("x" * 9000 + " oid:1a nth:0") is None
+    check(len(row) <= 8192 and p(row)["oid"] == 0x1A)
+    check(p("oid:1a nth:0 " + "x" * 9000) is None)
+    check(p("x" * 9000 + " oid:1a nth:0") is None)
     # A long-but-legal done row (max-length quoted
     # name=, QuoteName caps at 64) still parses.
     r = p("done: inspect type=creature oid:1a tag=x name=\"" +
           "n" * 64 + "\" area=A pos=(1,2,3) nth=2")
-    assert r["oid"] == 0x1A and r["nth"] == 2
+    check(r["oid"] == 0x1A and r["nth"] == 2)
 
 
 def test_giant_token_does_not_backtrack_quadratically():
@@ -127,15 +157,15 @@ def test_giant_token_does_not_backtrack_quadratically():
     for evil in ("done: inspect type=" + "a" * 8000,
                  "done: inspect type=creature oid:" +
                  "a" * 8000):
-        t0 = time.time()
-        assert p(evil) is None
-        assert time.time() - t0 < 0.25
+        t0 = time.monotonic()
+        check(p(evil) is None)
+        check(time.monotonic() - t0 < 0.25)
     # The area form refuses a giant tag (nth is optional);
     # it must do so in linear time, not backtrack.
-    t0 = time.time()
-    assert p("done: inspect type=area oid:1a tag=" +
-             "a" * 8000 + " junk") is None
-    assert time.time() - t0 < 0.25
+    t0 = time.monotonic()
+    check(p("done: inspect type=area oid:1a tag=" +
+             "a" * 8000 + " junk") is None)
+    check(time.monotonic() - t0 < 0.25)
 
 
 def test_giant_area_tag_refused_all_forms():
@@ -147,24 +177,24 @@ def test_giant_area_tag_refused_all_forms():
     tag64 = "a" * 64
     tag65 = "a" * 65
     r = p(f"done: inspect type=area oid:1a tag={tag64} nth=0")
-    assert r["area_tag"] == tag64
-    assert p(f"done: inspect type=area oid:1a tag={tag65} "
-             "nth=0") is None
+    check(r["area_tag"] == tag64)
+    check(p(f"done: inspect type=area oid:1a tag={tag65} "
+             "nth=0") is None)
     r = p(f"done: inspect type=creature oid:1a area={tag64} "
           "pos=(1,2,3)")
-    assert r["area_tag"] == tag64
-    assert p(f"done: inspect type=creature oid:1a "
-             f"area={tag65} pos=(1,2,3)") is None
+    check(r["area_tag"] == tag64)
+    check(p(f"done: inspect type=creature oid:1a "
+             f"area={tag65} pos=(1,2,3)") is None)
     r = p(f"oid:1a loc:{tag64}:1:2:3 nth:0")
-    assert r["area_tag"] == tag64
-    assert p(f"oid:1a loc:{tag65}:1:2:3 nth:0") is None
+    check(r["area_tag"] == tag64)
+    check(p(f"oid:1a loc:{tag65}:1:2:3 nth:0") is None)
     # The pinned giant case, every form.
     giant = "a" * 8000
-    assert p(f"done: inspect type=area oid:1a tag={giant}") \
-        is None
-    assert p(f"done: inspect type=creature oid:1a "
-             f"area={giant} pos=(1,2,3)") is None
-    assert p(f"oid:1a loc:{giant}:1:2:3") is None
+    check(p(f"done: inspect type=area oid:1a tag={giant}") \
+        is None)
+    check(p(f"done: inspect type=creature oid:1a "
+             f"area={giant} pos=(1,2,3)") is None)
+    check(p(f"oid:1a loc:{giant}:1:2:3") is None)
 
 
 def test_giant_inspect_type_refused():
@@ -179,22 +209,22 @@ def test_giant_inspect_type_refused():
     type33 = "a" * 33
     # Unknown words refuse at any length now (the
     # closed-set fix); the cap still bounds the scan.
-    assert p(f"done: inspect type={type32} oid:1a area=A "
-             "pos=(1,2,3) nth=0") is None
-    assert p(f"done: inspect type={type33} oid:1a area=A "
-             "pos=(1,2,3) nth=0") is None
+    check(p(f"done: inspect type={type32} oid:1a area=A "
+             "pos=(1,2,3) nth=0") is None)
+    check(p(f"done: inspect type={type33} oid:1a area=A "
+             "pos=(1,2,3) nth=0") is None)
     # Legit vocabulary still parses.
     for word in ("creature", "placeable", "waypoint",
                  "item", "door", "object"):
         r = p(f"done: inspect type={word} oid:1a area=A "
               "pos=(1,2,3)")
-        assert r["type"] == word, word
+        check(r["type"] == word, word)
     # The pinned giant case, refused in linear time.
     giant = "a" * 8000
-    t0 = time.time()
-    assert p(f"done: inspect type={giant} oid:1a area=A "
-             "pos=(1,2,3)") is None
-    assert time.time() - t0 < 0.25
+    t0 = time.monotonic()
+    check(p(f"done: inspect type={giant} oid:1a area=A "
+             "pos=(1,2,3)") is None)
+    check(time.monotonic() - t0 < 0.25)
 
 
 def test_malformed_result_tokens_refused_not_truncated():
@@ -208,20 +238,20 @@ def test_malformed_result_tokens_refused_not_truncated():
     # presented nth 0. A present-but-malformed field now
     # refuses the row; absent fields (older consumers)
     # still parse as None.
-    assert p("oid:7ffffffeXYZ type:1 loc:A:1:2:3 nth:0") \
-        is None
-    assert p("oid:abcdZZZ") is None
-    assert p("oid:1a type:1junk loc:A:1:2:3 nth:0") is None
-    assert p("oid:1a type:1 loc:A:1:2:3junk nth:0") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0junk") is None
-    assert p("oid:1a type:1 loc:A:1:2 nth:0") is None
-    assert p("oid:1a nth:-1") is None
+    check(p("oid:7ffffffeXYZ type:1 loc:A:1:2:3 nth:0") \
+        is None)
+    check(p("oid:abcdZZZ") is None)
+    check(p("oid:1a type:1junk loc:A:1:2:3 nth:0") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3junk nth:0") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0junk") is None)
+    check(p("oid:1a type:1 loc:A:1:2 nth:0") is None)
+    check(p("oid:1a nth:-1") is None)
     # Absent optional fields still parse (older consumers).
     r = p("RESULT:oid:0000001a")
-    assert r["oid"] == 0x1A and r["type"] is None
-    assert r["position"] is None and r["nth"] is None
+    check(r["oid"] == 0x1A and r["type"] is None)
+    check(r["position"] is None and r["nth"] is None)
     r = p("oid:1a nth:0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     # Done/area nth: nth=5junk once presented nth 5, then
     # dropped to None (the absent-nth shape). Dropping is
     # the same present-but-malformed silent drop the
@@ -230,34 +260,34 @@ def test_malformed_result_tokens_refused_not_truncated():
     # must refuse the row, not pose as an older consumer
     # that omitted it. The hunt must also not skip a
     # malformed first nth= and present a later one.
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,3) nth=5junk") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0junk") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,3) nth=abc") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,3) nth=-1") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=") is None
-    assert p("done: inspect type=creature oid:1a area=A "
-             "pos=(1,2,3) nth=0junk nth=3") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0junk nth=3") is None
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=5junk") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0junk") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=abc") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=-1") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=") is None)
+    check(p("done: inspect type=creature oid:1a area=A "
+             "pos=(1,2,3) nth=0junk nth=3") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0junk nth=3") is None)
     # Absent nth (older consumers) still parses as None,
     # with or without trailing fields after pos/tag.
     r = p("done: inspect type=creature oid:1a area=A "
           "pos=(1,2,3) hp=5/5 pc=0")
-    assert r["oid"] == 0x1A and r["nth"] is None
+    check(r["oid"] == 0x1A and r["nth"] is None)
     r = p("done: inspect type=area oid:1a tag=A "
           "creatures=3")
-    assert r["oid"] == 0x1A and r["nth"] is None
+    check(r["oid"] == 0x1A and r["nth"] is None)
     # Refusal stays linear on a giant malformed nth.
-    t0 = time.time()
-    assert p("done: inspect type=creature oid:1a area=A "
+    t0 = time.monotonic()
+    check(p("done: inspect type=creature oid:1a area=A "
              "pos=(1,2,3) nth=" + "9" * 8000 + "junk") \
-        is None
-    assert time.time() - t0 < 0.25
+        is None)
+    check(time.monotonic() - t0 < 0.25)
 
 
 def test_malformed_done_form_refused_not_partial():
@@ -275,31 +305,31 @@ def test_malformed_done_form_refused_not_partial():
     # carrying the done-form marker must parse as a
     # done/area row whole or be refused; absent oid
     # (older consumers) still parses as None.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2) nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3junk) nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3)XYZ nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=area oid:1a nth=0") is None
-    assert p("done: inspect type=creature oid:1aXYZ tag=x "
-             "area=A pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=creature oid: tag=x "
-             "area=A pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=area oid:ZZ oid:1a "
-             "tag=A nth=0") is None
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2) nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3junk) nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3)XYZ nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=area oid:1a nth=0") is None)
+    check(p("done: inspect type=creature oid:1aXYZ tag=x "
+             "area=A pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=creature oid: tag=x "
+             "area=A pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=area oid:ZZ oid:1a "
+             "tag=A nth=0") is None)
     # Absent oid (older consumers) still parses.
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) nth=0")
-    assert r["oid"] is None and r["area_tag"] == "A"
-    assert r["position"] == (1.0, 2.0, 3.0) and r["nth"] == 0
+    check(r["oid"] is None and r["area_tag"] == "A")
+    check(r["position"] == (1.0, 2.0, 3.0) and r["nth"] == 0)
     r = p("done: inspect type=area tag=A nth=0")
-    assert r["oid"] is None and r["area_tag"] == "A"
+    check(r["oid"] is None and r["area_tag"] == "A")
     # Plain RESULT rows are unaffected.
     r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
 
 
 def test_done_area_hunt_does_not_skip_first_label():
@@ -313,18 +343,18 @@ def test_done_area_hunt_does_not_skip_first_label():
     # label drop the nth hunt refuses. The first
     # area= label must parse whole (area then pos)
     # or the row is refused.
-    assert p("done: inspect type=creature oid:1a tag=x "
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=First area=Second pos=(1,2,3) "
-             "nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+             "nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=First junk area=Second pos=(1,2,3) "
-             "nth=0") is None
+             "nth=0") is None)
     # Single area label with fields before it (the
     # documented tag/name/resref run) still parses.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" resref=commoner003 area=Hall "
           "pos=(1,2,3) nth=0")
-    assert r["area_tag"] == "Hall" and r["nth"] == 0
+    check(r["area_tag"] == "Hall" and r["nth"] == 0)
 
 
 def test_done_hunts_do_not_cross_oid_label():
@@ -338,30 +368,30 @@ def test_done_hunts_do_not_cross_oid_label():
     # oid is the identity the row witnesses, so a present
     # oid label the slot did not consume must refuse the
     # row, never pose as absent or first-wins.
-    assert p("done: inspect type=creature oid:1a oid:2b "
-             "area=A pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=creature area=A "
-             "pos=(1,2,3) oid:2b nth=0") is None
-    assert p("done: inspect type=creature area=A "
-             "pos=(1,2,3) oid:2b") is None
-    assert p("done: inspect type=area tag=A oid:2b "
-             "nth=0") is None
-    assert p("done: inspect type=area tag=A oid:2b") \
-        is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "oid:2b nth=0") is None
+    check(p("done: inspect type=creature oid:1a oid:2b "
+             "area=A pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=creature area=A "
+             "pos=(1,2,3) oid:2b nth=0") is None)
+    check(p("done: inspect type=creature area=A "
+             "pos=(1,2,3) oid:2b") is None)
+    check(p("done: inspect type=area tag=A oid:2b "
+             "nth=0") is None)
+    check(p("done: inspect type=area tag=A oid:2b") \
+        is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "oid:2b nth=0") is None)
     # Single oid in its slot, and absent oid (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) nth=0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["oid"] == 0x1A
+    check(r["oid"] == 0x1A)
     r = p("done: inspect type=area tag=A creatures=3")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
 
 
 def test_result_duplicate_or_misplaced_labels_refused():
@@ -374,26 +404,26 @@ def test_result_duplicate_or_misplaced_labels_refused():
     # A field label the match did not consume refuses
     # the row; this is the RESULT-form twin of the
     # done-form hunt tempering.
-    assert p("oid:1a oid:2b type:1 loc:A:1:2:3 nth:0") is None
-    assert p("oid:XYZ oid:1a") is None
-    assert p("RESULT:oid:1a RESULT:oid:2b") is None
-    assert p("oid:1a type:1 type:2 loc:A:1:2:3 nth:0") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 loc:B:4:5:6 nth:0") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 nth:3") is None
+    check(p("oid:1a oid:2b type:1 loc:A:1:2:3 nth:0") is None)
+    check(p("oid:XYZ oid:1a") is None)
+    check(p("RESULT:oid:1a RESULT:oid:2b") is None)
+    check(p("oid:1a type:1 type:2 loc:A:1:2:3 nth:0") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 loc:B:4:5:6 nth:0") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 nth:3") is None)
     # Out of documented order: present but unconsumed.
-    assert p("oid:1a loc:A:1:2:3 type:1 nth:0") is None
-    assert p("oid:1a nth:0 type:1 loc:A:1:2:3") is None
-    assert p("type:1 oid:1a") is None
+    check(p("oid:1a loc:A:1:2:3 type:1 nth:0") is None)
+    check(p("oid:1a nth:0 type:1 loc:A:1:2:3") is None)
+    check(p("type:1 oid:1a") is None)
     # Legit rows still parse, including an area tag that
     # spells a field label (inside the consumed loc:
     # field, not a second label) and absent optional
     # fields (older consumers).
     r = p("RESULT:oid:1a type:1 loc:A:1:2:3 nth:0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("oid:1a loc:type:1:2:3")
-    assert r["area_tag"] == "type" and r["position"] == (1.0, 2.0, 3.0)
+    check(r["area_tag"] == "type" and r["position"] == (1.0, 2.0, 3.0))
     r = p("oid:1a")
-    assert r["oid"] == 0x1A and r["type"] is None
+    check(r["oid"] == 0x1A and r["type"] is None)
 
 
 def test_done_duplicate_fields_refused_not_first_wins():
@@ -405,32 +435,32 @@ def test_done_duplicate_fields_refused_not_first_wins():
     # Each names which object/place the row witnessed,
     # so a row carrying two values for one field is
     # ambiguous and must refuse, never pick one.
-    assert p("done: inspect type=creature oid:1a "
+    check(p("done: inspect type=creature oid:1a "
              "tag=First tag=Second area=A "
-             "pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+             "pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=A pos=(1,2,3) pos=(9,9,9) "
-             "nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 nth=7") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) area=B nth=0") is None
-    assert p("done: inspect type=area oid:1a "
-             "tag=First tag=Second nth=0") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 nth=7") is None
+             "nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 nth=7") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) area=B nth=0") is None)
+    check(p("done: inspect type=area oid:1a "
+             "tag=First tag=Second nth=0") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 nth=7") is None)
     # Single labels, trailing non-identity fields, and
     # absent nth (older consumers) still parse.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
-    assert r["area_tag"] == "A" and r["nth"] == 0
-    assert r["position"] == (1.0, 2.0, 3.0)
+    check(r["area_tag"] == "A" and r["nth"] == 0)
+    check(r["position"] == (1.0, 2.0, 3.0))
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) hp=5/5")
-    assert r["nth"] is None
+    check(r["nth"] is None)
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["area_tag"] == "A" and r["nth"] == 0
+    check(r["area_tag"] == "A" and r["nth"] == 0)
 
 
 def test_done_duplicate_type_refused_not_first_wins():
@@ -440,18 +470,18 @@ def test_done_duplicate_type_refused_not_first_wins():
     # type as fact (type=creature ... type=door
     # presented creature). Type names what kind of
     # object the row witnessed, so two values refuse.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "type=door area=A pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) type=door nth=0") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "type=creature nth=0") is None
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "type=door area=A pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) type=door nth=0") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "type=creature nth=0") is None)
     # Single type= still parses in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) nth=0")
-    assert r["type"] == "creature"
+    check(r["type"] == "creature")
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["type"] == "area"
+    check(r["type"] == "area")
 
 
 def test_done_nth_before_area_refused_not_dropped():
@@ -464,20 +494,20 @@ def test_done_nth_before_area_refused_not_dropped():
     # label outside its documented slot after pos=
     # refuses the row, as in the area form (nth before
     # tag already refuses).
-    assert p("done: inspect type=creature oid:1a nth=3 "
-             "area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "nth=3 area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "name=\"Bob\" nth=3 area=A pos=(1,2,3)") is None
+    check(p("done: inspect type=creature oid:1a nth=3 "
+             "area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "nth=3 area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "name=\"Bob\" nth=3 area=A pos=(1,2,3)") is None)
     # nth in its documented slot, and absent nth (older
     # consumers), still parse.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=3")
-    assert r["nth"] == 3 and r["area_tag"] == "A"
+    check(r["nth"] == 3 and r["area_tag"] == "A")
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) hp=5/5")
-    assert r["nth"] is None
+    check(r["nth"] is None)
 
 
 def test_done_oid_outside_match_span_refused():
@@ -493,30 +523,30 @@ def test_done_oid_outside_match_span_refused():
     # field check counts type/tag/area/pos/nth over the
     # whole row but never counted oid:. Any oid: label
     # the slot did not consume refuses the row.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 oid:2b") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 oid:2b") is None
-    assert p("done: inspect type=creature tag=x area=A "
-             "pos=(1,2,3) nth=0 oid:2b") is None
-    assert p("done: inspect type=area tag=A nth=0 "
-             "oid:2b") is None
-    assert p("oid:2b done: inspect type=creature "
-             "oid:1a area=A pos=(1,2,3) nth=0") is None
-    assert p("oid:2b done: inspect type=creature "
-             "area=A pos=(1,2,3) nth=0") is None
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 oid:2b") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 oid:2b") is None)
+    check(p("done: inspect type=creature tag=x area=A "
+             "pos=(1,2,3) nth=0 oid:2b") is None)
+    check(p("done: inspect type=area tag=A nth=0 "
+             "oid:2b") is None)
+    check(p("oid:2b done: inspect type=creature "
+             "oid:1a area=A pos=(1,2,3) nth=0") is None)
+    check(p("oid:2b done: inspect type=creature "
+             "area=A pos=(1,2,3) nth=0") is None)
     # Single oid in its slot, and absent oid (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["oid"] == 0x1A
+    check(r["oid"] == 0x1A)
     r = p("done: inspect type=area tag=A creatures=3")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
 
 
 def test_done_nth_outside_match_span_refused():
@@ -531,26 +561,26 @@ def test_done_nth_outside_match_span_refused():
     # misattributes which object the row witnessed.
     # Any nth= label the slot did not consume refuses
     # the row, mirroring the oid: check above.
-    assert p("nth=5 done: inspect type=creature oid:1a "
-             "tag=x area=A pos=(1,2,3)") is None
-    assert p("nth=5 done: inspect type=area oid:1a "
-             "tag=A") is None
-    assert p("nth=5 done: inspect type=creature tag=x "
-             "area=A pos=(1,2,3) hp=5/5") is None
-    assert p("nth=5 done: inspect type=area "
-             "tag=A creatures=3") is None
+    check(p("nth=5 done: inspect type=creature oid:1a "
+             "tag=x area=A pos=(1,2,3)") is None)
+    check(p("nth=5 done: inspect type=area oid:1a "
+             "tag=A") is None)
+    check(p("nth=5 done: inspect type=creature tag=x "
+             "area=A pos=(1,2,3) hp=5/5") is None)
+    check(p("nth=5 done: inspect type=area "
+             "tag=A creatures=3") is None)
     # Single nth in its slot, and absent nth (older
     # consumers), still parse in both forms.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 nth=0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("done: inspect type=creature tag=x area=A "
           "pos=(1,2,3) hp=5/5")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("done: inspect type=area tag=A creatures=3")
-    assert r["oid"] is None and r["nth"] is None
+    check(r["oid"] is None and r["nth"] is None)
 
 
 def test_area_form_area_pos_labels_refused_not_dropped():
@@ -565,27 +595,27 @@ def test_area_form_area_pos_labels_refused_not_dropped():
     # tag= - witnessing a different area than the row
     # named. Any area=/pos= label on an area-form row
     # refuses it; neither label is ever consumed there.
-    assert p("done: inspect type=area oid:1a tag=A "
-             "area=B") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "area=B pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 area=B pos=(1,2,3)") is None
-    assert p("area=B done: inspect type=area oid:1a "
-             "tag=A") is None
-    assert p("pos=(1,2,3) done: inspect type=area "
-             "oid:1a tag=A") is None
+    check(p("done: inspect type=area oid:1a tag=A "
+             "area=B") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "area=B pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 area=B pos=(1,2,3)") is None)
+    check(p("area=B done: inspect type=area oid:1a "
+             "tag=A") is None)
+    check(p("pos=(1,2,3) done: inspect type=area "
+             "oid:1a tag=A") is None)
     # Legit area rows, and creature rows carrying their
     # documented area=/pos=, still parse.
     r = p("done: inspect type=area oid:1a tag=A "
           "creatures=3 nth=0")
-    assert r["area_tag"] == "A" and r["position"] is None
+    check(r["area_tag"] == "A" and r["position"] is None)
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) nth=0")
-    assert r["area_tag"] == "A"
-    assert r["position"] == (1.0, 2.0, 3.0)
+    check(r["area_tag"] == "A")
+    check(r["position"] == (1.0, 2.0, 3.0))
 
 
 def test_cross_form_nth_label_refused_not_dropped():
@@ -600,32 +630,32 @@ def test_cross_form_nth_label_refused_not_dropped():
     # index misattributes which object the row
     # witnessed. Neither form ever consumes the other
     # spelling, so any cross-form label refuses.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth:5") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 nth:5") is None
-    assert p("nth:5 done: inspect type=creature oid:1a "
-             "tag=x area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth:5") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 nth:5") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth=5") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "nth=5") is None
-    assert p("nth=5 oid:1a type:1 loc:A:1:2:3") is None
-    assert p("oid:1a nth=5") is None
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth:5") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 nth:5") is None)
+    check(p("nth:5 done: inspect type=creature oid:1a "
+             "tag=x area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth:5") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 nth:5") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth=5") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "nth=5") is None)
+    check(p("nth=5 oid:1a type:1 loc:A:1:2:3") is None)
+    check(p("oid:1a nth=5") is None)
     # Each form with its own spelling, and absent nth
     # (older consumers), still parse.
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=A pos=(1,2,3) nth=5")
-    assert r["nth"] == 5
+    check(r["nth"] == 5)
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["nth"] == 0
+    check(r["nth"] == 0)
     r = p("oid:1a type:1 loc:A:1:2:3 nth:5")
-    assert r["nth"] == 5
+    check(r["nth"] == 5)
     r = p("oid:1a type:1 loc:A:1:2:3")
-    assert r["nth"] is None
+    check(r["nth"] is None)
 
 
 def test_cross_form_type_loc_done_labels_refused():
@@ -645,54 +675,54 @@ def test_cross_form_type_loc_done_labels_refused():
     # row names another type/object/place. Neither
     # form ever consumes the other spelling, so any
     # cross-form witness label refuses.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 type:2") is None
-    assert p("done: inspect type=creature oid:1a "
-             "type:2 tag=x area=A pos=(1,2,3)") is None
-    assert p("type:2 done: inspect type=creature "
-             "oid:1a tag=x area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 type:2") is None)
+    check(p("done: inspect type=creature oid:1a "
+             "type:2 tag=x area=A pos=(1,2,3)") is None)
+    check(p("type:2 done: inspect type=creature "
+             "oid:1a tag=x area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=A pos=(1,2,3) nth=0 "
-             "loc:B:9:9:9") is None
-    assert p("done: inspect type=creature oid:1a "
+             "loc:B:9:9:9") is None)
+    check(p("done: inspect type=creature oid:1a "
              "loc:B:9:9:9 tag=x area=A "
-             "pos=(1,2,3)") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+             "pos=(1,2,3)") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=A pos=(1,2,3) loc:B:9:9:9 "
-             "nth=0") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 type:2") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "type:2 nth=0") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 loc:B:9:9:9") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "type=door") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "tag=x") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "area=B") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "pos=(9,9,9)") is None
-    assert p("type=door oid:1a type:1 nth:0") is None
-    assert p("tag=x oid:1a") is None
-    assert p("oid:1a type=door") is None
-    assert p("oid:1a area=B pos=(9,9,9)") is None
+             "nth=0") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 type:2") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "type:2 nth=0") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 loc:B:9:9:9") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "type=door") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "tag=x") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "area=B") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "pos=(9,9,9)") is None)
+    check(p("type=door oid:1a type:1 nth:0") is None)
+    check(p("tag=x oid:1a") is None)
+    check(p("oid:1a type=door") is None)
+    check(p("oid:1a area=B pos=(9,9,9)") is None)
     # Each form with its own spelling still parses,
     # and a RESULT area tag spelling a label inside
     # the consumed span (loc:type:...) stays legal.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
-    assert r["type"] == "creature" and r["area_tag"] == "A"
+    check(r["type"] == "creature" and r["area_tag"] == "A")
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["type"] == "area" and r["position"] is None
+    check(r["type"] == "area" and r["position"] is None)
     r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
-    assert r["type"] == 1 and r["area_tag"] == "A"
+    check(r["type"] == 1 and r["area_tag"] == "A")
     r = p("oid:1a type:1 loc:type:1:2:3 nth:0")
-    assert r["area_tag"] == "type"
+    check(r["area_tag"] == "type")
     r = p("oid:1a loc:loc:1:2:3")
-    assert r["area_tag"] == "loc"
+    check(r["area_tag"] == "loc")
 
 
 def test_alt_spelling_witness_labels_refused_not_dropped():
@@ -709,50 +739,50 @@ def test_alt_spelling_witness_labels_refused_not_dropped():
     # that spelling presented the consumed fields (or
     # oid alone) as fact. No form ever consumes these
     # spellings, so any of them refuses the row.
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 oid=2b") is None
-    assert p("oid=2b done: inspect type=creature "
-             "area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 oid=2b") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 oid=2b") is None)
+    check(p("oid=2b done: inspect type=creature "
+             "area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 oid=2b") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=A pos=(1,2,3) nth=0 "
-             "tag:Second") is None
-    assert p("done: inspect type=creature oid:1a "
-             "tag:Second area=A pos=(1,2,3)") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
-             "area=A pos=(1,2,3) nth=0 area:B") is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+             "tag:Second") is None)
+    check(p("done: inspect type=creature oid:1a "
+             "tag:Second area=A pos=(1,2,3)") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
+             "area=A pos=(1,2,3) nth=0 area:B") is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "area=A pos=(1,2,3) nth=0 "
-             "pos:(9,9,9)") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "nth=0 area:B") is None
-    assert p("done: inspect type=area oid:1a tag=A "
-             "pos:(9,9,9) nth=0") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "oid=2b") is None
-    assert p("oid=2b oid:1a") is None
-    assert p("oid:1a tag:Second") is None
-    assert p("oid:1a type:1 loc:A:1:2:3 nth:0 "
-             "area:B") is None
-    assert p("oid:1a pos:(9,9,9)") is None
+             "pos:(9,9,9)") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "nth=0 area:B") is None)
+    check(p("done: inspect type=area oid:1a tag=A "
+             "pos:(9,9,9) nth=0") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "oid=2b") is None)
+    check(p("oid=2b oid:1a") is None)
+    check(p("oid:1a tag:Second") is None)
+    check(p("oid:1a type:1 loc:A:1:2:3 nth:0 "
+             "area:B") is None)
+    check(p("oid:1a pos:(9,9,9)") is None)
     # Own spellings still parse in every form, and a
     # RESULT area tag spelling one of these labels
     # inside the consumed loc: field stays legal.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" area=A pos=(1,2,3) hp=5/5 pc=0 "
           "nth=0")
-    assert r["oid"] == 0x1A and r["area_tag"] == "A"
+    check(r["oid"] == 0x1A and r["area_tag"] == "A")
     r = p("done: inspect type=area oid:1a tag=A nth=0")
-    assert r["type"] == "area" and r["area_tag"] == "A"
+    check(r["type"] == "area" and r["area_tag"] == "A")
     r = p("oid:1a type:1 loc:A:1:2:3 nth:0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("oid:1a loc:tag:1:2:3")
-    assert r["area_tag"] == "tag"
+    check(r["area_tag"] == "tag")
     r = p("oid:1a loc:area:1:2:3")
-    assert r["area_tag"] == "area"
+    check(r["area_tag"] == "area")
     r = p("oid:1a loc:pos:1:2:3")
-    assert r["area_tag"] == "pos"
+    check(r["area_tag"] == "pos")
 
 
 def test_area_type_area_pos_tail_without_tag_refused():
@@ -774,23 +804,23 @@ def test_area_type_area_pos_tail_without_tag_refused():
     # done form always carries area=/pos= (the pattern
     # requires both), so it refuses outright; legit
     # area rows never match that form.
-    assert p("done: inspect type=area oid:1a "
-             "area=Foo pos=(1,2,3) nth=0") is None
-    assert p("done: inspect type=area "
-             "area=Foo pos=(1,2,3)") is None
-    assert p("done: inspect type=area oid:1a "
+    check(p("done: inspect type=area oid:1a "
+             "area=Foo pos=(1,2,3) nth=0") is None)
+    check(p("done: inspect type=area "
+             "area=Foo pos=(1,2,3)") is None)
+    check(p("done: inspect type=area oid:1a "
              "name=\"Foo\" area=Foo pos=(1,2,3) "
-             "creatures=3 nth=0") is None
+             "creatures=3 nth=0") is None)
     # Legit area rows, and creature rows carrying
     # their documented area=/pos=, still parse.
     r = p("done: inspect type=area oid:1a tag=Foo "
           "creatures=3 nth=0")
-    assert r["type"] == "area" and r["area_tag"] == "Foo"
-    assert r["position"] is None
+    check(r["type"] == "area" and r["area_tag"] == "Foo")
+    check(r["position"] is None)
     r = p("done: inspect type=creature oid:1a tag=x "
           "area=Foo pos=(1,2,3) nth=0")
-    assert r["area_tag"] == "Foo"
-    assert r["position"] == (1.0, 2.0, 3.0)
+    check(r["area_tag"] == "Foo")
+    check(r["position"] == (1.0, 2.0, 3.0))
 
 
 def test_result_done_aux_labels_refused_not_dropped():
@@ -806,29 +836,29 @@ def test_result_done_aux_labels_refused_not_dropped():
     # other done-form labels on RESULT rows.
     for lab in ("hp=5/5", "pc=1", "name=\"Bob\"",
                 "resref=commoner003", "creatures=3"):
-        assert p("RESULT:oid:1a type:1 loc:Hall:1:2:3 "
-                 "nth:0 " + lab) is None
-        assert p(lab + " oid:1a type:1 loc:Hall:1:2:3 "
-                 "nth:0") is None
-        assert p("oid:1a " + lab) is None
+        check(p("RESULT:oid:1a type:1 loc:Hall:1:2:3 "
+                 "nth:0 " + lab) is None)
+        check(p(lab + " oid:1a type:1 loc:Hall:1:2:3 "
+                 "nth:0") is None)
+        check(p("oid:1a " + lab) is None)
     # Legit done rows carrying their auxiliary labels
     # still parse, as do plain RESULT rows.
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"Bob\" resref=commoner003 area=Hall "
           "pos=(1,2,3) hp=5/5 pc=0 nth=0")
-    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    check(r["oid"] == 0x1A and r["area_tag"] == "Hall")
     r = p("done: inspect type=area oid:1a tag=Hall "
           "creatures=3 nth=0")
-    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    check(r["type"] == "area" and r["area_tag"] == "Hall")
     r = p("oid:1a type:1 loc:Hall:1:2:3 nth:0")
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     # A loc: area segment spelling a label contains
     # "=", which no NWN tag does: refused now (see
     # test_equals_in_tag_resref_area_values_refused),
     # superseding the earlier inside-span exemption
     # for this shape.
-    assert p("oid:1a type:1 loc:hp=5:1:2:3 nth:0") is None
-    assert p("oid:1a type:1 loc:name=Bob:1:2:3 nth:0") is None
+    check(p("oid:1a type:1 loc:hp=5:1:2:3 nth:0") is None)
+    check(p("oid:1a type:1 loc:name=Bob:1:2:3 nth:0") is None)
 
 
 def test_colon_aux_labels_refused_not_dropped():
@@ -848,24 +878,24 @@ def test_colon_aux_labels_refused_not_dropped():
     res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
     for lab in ("hp:9/9", "pc:1", "name:Eve",
                 "resref:commoner003", "creatures:3"):
-        assert p(done + " " + lab) is None
-        assert p(lab + " " + done) is None
-        assert p(area + " " + lab) is None
-        assert p(res + " " + lab) is None
-        assert p(lab + " " + res) is None
+        check(p(done + " " + lab) is None)
+        check(p(lab + " " + done) is None)
+        check(p(area + " " + lab) is None)
+        check(p(res + " " + lab) is None)
+        check(p(lab + " " + res) is None)
     # Legit rows still parse, including =-spelling
     # auxiliary labels on the done/area forms and a
     # RESULT area tag spelling a colon auxiliary label
     # inside the consumed loc: field.
     r = p(done)
-    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    check(r["oid"] == 0x1A and r["area_tag"] == "Hall")
     r = p("done: inspect type=area oid:1a tag=Hall "
           "creatures=3 nth=0")
-    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    check(r["type"] == "area" and r["area_tag"] == "Hall")
     r = p(res)
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
     r = p("oid:1a type:1 loc:hp:1:2:3 nth:0")
-    assert r["area_tag"] == "hp"
+    check(r["area_tag"] == "hp")
 
 
 def test_duplicate_aux_and_area_hp_pc_refused():
@@ -887,22 +917,22 @@ def test_duplicate_aux_and_area_hp_pc_refused():
             "creatures=3 nth=0")
     for lab in ("hp=9/9", "pc=1", "name=\"Eve\"",
                 "resref=commoner004"):
-        assert p(done + " " + lab) is None
-        assert p(lab + " " + done) is None
-    assert p(done + " creatures=3 creatures=7") is None
-    assert p(area + " creatures=7") is None
-    assert p("creatures=7 " + area) is None
+        check(p(done + " " + lab) is None)
+        check(p(lab + " " + done) is None)
+    check(p(done + " creatures=3 creatures=7") is None)
+    check(p(area + " creatures=7") is None)
+    check(p("creatures=7 " + area) is None)
     for lab in ("hp=5/5", "pc=0"):
-        assert p(area + " " + lab) is None
-        assert p(lab + " " + area) is None
-        assert p("done: inspect type=area oid:1a "
-                 "tag=Hall " + lab + " nth=0") is None
+        check(p(area + " " + lab) is None)
+        check(p(lab + " " + area) is None)
+        check(p("done: inspect type=area oid:1a "
+                 "tag=Hall " + lab + " nth=0") is None)
     # Legit rows still parse: single auxiliary
     # labels on the form that writes them.
     r = p(done)
-    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    check(r["oid"] == 0x1A and r["area_tag"] == "Hall")
     r = p(area)
-    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    check(r["type"] == "area" and r["area_tag"] == "Hall")
 
 
 def test_cross_form_aux_labels_refused_not_dropped():
@@ -924,32 +954,32 @@ def test_cross_form_aux_labels_refused_not_dropped():
     area = ("done: inspect type=area oid:1a tag=Hall "
             "name=\"Hall\" creatures=3 placeables=5 nth=0")
     for lab in ("creatures=3", "placeables=5"):
-        assert p(done + " " + lab) is None
-        assert p(lab + " " + done) is None
-        assert p("done: inspect type=door oid:1a tag=d "
+        check(p(done + " " + lab) is None)
+        check(p(lab + " " + done) is None)
+        check(p("done: inspect type=door oid:1a tag=d "
                  "name=\"Door\" resref=nw_door area=Hall "
                  "pos=(1,2,3) locked=1 open=0 " + lab +
-                 " nth=0") is None
+                 " nth=0") is None)
     for lab in ("resref=hall001",):
-        assert p(area + " " + lab) is None
-        assert p(lab + " " + area) is None
-        assert p("done: inspect type=area oid:1a "
-                 "tag=Hall " + lab + " nth=0") is None
-    assert p(area + " placeables=7") is None
-    assert p("placeables=7 " + area) is None
-    assert p(area + " placeables:7") is None
-    assert p(done + " placeables:7") is None
+        check(p(area + " " + lab) is None)
+        check(p(lab + " " + area) is None)
+        check(p("done: inspect type=area oid:1a "
+                 "tag=Hall " + lab + " nth=0") is None)
+    check(p(area + " placeables=7") is None)
+    check(p("placeables=7 " + area) is None)
+    check(p(area + " placeables:7") is None)
+    check(p(done + " placeables:7") is None)
     res = "oid:1a type:1 loc:Hall:1:2:3 nth:0"
-    assert p(res + " placeables=5") is None
-    assert p("placeables=5 " + res) is None
-    assert p(res + " placeables:5") is None
+    check(p(res + " placeables=5") is None)
+    check(p("placeables=5 " + res) is None)
+    check(p(res + " placeables:5") is None)
     # Legit rows still parse, area name= included.
     r = p(done)
-    assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
+    check(r["oid"] == 0x1A and r["area_tag"] == "Hall")
     r = p(area)
-    assert r["type"] == "area" and r["area_tag"] == "Hall"
+    check(r["type"] == "area" and r["area_tag"] == "Hall")
     r = p(res)
-    assert r["oid"] == 0x1A and r["nth"] == 0
+    check(r["oid"] == 0x1A and r["nth"] == 0)
 
 
 def test_type_conditional_labels_refused_not_dropped():
@@ -1001,10 +1031,10 @@ def test_type_conditional_labels_refused_not_dropped():
             res + " dm=1", "frozen=1 " + res,
             res + " locked=1", res + " open:1",
             res + " dm:1"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (creature, door, placeable,
                 done("waypoint", ""), area, res):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_hp_pc_creature_only_labels_refused_not_dropped():
@@ -1036,13 +1066,13 @@ def test_hp_pc_creature_only_labels_refused_not_dropped():
             done("object", "pc=1"),
             "hp=5/5 " + door,
             door + " pc=1"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("creature",
                      "hp=5/5 pc=0 dm=0 frozen=0"),
                 door,
                 done("placeable", "locked=1"),
                 done("waypoint", "")):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_unknown_type_and_malformed_aux_values_refused():
@@ -1092,7 +1122,7 @@ def test_unknown_type_and_malformed_aux_values_refused():
                              "placeables=-3"),
                 area.replace("creatures=3 ", "")
                 + " creatures=banana"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (creature,
                 done("creature",
                      "hp=-5/10 pc=1 dm=1 frozen=1").replace(
@@ -1106,7 +1136,7 @@ def test_unknown_type_and_malformed_aux_values_refused():
                 area,
                 area.replace("creatures=3 placeables=5",
                              "creatures=0 placeables=1000")):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_aux_int_values_must_fit_int32():
@@ -1133,13 +1163,13 @@ def test_aux_int_values_must_fit_int32():
                              "creatures=9999999999"),
                 area.replace("placeables=5",
                              "placeables=2147483648")):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("creature",
                      "hp=2147483647/2147483647 pc=0"),
                 done("creature", "hp=-2147483648/5 pc=0"),
                 area.replace("creatures=3",
                              "creatures=995")):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_result_type_oid_sentinel_empty_tag_resref_refused():
@@ -1190,11 +1220,11 @@ def test_result_type_oid_sentinel_empty_tag_resref_refused():
                 done("placeable", "locked=1", resref=""),
                 done("waypoint", "", resref=""),
                 done("item", "", resref="")):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for t in (1, 2, 4, 8, 16, 32, 64, 128, 256, 512):
         r = p("oid:1a type:" + str(t) +
               " loc:Hall:1:2:3 nth:0")
-        assert r is not None and r["type"] == t, t
+        check(r is not None and r["type"] == t, t)
     for row in ("oid:1a loc:Hall:1:2:3 nth:0",
                 done("creature",
                      "hp=5/5 pc=1 dm=0 frozen=0", resref=""),
@@ -1203,7 +1233,7 @@ def test_result_type_oid_sentinel_empty_tag_resref_refused():
                 done("door", "locked=1 open=0"),
                 done("object", "", resref=""),
                 area):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_oid_minus_one_name_shape_empty_area_refused():
@@ -1263,7 +1293,7 @@ def test_oid_minus_one_name_shape_empty_area_refused():
                 "oid:1a type:128 loc::1:2:3 nth:0",
                 "oid:1a type:256 loc::1:2:3 nth:0",
                 "oid:1a type:512 loc::1:2:3 nth:0"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("creature", "hp=5/5 pc=0", name='""'),
                 done("creature", "hp=5/5 pc=0",
                      name='"Maria del Mar"'),
@@ -1275,7 +1305,7 @@ def test_oid_minus_one_name_shape_empty_area_refused():
                 "oid:1a loc::1:2:3 nth:0",
                 "oid:fffffffe type:1 loc:Hall:1:2:3 nth:0",
                 area):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_label_shaped_words_inside_quoted_name_parse():
@@ -1300,14 +1330,14 @@ def test_label_shaped_words_inside_quoted_name_parse():
                  '"creatures=3"', '"pos=(9,9,9)"',
                  '"type:2"', '"Bob resref=x pc=1"'):
         r = p(done(name))
-        assert r is not None, name
-        assert r["oid"] == 0x1A and r["area_tag"] == "Hall"
-        assert r["nth"] == 0 and r["position"] == (1.0, 2.0, 3.0)
+        check(r is not None, name)
+        check(r["oid"] == 0x1A and r["area_tag"] == "Hall")
+        check(r["nth"] == 0 and r["position"] == (1.0, 2.0, 3.0))
     # Area form: same masking, name= stays legal there.
     r = p("done: inspect type=area oid:1a tag=Hall "
           "name=\"hp=5/5 area=Eve\" creatures=3 "
           "placeables=5 nth=0")
-    assert r is not None and r["area_tag"] == "Hall"
+    check(r is not None and r["area_tag"] == "Hall")
     # A label only inside the name is not a field: no real
     # nth= means the absent-nth shape, and a fake
     # area=/pos= tail inside the name cannot stand in for
@@ -1315,22 +1345,22 @@ def test_label_shaped_words_inside_quoted_name_parse():
     r = p("done: inspect type=creature oid:1a tag=x "
           "name=\"nth=3\" resref=r area=Hall pos=(1,2,3) "
           "hp=5/5 pc=0")
-    assert r is not None and r["nth"] is None
-    assert p("done: inspect type=creature oid:1a tag=x "
+    check(r is not None and r["nth"] is None)
+    check(p("done: inspect type=creature oid:1a tag=x "
              "name=\"area=Eve pos=(9,9,9)\" resref=r "
-             "hp=5/5 pc=0 nth=0") is None
+             "hp=5/5 pc=0 nth=0") is None)
     # Real refusals outside the quotes are unchanged:
     # duplicate real hp=, a second real name=, a real
     # wrong-type locked= on a creature, and malformed
     # name shapes carrying a label.
-    assert p(done('"hp=9/9"',
-                  tail="hp=5/5 hp=6/6 pc=0")) is None
-    assert p(done('"Bob"') + " name=\"Eve\"") is None
-    assert p(done('"locked=0"',
-                  tail="hp=5/5 pc=0 locked=1")) is None
-    assert p(done("hp=9/9")) is None
-    assert p(done('"hp=9/9')) is None
-    assert p(done('"' + "n" * 60 + " hp=9/9\"")) is None
+    check(p(done('"hp=9/9"',
+                  tail="hp=5/5 hp=6/6 pc=0")) is None)
+    check(p(done('"Bob"') + " name=\"Eve\"") is None)
+    check(p(done('"locked=0"',
+                  tail="hp=5/5 pc=0 locked=1")) is None)
+    check(p(done("hp=9/9")) is None)
+    check(p(done('"hp=9/9')) is None)
+    check(p(done('"' + "n" * 60 + " hp=9/9\"")) is None)
 
 
 def test_equals_in_tag_resref_area_values_refused():
@@ -1360,14 +1390,14 @@ def test_equals_in_tag_resref_area_values_refused():
                 "oid:1a type:1 loc:a=b:1:2:3 nth:0",
                 "oid:1a type:1 loc:=Hall:1:2:3 nth:0",
                 done() + " tag=a=b"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done(), done(tag="Bob_2", area="Hall_1"),
                 "done: inspect type=area oid:1a tag=Hall "
                 "name=\"Hall\" creatures=3 placeables=5 nth=0",
                 "oid:1a type:1 loc:Hall:1:2:3 nth:0",
                 done().replace('name="Bob"',
                                'name="tag=a=b"')):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_overlong_resref_refused():
@@ -1402,19 +1432,19 @@ def test_overlong_resref_refused():
                     "resref=r ", ""),
                 done("creature", "hp=5/5 pc=0").replace(
                     "resref=r ", "") + " resref=" + long17):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("creature", "hp=5/5 pc=0",
                      "nw_it_mpotion001"),
                 done("creature", "hp=5/5 pc=1", ""),
                 done("object", "", ""),
                 done("creature", "hp=5/5 pc=0").replace(
                     "resref=r ", "")):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
     # A long resref= word inside a quoted name is name
     # text, not a field (masked before the label scans).
     r = p(done("creature", "hp=5/5 pc=0").replace(
         "name=\"N\"", "name=\"resref=" + long17 + "\""))
-    assert r is not None and r["oid"] == 0x1A
+    check(r is not None and r["oid"] == 0x1A)
 
 
 def test_tag_like_charset_and_length_refused():
@@ -1442,7 +1472,7 @@ def test_tag_like_charset_and_length_refused():
     for bad in ("a:b", "a/b", "a,b", "a.b", "a-b",
                 "a+b", "a(b)", "a\"b", "a" * 33,
                 "a" * 100):
-        assert p(done(tag=bad)) is None, bad
+        check(p(done(tag=bad)) is None, bad)
     for row in (done(area="a:b"), done(area="a/b"),
                 done(area="a,b"), done(area="a-b"),
                 done(resref="a:b"), done(resref="a/b"),
@@ -1455,7 +1485,7 @@ def test_tag_like_charset_and_length_refused():
                 "oid:1a type:1 loc:a,b:1:2:3 nth:0",
                 "oid:1a type:1 loc:a-b:1:2:3 nth:0",
                 done() + " tag=a:b"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done(), done(tag="a" * 32),
                 done(tag="RGX_PC2", area="Hall_1"),
                 done(tag="dmfi_start_door_merchants"),
@@ -1466,7 +1496,7 @@ def test_tag_like_charset_and_length_refused():
                 + ":1:2:3 nth:0",
                 done().replace('name="Bob"',
                                'name="tag=a:b"')):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_dm_pc_contradiction_and_zero_hp_max_refused():
@@ -1502,7 +1532,7 @@ def test_dm_pc_contradiction_and_zero_hp_max_refused():
                 done("hp=5/000 pc=0 dm=0"),
                 "hp=5/0 " + creature.replace("hp=5/5 ", ""),
                 creature.replace("hp=5/5 ", "") + " hp=5/0"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (creature,
                 done("hp=5/5 pc=1 dm=1 frozen=0").replace(
                     "resref=r", "resref="),
@@ -1516,7 +1546,7 @@ def test_dm_pc_contradiction_and_zero_hp_max_refused():
                     "resref=r", "resref=").replace(
                     "name=\"N\"",
                     "name=\"dm=1 pc=0 hp=5/0\"")):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_area_form_nonzero_nth_refused():
@@ -1538,7 +1568,7 @@ def test_area_form_nonzero_nth_refused():
                 area + "nth=1",
                 area + "nth=0005",
                 area + "nth=2147483647"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (area + "nth=0",
                 area + "nth=000",
                 area.rstrip(),
@@ -1546,7 +1576,7 @@ def test_area_form_nonzero_nth_refused():
                              "name=\"nth=5\"") + "nth=0",
                 "done: inspect type=creature oid:1a "
                 "tag=x area=Hall pos=(1,2,3) nth=5"):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_area_counts_over_count_loop_cap_refused():
@@ -1571,7 +1601,7 @@ def test_area_counts_over_count_loop_cap_refused():
                 area + "creatures=0001001 placeables=0 nth=0",
                 area + "creatures=2147483647 placeables=0 nth=0",
                 area + "placeables=1001 nth=0"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (area + "creatures=1000 placeables=0 nth=0",
                 area + "creatures=0 placeables=1000 nth=0",
                 area + "creatures=600 placeables=400 nth=0",
@@ -1581,7 +1611,7 @@ def test_area_counts_over_count_loop_cap_refused():
                 area.replace("name=\"Hall\"",
                              "name=\"creatures=1001\"")
                 + "creatures=3 placeables=2 nth=0"):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_pc_with_nonempty_resref_refused():
@@ -1603,7 +1633,7 @@ def test_pc_with_nonempty_resref_refused():
                      resref="commoner003"),
                 done("hp=5/5 pc=1 dm=1 frozen=0"),
                 done("hp=5/5 pc=1")):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("hp=5/5 pc=1 dm=0 frozen=0",
                      resref=""),
                 done("hp=5/5 pc=1 dm=1 frozen=0",
@@ -1619,7 +1649,7 @@ def test_pc_with_nonempty_resref_refused():
                      name='"resref=commoner003"'),
                 done("hp=5/5 pc=0 dm=0 frozen=0",
                      name='"pc=1"')):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_dm_with_nonempty_resref_refused():
@@ -1650,7 +1680,7 @@ def test_dm_with_nonempty_resref_refused():
                 done("hp=5/5 frozen=0") + " dm=1",
                 done("hp=5/5 pc=0 dm=1 frozen=0",
                      resref="")):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("hp=5/5 dm=1 frozen=0",
                      resref=""),
                 done("hp=5/5 pc=1 dm=1 frozen=0",
@@ -1668,7 +1698,7 @@ def test_dm_with_nonempty_resref_refused():
                      name='"resref=commoner003"'),
                 done("hp=5/5 pc=0 dm=0 frozen=0",
                      name='"dm=1"')):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_uppercase_resref_refused():
@@ -1708,7 +1738,7 @@ def test_uppercase_resref_refused():
                 done("creature", "hp=5/5 pc=0").replace(
                     "resref=r ", "") +
                 " resref=Commoner003"):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     for row in (done("creature", "hp=5/5 pc=0",
                      "commoner003"),
                 done("creature", "hp=5/5 pc=0",
@@ -1719,7 +1749,7 @@ def test_uppercase_resref_refused():
                     "resref=r ", ""),
                 done("creature", "hp=5/5 pc=0",
                      name='"resref=Commoner003"')):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
 
 def test_unknown_uppercase_and_bare_tokens_refused():
@@ -1763,7 +1793,7 @@ def test_unknown_uppercase_and_bare_tokens_refused():
             res + " trailing",
             area + " trailing words",
             "garbage " + area):
-        assert p(row) is None, row
+        check(p(row) is None, row)
     # Legit rows still parse: all three forms, a
     # label-shaped / bare-word quoted name (masked),
     # a RESULT loc: area tag spelling a label, and
@@ -1776,8 +1806,42 @@ def test_unknown_uppercase_and_bare_tokens_refused():
                 "done: inspect type=creature tag=x "
                 "area=Hall pos=(1,2,3)",
                 "oid:1a"):
-        assert p(row) is not None, row
+        check(p(row) is not None, row)
 
+
+def test_audit643_boundaries_and_hostile_matrix():
+    # Exact scan-cap pair: 8192 parses, 8193 refuses.
+    row = "oid:" + "0" * (8192 - len("oid:1a nth:0")) + "1a nth:0"
+    check(len(row) == 8192)
+    check(p(row) == {"oid": 0x1A, "type": None, "area_tag": None,
+                     "position": None, "nth": 0})
+    check(p("0" + row) is None)
+    # Coordinate magnitude edges on every axis/sign.
+    check(p("oid:1a loc:A:-1000000:1000000:1000000")["position"]
+          == (-1000000.0, 1000000.0, 1000000.0))
+    check(p("oid:1a loc:A:0:0:1000001") is None)
+    check(p("oid:1a loc:A:0:-1000001:0") is None)
+    # Non-str matrix widened; str subclass parses fully.
+    for bad in (True, False, [], {}, object(), 1j):
+        check(p(bad) is None, repr(type(bad)))
+    class Row(str):
+        pass
+    check(p(Row("oid:1a")) == {"oid": 0x1A, "type": None,
+                               "area_tag": None, "position": None,
+                               "nth": None})
+    # Hostile strings refuse; residuals pinned visible.
+    check(p("oid:1a\ud800") is None)
+    check(p("oid:\uff11\uff12") is None)
+    check(p("oid:1a\x00") is None)
+    check(p("oid:1a nth:\u0663")["nth"] == 3)
+    check(p(" oid:1a ")["oid"] == 0x1A)
+    check(p("oid:1a\nnth:0")["nth"] == 0)
+    # Key set is exactly the five witness fields.
+    check(sorted(p("oid:1a")) == ["area_tag", "nth", "oid",
+                                  "position", "type"])
+
+
+EXPECTED_CHECKS = 721
 
 if __name__ == "__main__":
     test_legit_rows_still_parse()
@@ -1826,4 +1890,9 @@ if __name__ == "__main__":
     test_dm_with_nonempty_resref_refused()
     test_uppercase_resref_refused()
     test_unknown_uppercase_and_bare_tokens_refused()
-    print("test_bridge_inspect_result_bounds: OK")
+    test_audit643_boundaries_and_hostile_matrix()
+    if CHECKS != EXPECTED_CHECKS:
+        raise AssertionError("check count %d != pinned %d"
+                             % (CHECKS, EXPECTED_CHECKS))
+    print("test_bridge_inspect_result_bounds: PASS (%d checks)"
+          % CHECKS)
