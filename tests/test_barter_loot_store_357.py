@@ -22,9 +22,17 @@ refusals pin their messages; negative legs pin the
 recorded other_replies identity so a dropped event cannot
 false-green them.
 
-Residuals still open on #638, not endorsed here: exact
-result-envelope + queued-frame byte pins per leg family
-(b); barter/loot/identify matrix completion incl. a real
+Step (b) landed in section 7 below: exact result-envelope
+pins (full key set plus every non-elapsed value) and exact
+queued-frame byte pins for every witnessed entry point, in
+both the timeout=0 unwitnessed shape and the witnessed
+shape, plus exact other_replies / identify-surface entries
+and the use_item sent surface. Note the loot envelope
+gains a "minor" key only when witnessed; both shapes are
+pinned exactly so that asymmetry cannot drift silently.
+
+Residuals still open on #638, not endorsed here:
+barter/loot/identify matrix completion incl. a real
 identify success/failure bracket (e); exact ring cap +
 eviction identity and the real reset path (f); equal-gold
 confirm direction in the live client.
@@ -51,7 +59,7 @@ OTHER = 0x55667788
 OWN = 0x01020304
 
 CHECKS = [0]
-EXPECTED_CHECKS = 553
+EXPECTED_CHECKS = 655
 
 
 def check(cond, label):
@@ -65,6 +73,44 @@ def check_eq(got, want, label):
     if got != want:
         raise AssertionError(
             "%s: got %r want %r" % (label, got, want))
+
+
+BARTER_KEYS = ["elapsed_s", "other_replies", "reset",
+               "verdict", "witness", "witnessed"]
+LOOT_KEYS = ["direction", "elapsed_s", "flag",
+             "other_replies", "reply", "reset", "verdict",
+             "witnessed"]
+# Witnessed loot legs gain "minor"; pinned, not smoothed.
+LOOT_KEYS_W = ["direction", "elapsed_s", "flag", "minor",
+               "other_replies", "reply", "reset", "verdict",
+               "witnessed"]
+IDENTIFY_KEYS = ["ambient_traffic_seen", "elapsed_s",
+                 "item_present_after", "item_present_before",
+                 "message_kinds", "new_examine_replies",
+                 "new_other_loot_replies", "new_server_texts",
+                 "new_store_replies",
+                 "new_unbound_examine_replies",
+                 "repository_after", "repository_before",
+                 "repository_delta", "reset", "success",
+                 "traffic_seen"]
+
+
+def check_envelope(res, keys, want, label):
+    """Exact envelope (#638 class 2): full key set, every
+    non-elapsed value exact, elapsed bounded. want holds
+    every key except elapsed_s."""
+    check_eq(sorted(res.keys()), keys, label + " keys")
+    got = {k: v for k, v in res.items() if k != "elapsed_s"}
+    check_eq(got, want, label + " envelope")
+    check(0 <= res["elapsed_s"] < 2.0,
+          label + " elapsed bounded: %r" % res["elapsed_s"])
+
+
+def check_queued(queued, want_hex, label):
+    """Exact queued outbound frames, byte for byte (#638
+    class 2: wire bytes were never read back)."""
+    check_eq([bytes(x).hex() for x in queued], want_hex,
+             label + " queued bytes")
 
 
 def fresh():
@@ -423,6 +469,335 @@ def main():
     check(res["witnessed"] is True, "fast pickup witnessed")
     check(res["elapsed_s"] > 0, "elapsed_s positive")
     check(res["elapsed_s"] < 1.0, "elapsed_s bounded")
+
+    # ---- 7. exact result envelopes + queued-frame bytes
+    # (#638 step (b), class 2). Every witnessed entry point,
+    # timeout=0 unwitnessed shape first: full key set, every
+    # non-elapsed value, and the exact bytes queued. A call
+    # sending wrong major/minor/oid bytes while still
+    # matching an injected reply now fails here.
+    barter_idle = {"witnessed": False, "verdict": None,
+                   "witness": None, "reset": False,
+                   "other_replies": []}
+    t0_legs = (
+        ("barter_start t0",
+         lambda s: s.barter_start_witnessed(OTHER, OWN,
+                                            timeout=0),
+         BARTER_KEYS, barter_idle,
+         ["7023010f000000887766550403020100"]),
+        ("barter_accept t0",
+         lambda s: s.barter_accept_witnessed(True, timeout=0),
+         BARTER_KEYS, barter_idle, ["7023090700000090"]),
+        ("barter_accept False t0",
+         lambda s: s.barter_accept_witnessed(False, timeout=0),
+         BARTER_KEYS, barter_idle, ["7023090700000080"]),
+        ("barter_lock t0",
+         lambda s: s.barter_lock_witnessed(True, timeout=0),
+         BARTER_KEYS, barter_idle, ["7023070700000090"]),
+        ("barter_close t0",
+         lambda s: s.barter_close_witnessed(timeout=0),
+         BARTER_KEYS, barter_idle, ["7023030700000090"]),
+        ("pickup t0",
+         lambda s: s.pickup_witnessed(ITEM, timeout=0),
+         LOOT_KEYS,
+         {"witnessed": False, "verdict": None, "reply": None,
+          "direction": None, "flag": None, "reset": False,
+          "other_replies": []},
+         ["700c0511000000443322110000007f000000"]),
+        ("store_buy t0",
+         lambda s: s.store_buy_witnessed(ITEM, timeout=0),
+         LOOT_KEYS,
+         {"witnessed": False, "verdict": None, "reply": None,
+          "direction": "buy", "flag": None, "reset": False,
+          "other_replies": []},
+         ["700701110000004433221100000000007f00"]),
+        ("store_sell t0",
+         lambda s: s.store_sell_witnessed(ITEM, timeout=0),
+         LOOT_KEYS,
+         {"witnessed": False, "verdict": None, "reply": None,
+          "direction": "sell", "flag": None, "reset": False,
+          "other_replies": []},
+         ["7007020b0000004433221100"]),
+        ("inventory equip t0",
+         lambda s: s.inventory_witnessed("equip", ITEM,
+                                         timeout=0, slot=4),
+         LOOT_KEYS,
+         {"witnessed": False, "verdict": None, "reply": None,
+          "direction": None, "flag": None, "reset": False,
+          "other_replies": []},
+         ["700c0113000000443322110000007f0400000000"]),
+        ("store_identify t0",
+         lambda s: s.store_identify_witnessed(ITEM, timeout=0),
+         IDENTIFY_KEYS,
+         {"ambient_traffic_seen": False,
+          "item_present_after": False,
+          "item_present_before": False, "message_kinds": {},
+          "new_examine_replies": [],
+          "new_other_loot_replies": [], "new_server_texts": [],
+          "new_store_replies": [],
+          "new_unbound_examine_replies": [],
+          "repository_after": {}, "repository_before": {},
+          "repository_delta": False, "reset": False,
+          "success": None, "traffic_seen": False},
+         ["7007070b0000004433221100"]),
+    )
+    for label, fn, keys, want, want_q in t0_legs:
+        s, q = fresh()
+        res = fn(s)
+        check_envelope(res, keys, want, label)
+        check_queued(q, want_q, label)
+    # inventory_read envelope + both refresh frames exact.
+    s, q = fresh()
+    res = s.inventory_read(refresh=True, timeout=0)
+    check_eq(sorted(res.keys()),
+             ["refreshed", "refreshed_tags", "seen", "tags",
+              "waited_s"], "inventory_read t0 keys")
+    check_eq({k: v for k, v in res.items()
+              if k != "waited_s"},
+             {"refreshed": False,
+              "refreshed_tags": {"R": False, "I": False},
+              "seen": False, "tags": {}},
+             "inventory_read t0 envelope")
+    check(0 <= res["waited_s"] < 2.0,
+          "inventory_read waited bounded")
+    check_queued(q, ["700d010b0000000000007f80",
+                     "700d010b0000000000007f90"],
+                 "inventory_read t0")
+
+    # Witnessed barter shapes: witness entry exact apart
+    # from its wall-clock stamp, queued bytes exact.
+    def barter_witnessed(label, inject, call, want, want_q):
+        s, q = fresh()
+        later(lambda: s._record_barter(inject))
+        res = call(s)
+        w = dict(res["witness"])
+        at = w.pop("at")
+        check(isinstance(at, float) and at > 0,
+              label + " witness stamp")
+        check_envelope(dict(res, witness=w), BARTER_KEYS,
+                       want, label)
+        check_queued(q, want_q, label)
+
+    barter_witnessed(
+        "barter_start witnessed",
+        barter_frame(2, struct.pack("<II", OTHER, OWN)),
+        lambda s: s.barter_start_witnessed(OTHER, OWN,
+                                           timeout=1.0),
+        {"witnessed": True, "verdict": "started",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 2, "seq": 1,
+                     "body": struct.pack("<II", OTHER, OWN),
+                     "parsed": {"kind": "start",
+                                "object_id": OTHER,
+                                "other_id": OWN,
+                                "raw": "8877665504030201"}}},
+        ["7023010f000000887766550403020100"])
+    barter_witnessed(
+        "barter_accept witnessed",
+        barter_frame(10, bytes([fragment_byte([True, True])])),
+        lambda s: s.barter_accept_witnessed(True, timeout=1.0),
+        {"witnessed": True, "verdict": "accepted",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 10, "seq": 1,
+                     "body": b"\xb8",
+                     "parsed": {"kind": "accept",
+                                "flags": [True, True],
+                                "fragment": 0xB8,
+                                "raw": "b8"}}},
+        ["7023090700000090"])
+    barter_witnessed(
+        "barter_lock witnessed",
+        barter_frame(8, bytes([fragment_byte([True, False])])),
+        lambda s: s.barter_lock_witnessed(True, timeout=1.0),
+        {"witnessed": True, "verdict": "locked",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 8, "seq": 1,
+                     "body": b"\xb0",
+                     "parsed": {"kind": "lock_list",
+                                "flags": [True, False],
+                                "fragment": 0xB0,
+                                "raw": "b0"}}},
+        ["7023070700000090"])
+    barter_witnessed(
+        "barter_close witnessed",
+        barter_frame(4, bytes([fragment_byte([True])])),
+        lambda s: s.barter_close_witnessed(timeout=1.0),
+        {"witnessed": True, "verdict": "closed",
+         "reset": False, "other_replies": [],
+         "witness": {"major": 0x23, "minor": 4, "seq": 1,
+                     "body": b"\x90",
+                     "parsed": {"kind": "close", "flag": True,
+                                "fragment": 0x90,
+                                "raw": "90"}}},
+        ["7023030700000090"])
+
+    # Witnessed loot shapes (envelope gains "minor").
+    s, q = fresh()
+    later(lambda: s._record_loot(oid_flag_frame(
+        0x0C, 0x05, ITEM, flag=False)))
+    res = s.pickup_witnessed(ITEM, timeout=1.0)
+    check_envelope(res, LOOT_KEYS_W,
+                   {"witnessed": True, "verdict": "confirmed",
+                    "direction": None, "flag": False,
+                    "minor": 5, "reset": False,
+                    "other_replies": [],
+                    "reply": {"object_id": ITEM, "flag": False,
+                              "fragment": 0x80,
+                              "raw": "4433221180"}},
+                   "pickup witnessed")
+    check_queued(q, ["700c0511000000443322110000007f000000"],
+                 "pickup witnessed")
+    s, q = fresh()
+    later(lambda: s._record_loot(confirm_frame(ITEM, 400)))
+    res = s.store_buy_witnessed(ITEM, timeout=1.0)
+    check_envelope(res, LOOT_KEYS_W,
+                   {"witnessed": True, "verdict": "confirmed",
+                    "direction": "unknown", "flag": None,
+                    "minor": 3, "reset": False,
+                    "other_replies": [],
+                    "reply": {"object_id": ITEM,
+                              "store_gold": 400,
+                              "raw": "4433221190010000"}},
+                   "store_buy witnessed")
+    check_queued(q, ["700701110000004433221100000000007f00"],
+                 "store_buy witnessed")
+    s, q = fresh()
+    panel = (bytes([0]) + struct.pack("<h", 100)
+             + bytes([90, 0]) + struct.pack("<iii", 0, 0, 500)
+             + b"\x80\x90")
+    s._record_loot(frame(0x07, 0x04, panel))
+    later(lambda: s._record_loot(confirm_frame(ITEM, 650)))
+    res = s.store_sell_witnessed(ITEM, timeout=1.0)
+    check_envelope(res, LOOT_KEYS_W,
+                   {"witnessed": True, "verdict": "confirmed",
+                    "direction": "sell", "flag": None,
+                    "minor": 3, "reset": False,
+                    "other_replies": [],
+                    "reply": {"object_id": ITEM,
+                              "store_gold": 650,
+                              "raw": "443322118a020000"}},
+                   "store_sell witnessed")
+    check_queued(q, ["7007020b0000004433221100"],
+                 "store_sell witnessed")
+    s, q = fresh()
+    later(lambda: s._record_loot(frame(
+        0x0C, 0x02, struct.pack("<II", ITEM, 4)
+        + bytes([fragment_byte([False])]))))
+    res = s.inventory_witnessed("equip", ITEM, timeout=1.0,
+                                slot=4)
+    check_envelope(res, LOOT_KEYS_W,
+                   {"witnessed": True, "verdict": "cancelled",
+                    "direction": None, "flag": False,
+                    "minor": 2, "reset": False,
+                    "other_replies": [],
+                    "reply": {"object_id": ITEM, "flag": False,
+                              "fragment": 0x80, "slot": 4,
+                              "raw": "443322110400000080"}},
+                   "inventory cancel witnessed")
+    check_queued(q,
+                 ["700c0113000000443322110000007f0400000000"],
+                 "inventory cancel witnessed")
+
+    # Negative-leg other_replies entries exact, not just
+    # identity fields (extends class 4 pins to full entry).
+    s, q = fresh()
+    later(lambda: s._record_barter(barter_frame(
+        2, struct.pack("<II", 0x11111111, 0x22222222))))
+    res = s.barter_start_witnessed(OTHER, OWN, timeout=0.3)
+    check_envelope(
+        res, BARTER_KEYS,
+        {"witnessed": False, "verdict": None, "witness": None,
+         "reset": False,
+         "other_replies": [
+             {"major": 0x23, "minor": 2,
+              "parsed": {"kind": "start",
+                         "object_id": 0x11111111,
+                         "other_id": 0x22222222,
+                         "raw": "1111111122222222"}}]},
+        "barter foreign exact")
+    check_queued(q, ["7023010f000000887766550403020100"],
+                 "barter foreign exact")
+    s, q = fresh()
+    later(lambda: s._record_loot(oid_flag_frame(
+        0x0C, 0x05, ITEM | 0x80000000)))
+    res = s.pickup_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, LOOT_KEYS,
+        {"witnessed": False, "verdict": None, "reply": None,
+         "direction": None, "flag": None, "reset": False,
+         "other_replies": [
+             {"major": 0x0C, "minor": 5,
+              "parsed": {"object_id": ITEM | 0x80000000,
+                         "flag": True, "fragment": 0x90,
+                         "raw": "4433229190"}}]},
+        "pickup aliased exact")
+    check_queued(q, ["700c0511000000443322110000007f000000"],
+                 "pickup aliased exact")
+
+    # Identify surfaces exact: ambient text entry, other
+    # loot entry, kinds-only dict, queued identify frame.
+    identify_idle = {
+        "ambient_traffic_seen": False,
+        "item_present_after": False,
+        "item_present_before": False, "message_kinds": {},
+        "new_examine_replies": [], "new_other_loot_replies": [],
+        "new_server_texts": [], "new_store_replies": [],
+        "new_unbound_examine_replies": [],
+        "repository_after": {}, "repository_before": {},
+        "repository_delta": False, "reset": False,
+        "success": None, "traffic_seen": False}
+    s, q = fresh()
+    later(lambda: s._record_server_messages(
+        frame(0x12, 0x0B, b"\x00ambient chatter\x00")))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, IDENTIFY_KEYS,
+        dict(identify_idle, ambient_traffic_seen=True,
+             new_server_texts=[
+                 {"text": "ambient chatter", "seq": 1,
+                  "feedback_id": 24832,
+                  "feedback_name": None}]),
+        "identify ambient exact")
+    check_queued(q, ["7007070b0000004433221100"],
+                 "identify ambient exact")
+    s, q = fresh()
+    later(lambda: s._record_loot(oid_flag_frame(
+        0x19, 0x01, ITEM)))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, IDENTIFY_KEYS,
+        dict(identify_idle, ambient_traffic_seen=True,
+             new_other_loot_replies=[
+                 {"major": 0x19, "minor": 1,
+                  "parsed": {"object_id": ITEM, "flag": True,
+                             "fragment": 0x90,
+                             "raw": "4433221190"}}]),
+        "identify other-loot exact")
+    check_queued(q, ["7007070b0000004433221100"],
+                 "identify other-loot exact")
+    s, q = fresh()
+    later(lambda: s._record_message_census(
+        frame(0x07, 0x03, struct.pack("<Ii", ITEM, 5))))
+    res = s.store_identify_witnessed(ITEM, timeout=0.3)
+    check_envelope(
+        res, IDENTIFY_KEYS,
+        dict(identify_idle, traffic_seen=True,
+             message_kinds={"7,3": 1}),
+        "identify kinds exact")
+    check_queued(q, ["7007070b0000004433221100"],
+                 "identify kinds exact")
+
+    # use_item sent surface + queued bytes exact.
+    s, q = fresh()
+    sent = s.use_item(ITEM, position=(1, 2, 3))
+    check_eq(sent, {"position": [1.0, 2.0, 3.0],
+                    "position_source": "explicit",
+                    "target_discarded": False,
+                    "target_id": None},
+             "use_item sent exact")
+    check_queued(
+        q, ["7006091800000044332211000000803f0000004000004040c4"],
+        "use_item")
 
     if EXPECTED_CHECKS and CHECKS[0] != EXPECTED_CHECKS:
         raise AssertionError(
