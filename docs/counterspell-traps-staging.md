@@ -1,5 +1,40 @@
 # Counterspell (#114) + traps (#115) staging — desk pass 2026-12-15
 
+UPDATE 2026-12-25 (Lane A, fire-packet refresh at main
+a4a0fe9): census is 40 works / 11 partial / 2 missing /
+2 not exercised; these are still the 2 MISSING rows.
+Desk staging is complete — what remains is live fire,
+in a window that does not disturb a held tester seat or
+a holding-proof window on the spike. Verified at
+a4a0fe9: `tools/staging_specs.py` builders
+(`set_trap_call`, `disable_trap_call`,
+`counterspell_toggle`), server verbs
+`tool_player_inventory` / `tool_player_use_skill` /
+`tool_player_toggle_mode` / `tool_player_cast` /
+`tool_player_memorize`, and fixtures
+`fixtures/bic/rgxtrap1.bic` (42,971 bytes) and
+`fixtures/bic/rgxwiz1.bic` (49,804 bytes) are all
+present. Traps: `property_index=0` is VERIFIED from the
+saved rig vault .bic (sole 0x46 property on all three
+kits, #115 Dec 16 evidence) and the BYTE ceiling landed
+in PR #165 — no further property pin is owed; fire the
+set leg at an explicit ground point 1-2 m from the
+seat, no target_id, then the disable leg on the placed
+trap oid from perception. Counterspell: Option 1
+(second wizard seat) is the fire route — the Option 2
+cue script `rgx_cs_cue` is NOT compiled into the
+settled spike module (Dec 17 read-only check, #114),
+so do not plan a cue fire unless a pack build adds it.
+Before the joint window: roster-check the wizard rig
+account for a ghost session, single retry login (the
+Dec 16 diagnosis pinned a pre-auth duplicate/ghost
+session refusal, not ELC/bic/account), memorize/rest/
+logout-readback both seats (Magic Missile Ready=1),
+then toggle + cast + effect witness per Option 1
+below. Capstone re-pin to a4a0fe9 stays gated on the
+counter seat holding proof; pass debt is clear through
+PR #730.
+
 UPDATE 2026-12-16 (Lane C, deploy window):
 `rgxtrap1.bic` is BUILT per the spec below and re-parse
 verified (sha256 e08b8685..., 42,971 bytes); upload
@@ -9,8 +44,9 @@ recipes from the
 16:40 audits plus the staging artifacts a placed-seat
 session fires. Machine-readable shapes live in
 `tools/staging_specs.py` (tests:
-`tests/test_staging_specs.py`). Census unchanged:
-both rows MISSING, 34/14/5/2, flip only on live
+`tests/test_staging_specs.py`). Census at this desk
+pass: both rows MISSING, 34/14/5/2 (superseded by the
+2026-12-25 update above), flip only on live
 evidence below. Toggle/set acceptance without the
 effect (countered spell; both trap legs) is partial
 at most.
@@ -165,15 +201,17 @@ otherwise `dm_give {resref: nw_it_trap001,
 target_tag: "Rig Trapper"}` (PCs resolve by name)
 and treat the bridge verdict as the module-presence
 test — a refusal names the reason and costs nothing.
-Do not quote the resref as module-verified until one
-of those checks lands. `TRAP_ITEM` in
+Module presence is now proven live (2026-12-16:
+dm_give stack-1 x3 landed, base_item 64 x3 in
+inventory), and `TRAP_ITEM` in
 `tools/staging_specs.py` carries
-`module_verified: False` until then.
+`module_verified: True`.
 
 ### Exact fire recipe (live lane)
 
 1. Upload `rgxtrap1.bic` on a free rig account
-   (never a held tester seat), spike 5122; confirm
+   (never a held tester seat), spike port 51220;
+   confirm
    saved vault `.bic`: Rogue 1,
    `SkillList[15].Rank=4` and `[2].Rank=4`.
    Vault-poison caution: docs/tester-ops.md gate
@@ -203,10 +241,13 @@ of those checks lands. `TRAP_ITEM` in
 ## What remains for live witness
 
 - #114: Option 1 fire (two wizard rig seats, same-
-  spell counter) — or Option 2 pack + fire.
+  spell counter) after the ghost-session retry +
+  memorize readbacks in the 2026-12-25 update;
+  Option 2 needs a pack build first (cue script is
+  not in the settled spike module).
 - #115: rgxtrap1 built/uploaded and kits landed
-  (7776954639); remaining is the corrected set leg
-  above (verified property_index + explicit ground
-  position), then the disable leg on the placed
-  trap oid.
+  (7776954639), property_index=0 verified; remaining
+  is the corrected set leg above at an explicit
+  ground position, then the disable leg on the
+  placed trap oid, in a free rig-seat window.
 - Census flips only on that live evidence.
