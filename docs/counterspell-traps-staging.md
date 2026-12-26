@@ -31,9 +31,10 @@ Dec 16 diagnosis pinned a pre-auth duplicate/ghost
 session refusal, not ELC/bic/account), memorize/rest/
 logout-readback both seats (Magic Missile Ready=1),
 then toggle + cast + effect witness per Option 1
-below. Capstone re-pin to a4a0fe9 stays gated on the
-counter seat holding proof; pass debt is clear through
-PR #730.
+below. Capstone re-pin to current main at fire time
+(doc-only moves do not change the packet) stays gated
+on the counter seat holding proof; pass debt is clear
+through PR #731.
 
 UPDATE 2026-12-16 (Lane C, deploy window):
 `rgxtrap1.bic` is BUILT per the spec below and re-parse
@@ -138,7 +139,7 @@ pinned kit route is UseItem (6, 9): property type
 0x46 dispatches to AddTrapActions (protocol.py
 UseItem dispatch pin). The set leg is therefore
 `player_inventory {action: use_item, item_id: kit_oid,
-property_index: <index of the 0x46 property>,
+property_index: 0,
 position: [ground x, y, z]}` (`set_trap_call` in
 tools/staging_specs.py), explicit ground point about
 1-2 m from the seat, no target_id. The filed use_item
@@ -220,8 +221,7 @@ inventory), and `TRAP_ITEM` in
    + spare); baseline `player_inventory action=read`
    + position.
 3. Set leg: `player_inventory {action: use_item,
-   item_id: kit_oid, property_index: <0x46 property
-   index, verified in the saved .bic>,
+   item_id: kit_oid, property_index: 0,
    position: [ground point ~1-2 m from the seat]}`
    (`set_trap_call`). Record kit oid, property_index,
    and the exact position sent; witness per above.
