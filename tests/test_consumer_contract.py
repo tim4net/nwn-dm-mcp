@@ -44,7 +44,8 @@ from nwn_dm_mcp.bridge import BridgeQueue, parse_inspect_result  # noqa: E402
 SCRIPTS = os.path.join(ROOT, "module-scripts")
 SERVER_PY = os.path.join(ROOT, "src", "nwn_dm_mcp", "server.py")
 
-DM_VERBS = ["jump", "spawn", "freeze", "inspect", "give"]
+DM_VERBS = ["jump", "spawn", "freeze", "inspect", "give",
+            "area_objects"]
 INHABITANT_VERBS = ["move", "speak", "follow", "wait", "attack"]
 
 # §3 refusal strings, verbatim as they must appear in rgx_bridge_dm.nss
@@ -74,6 +75,11 @@ DM_REFUSALS = [
     "stack too large: ",
     "no such recipient: ",
     "give recipient is not a creature: ",
+    "area_objects needs target_tag (area tag)",
+    "bad type filter: ",
+    "bad offset: ",
+    "area_objects offset must be >= 0",
+    "no such area: ",
 ]
 
 # Success-detail fragments the verdict text is composed from.
@@ -94,6 +100,11 @@ DM_DETAIL_FRAGMENTS = [
     " (already given)",
     "GetItemStackSize(oItem)",
     " nth=",
+    "area_objects area=",
+    " entries=[",
+    " scan_truncated=",
+    " trap=",
+    "GetFirstObjectInArea(oArea)",
 ]
 
 
@@ -114,7 +125,7 @@ def handled_verbs():
 
 
 def handler_actions():
-    """Action strings + field keys the five MCP handlers enqueue.
+    """Action strings + field keys the six MCP handlers enqueue.
 
     The first enqueue call per handler is its primary action:
     tool_jump also queues a follow-up inspect row (the landing
@@ -129,7 +140,7 @@ def handler_actions():
             continue
         if node.name not in ("tool_jump", "tool_spawn",
                              "tool_freeze", "tool_inspect",
-                             "tool_give"):
+                             "tool_give", "tool_area_objects"):
             continue
         for sub in ast.walk(node):
             if node.name in out:
@@ -151,12 +162,14 @@ def check_enqueue_shape():
     handlers = handler_actions()
     assert set(handlers) == {"tool_jump", "tool_spawn",
                              "tool_freeze", "tool_inspect",
-                             "tool_give"}, handlers
+                             "tool_give",
+                             "tool_area_objects"}, handlers
     actions = {name: a for name, (a, _) in handlers.items()}
     assert actions == {"tool_jump": "jump", "tool_spawn": "spawn",
                        "tool_freeze": "freeze",
                        "tool_inspect": "inspect",
-                       "tool_give": "give"}, actions
+                       "tool_give": "give",
+                       "tool_area_objects": "area_objects"}, actions
 
     # Column mapping pinned on the handler AST: spawn's resref and
     # freeze's duration ride in `param`.
@@ -210,7 +223,8 @@ def check_dispatch_coverage():
     for verb, fn in [("jump", "DoDmJump"), ("spawn", "DoDmSpawn"),
                      ("freeze", "DoDmFreeze"),
                      ("inspect", "DoDmInspect"),
-                     ("give", "DoDmGive")]:
+                     ("give", "DoDmGive"),
+                     ("area_objects", "DoDmAreaObjects")]:
         assert f'sAction == "{verb}"' in dm, verb
         assert f"string {fn}(" in dm, fn
         assert f"return {fn}(" in dm, fn
@@ -241,8 +255,9 @@ def check_dispatch_coverage():
     # the row recipient (the item may have moved since first run).
     assert "GetItemPossessor(oExisting)" in dm
     assert '" held_by=" + sHeldBy' in dm
-    # Actor bypass set is exactly the five DM verbs.
+    # Actor bypass set is exactly the six DM verbs.
     assert 'sAction == "give"' in dm
+    assert 'sAction == "area_objects"' in dm
     # Duplicate-PC-tag guard (#27): ambiguity refusal lives in the
     # include and fires before actor resolution at all three sites
     # (jump, spawn explicit actor, inhabitant gate) - first-match
