@@ -57,7 +57,8 @@ MAX_TIMEOUT = 3600.0
 # a named FAIL (missing/extra listed), never a silent pass. The
 # desk test cross-checks this set against server.py statically.
 EXPECTED_TOOLS = {
-    "dm_chat", "dm_connect", "dm_disconnect", "dm_freeze",
+    "dm_area_objects", "dm_chat", "dm_connect", "dm_disconnect",
+    "dm_freeze",
     "dm_give", "dm_goto", "dm_heal", "dm_inspect", "dm_jump",
     "dm_kill", "dm_perception", "dm_roster", "dm_runscript",
     "dm_say", "dm_select", "dm_setvar", "dm_spawn", "dm_status",
