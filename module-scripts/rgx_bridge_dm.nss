@@ -441,7 +441,10 @@ string AreaObjectTypeName(int nType)
     if (nType == OBJECT_TYPE_PLACEABLE) return "placeable";
     if (nType == OBJECT_TYPE_STORE) return "store";
     if (nType == OBJECT_TYPE_ENCOUNTER) return "encounter";
-    if (nType == OBJECT_TYPE_SOUND) return "sound";
+    // No OBJECT_TYPE_SOUND constant exists in NWScript (the
+    // set ends at ENCOUNTER / AREA_OF_EFFECT), so a sound
+    // object reports as the "object" fallback and has no
+    // type filter; do not invent a numeric value for it.
     return "object";
 }
 
@@ -458,7 +461,6 @@ int AreaObjectTypeFilter(string sFilter)
     if (sFilter == "placeable") return OBJECT_TYPE_PLACEABLE;
     if (sFilter == "store") return OBJECT_TYPE_STORE;
     if (sFilter == "encounter") return OBJECT_TYPE_ENCOUNTER;
-    if (sFilter == "sound") return OBJECT_TYPE_SOUND;
     return -2;
 }
 

@@ -81,6 +81,10 @@ def check_parse():
             GOOD.replace("type=trigger", "type=bogus"),
             GOOD.replace("oid:80001234", "oid:7f000000"),
             GOOD.replace("filter=all", "filter=bogus"),
+            # No OBJECT_TYPE_SOUND in NWScript: sound is not a
+            # filter and never an entry type (object fallback).
+            GOOD.replace("filter=all", "filter=sound"),
+            GOOD.replace("type=trigger", "type=sound"),
             GOOD + " trailing",
             "", None, 42,
             "done: area_objects " + "x" * 20000):
@@ -123,6 +127,7 @@ def check_enqueue():
         # before a doomed row queues.
         for args in ({}, {"target_tag": "  "},
                      {"target_tag": "a", "type_filter": "bogus"},
+                     {"target_tag": "a", "type_filter": "sound"},
                      {"target_tag": "a", "type_filter": 3},
                      {"target_tag": "a", "offset": -1},
                      {"target_tag": "a", "offset": True},

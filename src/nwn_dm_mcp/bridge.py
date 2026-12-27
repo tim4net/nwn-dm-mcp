@@ -348,9 +348,13 @@ def parse_inspect_result(result):
         return None
 
 
+# No "sound": NWScript has no OBJECT_TYPE_SOUND constant, so
+# the consumer cannot filter or name that type; a sound object
+# enumerates under the "object" fallback (rgx_bridge_dm.nss
+# AreaObjectTypeName). Do not invent a numeric value for it.
 AREA_OBJECT_TYPES = (
     "creature", "item", "trigger", "door", "aoe", "waypoint",
-    "placeable", "store", "encounter", "sound", "object")
+    "placeable", "store", "encounter", "object")
 
 # One area_objects verdict row: header + up to 40 entries.
 # A legal row is a few KB; refuse past this cap instead of

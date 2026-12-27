@@ -258,6 +258,12 @@ def check_dispatch_coverage():
     # Actor bypass set is exactly the six DM verbs.
     assert 'sAction == "give"' in dm
     assert 'sAction == "area_objects"' in dm
+    # OBJECT_TYPE_SOUND is not an NWScript constant (compile
+    # gate, Dec 27 2026); area_objects must not reference it
+    # or offer a sound filter the consumer cannot honor.
+    assert "== OBJECT_TYPE_SOUND" not in dm
+    assert "return OBJECT_TYPE_SOUND" not in dm
+    assert 'sFilter == "sound"' not in dm
     # Duplicate-PC-tag guard (#27): ambiguity refusal lives in the
     # include and fires before actor resolution at all three sites
     # (jump, spawn explicit actor, inhabitant gate) - first-match
