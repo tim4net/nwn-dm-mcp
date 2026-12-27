@@ -6207,7 +6207,7 @@ TOOLS = [
                        "trap=<base type> on trapped objects), "
                        "optionally filtered by type_filter "
                        "(all/creature/item/trigger/door/aoe/"
-                       "waypoint/placeable/store/encounter/sound) "
+                       "waypoint/placeable/store/encounter) "
                        "and paged by offset (40 entries per row; "
                        "the verdict next= field is the "
                        "continuation offset, -1 when complete). "
