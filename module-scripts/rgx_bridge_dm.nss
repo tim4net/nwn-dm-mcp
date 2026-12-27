@@ -416,12 +416,122 @@ string DoDmGive(int nRowId, string sTargetTag, string sMessage, string sParam)
     return "";
 }
 
-// TRUE for the five verbs this file owns. Actor bypass is exactly
-// inspect/spawn/give/freeze/jump: DM verbs never need a stand-in. The poller branches on this
+// area_objects - enumerate live objects in one area (target_tag =
+// area tag, param = optional type filter, message = optional offset
+// into the matching set). Census lane (Dec 27 2026): a set trap in
+// zomarr_blynorbb streamed no oid to setter/DM seats and its tag
+// refused tag resolution, so neither inspect-by-tag nor the wire
+// could name it; area enumeration is the server-side path that can.
+// GetFirstObjectInArea is the iteration inspect-area already uses
+// for its counts; whether it yields trigger objects (a set trap is
+// a trigger) is the spike-witness question this verb exists to
+// answer - the filter=all form reports every type it does yield,
+// and trapped objects carry trap=<GetTrapBaseType> so a trap entry
+// is recognisable even when its tag is empty. Page size is capped
+// (40 entries) so one verdict row stays bounded; next=<offset|-1>
+// is the continuation. Entry tag/resref "-" means empty.
+string AreaObjectTypeName(int nType)
+{
+    if (nType == OBJECT_TYPE_CREATURE) return "creature";
+    if (nType == OBJECT_TYPE_ITEM) return "item";
+    if (nType == OBJECT_TYPE_TRIGGER) return "trigger";
+    if (nType == OBJECT_TYPE_DOOR) return "door";
+    if (nType == OBJECT_TYPE_AREA_OF_EFFECT) return "aoe";
+    if (nType == OBJECT_TYPE_WAYPOINT) return "waypoint";
+    if (nType == OBJECT_TYPE_PLACEABLE) return "placeable";
+    if (nType == OBJECT_TYPE_STORE) return "store";
+    if (nType == OBJECT_TYPE_ENCOUNTER) return "encounter";
+    if (nType == OBJECT_TYPE_SOUND) return "sound";
+    return "object";
+}
+
+// Filter name -> OBJECT_TYPE_* value; -1 = all, -2 = unknown name.
+int AreaObjectTypeFilter(string sFilter)
+{
+    if (sFilter == "" || sFilter == "all") return -1;
+    if (sFilter == "creature") return OBJECT_TYPE_CREATURE;
+    if (sFilter == "item") return OBJECT_TYPE_ITEM;
+    if (sFilter == "trigger") return OBJECT_TYPE_TRIGGER;
+    if (sFilter == "door") return OBJECT_TYPE_DOOR;
+    if (sFilter == "aoe") return OBJECT_TYPE_AREA_OF_EFFECT;
+    if (sFilter == "waypoint") return OBJECT_TYPE_WAYPOINT;
+    if (sFilter == "placeable") return OBJECT_TYPE_PLACEABLE;
+    if (sFilter == "store") return OBJECT_TYPE_STORE;
+    if (sFilter == "encounter") return OBJECT_TYPE_ENCOUNTER;
+    if (sFilter == "sound") return OBJECT_TYPE_SOUND;
+    return -2;
+}
+
+string DoDmAreaObjects(string sTargetTag, string sMessage, string sParam)
+{
+    if (sTargetTag == "") return "area_objects needs target_tag (area tag)";
+    int nFilter = AreaObjectTypeFilter(sParam);
+    if (nFilter == -2) return "bad type filter: " + sParam;
+    int nOffset = 0;
+    if (sMessage != "")
+    {
+        if (!IsIntegerString(sMessage)) return "bad offset: " + sMessage;
+        nOffset = StringToInt(sMessage);
+        if (nOffset < 0) return "area_objects offset must be >= 0";
+    }
+    object oArea = BridgeGetAreaByTag(sTargetTag);
+    if (!GetIsObjectValid(oArea)) return "no such area: " + sTargetTag;
+    int nTotal = 0;
+    int nShown = 0;
+    int nSeen = 0;
+    string sEntries = "";
+    object oIn = GetFirstObjectInArea(oArea);
+    while (GetIsObjectValid(oIn) && nSeen < 10000)
+    {
+        nSeen++;
+        int nType = GetObjectType(oIn);
+        if (nFilter == -1 || nType == nFilter)
+        {
+            if (nTotal >= nOffset && nShown < 40)
+            {
+                string sTag = GetTag(oIn);
+                if (sTag == "") sTag = "-";
+                string sResRef = GetResRef(oIn);
+                if (sResRef == "") sResRef = "-";
+                vector vPos = GetPositionFromLocation(GetLocation(oIn));
+                if (nShown > 0) sEntries += "; ";
+                sEntries += "oid:" + ObjectToString(oIn)
+                    + " type=" + AreaObjectTypeName(nType)
+                    + " tag=" + sTag
+                    + " resref=" + sResRef
+                    + " pos=(" + FormatCoord(vPos.x) + "," + FormatCoord(vPos.y) + "," + FormatCoord(vPos.z) + ")";
+                if (GetIsTrapped(oIn))
+                    sEntries += " trap=" + IntToString(GetTrapBaseType(oIn));
+                nShown++;
+            }
+            nTotal++;
+        }
+        oIn = GetNextObjectInArea(oArea);
+    }
+    int nNext = -1;
+    if (nOffset + nShown < nTotal) nNext = nOffset + nShown;
+    string sFilterName = sParam;
+    if (sFilterName == "") sFilterName = "all";
+    int nScanTruncated = 0;
+    if (GetIsObjectValid(oIn)) nScanTruncated = 1;
+    SetBridgeDetail("area_objects area=" + sTargetTag
+        + " oid:" + ObjectToString(oArea)
+        + " filter=" + sFilterName
+        + " total=" + IntToString(nTotal)
+        + " offset=" + IntToString(nOffset)
+        + " shown=" + IntToString(nShown)
+        + " next=" + IntToString(nNext)
+        + " scan_truncated=" + IntToString(nScanTruncated)
+        + " entries=[" + sEntries + "]");
+    return "";
+}
+
+// TRUE for the six verbs this file owns. Actor bypass is exactly
+// inspect/spawn/give/freeze/jump/area_objects: DM verbs never need a stand-in. The poller branches on this
 // before the stand-in actor gate.
 int IsDmVerb(string sAction)
 {
-    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect" || sAction == "give";
+    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect" || sAction == "give" || sAction == "area_objects";
 }
 
 // Dispatches one DM row. Returns "" on success (detail set), or the
@@ -434,5 +544,6 @@ string DoDmAction(int nRowId, string sAction, string sActorTag, string sTargetTa
     if (sAction == "freeze") return DoDmFreeze(sTargetTag, sParam);
     if (sAction == "inspect") return DoDmInspect(sTargetTag, sParam);
     if (sAction == "give") return DoDmGive(nRowId, sTargetTag, sMessage, sParam);
+    if (sAction == "area_objects") return DoDmAreaObjects(sTargetTag, sMessage, sParam);
     return "unknown action: " + sAction;
 }

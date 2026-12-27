@@ -56,7 +56,8 @@ import threading
 import time
 
 from . import __version__, hydrogen
-from .bridge import (BridgeError, BridgeQueue,
+from .bridge import (AREA_OBJECT_TYPES, BridgeError, BridgeQueue,
+                     parse_area_objects_result,
                      parse_inspect_result)
 from .events import (EventSink, SeatEventConfig,
                      config_fields_from_env,
@@ -5714,6 +5715,49 @@ def tool_inspect(args):
     })
 
 
+def tool_area_objects(args):
+    """Queue a bridge area_objects row: enumerate the live
+    objects in one area (target_tag = area tag), optionally
+    filtered by type, paged by offset (40 entries a row).
+    The path to objects no tag resolution or wire stream
+    names - a set trap streams no oid to setter/DM seats
+    and its tag refuses (zomarr_blynorbb, Dec 27 2026);
+    trapped entries carry trap=<base type> in the verdict.
+    Filter/offset are validated here against the consumer
+    contract (DoDmAreaObjects refuses anything else) so a
+    doomed row never queues (#90). Parse the landed row
+    with bridge.parse_area_objects_result."""
+    target_tag = _tag_arg(args, "target_tag", "dm_area_objects")
+    actor = _tag_arg(args, "actor_tag", "dm_area_objects") or ""
+    if not target_tag:
+        raise ToolError("dm_area_objects needs 'target_tag' "
+                        "(the area tag)")
+    type_filter = args.get("type_filter")
+    if type_filter is not None and type_filter != "":
+        if not isinstance(type_filter, str) or (
+                type_filter != "all"
+                and type_filter not in AREA_OBJECT_TYPES[:-1]):
+            raise ToolError(
+                "dm_area_objects 'type_filter' must be one of "
+                "all/" + "/".join(AREA_OBJECT_TYPES[:-1])
+                + f"; got {type_filter!r}")
+    offset = args.get("offset")
+    if offset is not None and (
+            not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0 or offset > 999999999):
+        raise ToolError("dm_area_objects 'offset' must be an "
+                        "integer between 0 and 999999999 (the "
+                        "consumer refuses a longer offset "
+                        "outright)")
+    return _bridge_enqueue("area_objects", {
+        "actor_tag": actor,
+        "target_tag": target_tag,
+        "message": None if offset is None else str(offset),
+        "param": type_filter or None,
+    })
+
+
 def _static_tag_matches(tag, limit=8):
     """Authored instances of a tag in the static area
     directory (205 areas): [{area_resref, area_tag, kind,
@@ -6154,6 +6198,34 @@ TOOLS = [
             "required": ["target_tag"],
         },
         "handler": tool_inspect,
+    },
+    {
+        "name": "dm_area_objects",
+        "description": "Queue a server-side bridge action: enumerate "
+                       "the live objects in the area named by "
+                       "target_tag (oid/type/tag/resref/position, "
+                       "trap=<base type> on trapped objects), "
+                       "optionally filtered by type_filter "
+                       "(all/creature/item/trigger/door/aoe/"
+                       "waypoint/placeable/store/encounter/sound) "
+                       "and paged by offset (40 entries per row; "
+                       "the verdict next= field is the "
+                       "continuation offset, -1 when complete). "
+                       "Reaches objects tag resolution and the "
+                       "wire stream do not name, e.g. a set trap. "
+                       "Writes one 'pending' row to "
+                       "bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "target_tag": _STR, "actor_tag": _STR,
+                "type_filter": _STR,
+                "offset": {"type": "integer", "minimum": 0,
+                           "maximum": 999999999},
+            },
+            "required": ["target_tag"],
+        },
+        "handler": tool_area_objects,
     },
     {
         "name": "dm_give",

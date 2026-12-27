@@ -348,6 +348,107 @@ def parse_inspect_result(result):
         return None
 
 
+AREA_OBJECT_TYPES = (
+    "creature", "item", "trigger", "door", "aoe", "waypoint",
+    "placeable", "store", "encounter", "sound", "object")
+
+# One area_objects verdict row: header + up to 40 entries.
+# A legal row is a few KB; refuse past this cap instead of
+# scanning an unbounded consumer-written string.
+MAX_AREA_OBJECTS_RESULT_CHARS = 16384
+
+_AREA_OBJECTS_RE = re.compile(
+    r"^done: area_objects area=(?P<area>\S+)"
+    r" oid:(?P<area_oid>[0-9a-fA-F]+)"
+    r" filter=(?P<filter>all|" + "|".join(AREA_OBJECT_TYPES[:-1]) + r")"
+    r" total=(?P<total>\d+) offset=(?P<offset>\d+)"
+    r" shown=(?P<shown>\d+) next=(?P<next>-?\d+)"
+    r" scan_truncated=(?P<scan_truncated>[01])"
+    r" entries=\[(?P<entries>.*)\]$")
+
+_AREA_OBJECT_ENTRY_RE = re.compile(
+    r"^oid:(?P<oid>[0-9a-fA-F]+)"
+    r" type=(?P<type>" + "|".join(AREA_OBJECT_TYPES) + r")"
+    r" tag=(?P<tag>\S+) resref=(?P<resref>\S+)"
+    r" pos=\((?P<x>-?\d+(?:\.\d+)?),(?P<y>-?\d+(?:\.\d+)?),"
+    r"(?P<z>-?\d+(?:\.\d+)?)\)"
+    r"(?: trap=(?P<trap>-?\d+))?$")
+
+
+def parse_area_objects_result(result):
+    """Parse a bridge area_objects verdict row.
+
+    Consumer form (rgx_bridge_dm DoDmAreaObjects):
+    "done: area_objects area=<tag> oid:<hex> filter=<name>
+    total=<n> offset=<n> shown=<k> next=<offset|-1>
+    scan_truncated=<0|1> entries=[oid:<hex> type=<name>
+    tag=<tag|-> resref=<resref|-> pos=(x,y,z)
+    [trap=<base type>]; ...]". Returns the header fields
+    plus "entries": [{oid, type, tag, resref, position,
+    trap}] with "-" tag/resref as None and trap None when
+    absent, or None when the payload is not exactly that
+    form (a refusal reason, garbage, a shown count that
+    disagrees with the entry list, a next offset that
+    disagrees with offset+shown<total)."""
+    if not isinstance(result, str) or not result:
+        return None
+    if len(result) > MAX_AREA_OBJECTS_RESULT_CHARS:
+        return None
+    m = _AREA_OBJECTS_RE.match(result)
+    if m is None:
+        return None
+    try:
+        total = _bounded_int(m.group("total"), 10, 10, 0, _INT32_MAX)
+        offset = _bounded_int(m.group("offset"), 10, 10, 0, _INT32_MAX)
+        shown = _bounded_int(m.group("shown"), 10, 10, 0, 40)
+        nxt = _bounded_int(m.group("next"), 10, 11, -1, _INT32_MAX)
+        area_oid = _bounded_oid(m.group("area_oid"))
+    except ValueError:
+        return None
+    raw = m.group("entries")
+    parts = [] if raw == "" else raw.split("; ")
+    if len(parts) != shown:
+        return None
+    if shown > max(0, total - offset):
+        return None
+    expected_next = offset + shown if offset + shown < total else -1
+    if nxt != expected_next:
+        return None
+    entries = []
+    for part in parts:
+        em = _AREA_OBJECT_ENTRY_RE.match(part)
+        if em is None:
+            return None
+        try:
+            entries.append({
+                "oid": _bounded_oid(em.group("oid")),
+                "type": em.group("type"),
+                "tag": (None if em.group("tag") == "-"
+                        else em.group("tag")),
+                "resref": (None if em.group("resref") == "-"
+                           else em.group("resref")),
+                "position": (_bounded_coord(em.group("x")),
+                             _bounded_coord(em.group("y")),
+                             _bounded_coord(em.group("z"))),
+                "trap": (_bounded_int(em.group("trap"), 10, 11,
+                                      -_INT32_MAX - 1, _INT32_MAX)
+                         if em.group("trap") is not None else None),
+            })
+        except ValueError:
+            return None
+    return {
+        "area_tag": m.group("area"),
+        "area_oid": area_oid,
+        "filter": m.group("filter"),
+        "total": total,
+        "offset": offset,
+        "shown": shown,
+        "next": nxt,
+        "scan_truncated": m.group("scan_truncated") == "1",
+        "entries": entries,
+    }
+
+
 # Duplicate identity/position/index labels in a done/
 # area row parsed first-wins: tag=First tag=Second
 # presented First, a second pos= was crossed by the
