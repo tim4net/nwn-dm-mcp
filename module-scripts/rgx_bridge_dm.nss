@@ -1,9 +1,9 @@
 // Rougaroux bridge: DM-verb consumer (jump / spawn / freeze / inspect /
-// give). Reconciled 2026-12-15 (rougaroux docs/pack-order.md): this
+// give / area_objects / pcattack). Reconciled 2026-12-15 (rougaroux docs/pack-order.md): this
 // consumer is the base; give + inspect-nth folded in from rougaroux
 // PR #30, with the idempotency/stack/verdict guards #30 lacked.
 //
-// Executes the five DM verbs the MCP server queues into
+// Executes the DM verbs the MCP server queues into
 // bridge_action_queue. Design: docs/dm-action-consumer-design.md (§3
 // semantics and refusal tables are the contract; refusal strings here
 // are verbatim and asserted by tests/test_consumer_contract.py).
@@ -528,12 +528,60 @@ string DoDmAreaObjects(string sTargetTag, string sMessage, string sParam)
     return "";
 }
 
-// TRUE for the six verbs this file owns. Actor bypass is exactly
-// inspect/spawn/give/freeze/jump/area_objects: DM verbs never need a stand-in. The poller branches on this
+// pcattack - script-forced ActionAttack on a PC actor. Witness
+// bypass, not a wire verb: it proves discharge (ammo/hp), never
+// gui-less parity, and every record of it must say script-forced.
+// actor_tag is REQUIRED and must name a non-DM PC: the empty-tag
+// DM-avatar default is refused here so a malformed row can never
+// drive the DM seat. param = target nth (empty = 0), validated
+// like inspect. The verdict says "queued", never discharged:
+// ActionAttack queues on the actor (jump convention); discharge
+// is witnessed externally (stack delta / hp / combat chat).
+// Not idempotent: claim-before-execute is the only guard, a
+// requeued row attacks again.
+string DoDmPcAttack(string sActorTag, string sTargetTag, string sParam)
+{
+    if (sActorTag == "") return "pcattack needs actor_tag";
+    if (sTargetTag == "") return "pcattack needs target_tag";
+    int nNth = 0;
+    if (sParam != "")
+    {
+        if (!IsIntegerString(sParam)) return "bad nth: " + sParam;
+        nNth = StringToInt(sParam);
+        if (nNth < 0) return "pcattack nth must be >= 0";
+    }
+    string sAmbiguous = ActorTagAmbiguity(sActorTag);
+    if (sAmbiguous != "") return sAmbiguous;
+    object oActor = ResolveDmActor(sActorTag);
+    if (!GetIsObjectValid(oActor)) return "no such actor: " + sActorTag;
+    if (!GetIsPC(oActor) || GetIsDM(oActor))
+        return "pcattack actor is not a player character: " + sActorTag;
+    object oTarget = ResolveBridgeObjectNth(sTargetTag, nNth);
+    if (!GetIsObjectValid(oTarget)) return "no such target: " + sTargetTag;
+    if (GetObjectType(oTarget) != OBJECT_TYPE_CREATURE)
+        return "pcattack target is not a creature: " + sTargetTag;
+    if (oTarget == oActor) return "pcattack target is the actor";
+    if (GetArea(oTarget) != GetArea(oActor))
+        return "pcattack target is in another area: " + sTargetTag;
+    if (GetIsDead(oTarget)) return "pcattack target is dead: " + sTargetTag;
+    float fDist = GetDistanceBetween(oActor, oTarget);
+    AssignCommand(oActor, ClearAllActions());
+    AssignCommand(oActor, ActionAttack(oTarget));
+    SetBridgeDetail("pcattack script-forced actor=" + sActorTag
+        + " target=" + sTargetTag
+        + " oid:" + ObjectToString(oTarget)
+        + " area=" + GetTag(GetArea(oActor))
+        + " dist=" + FormatCoord(fDist)
+        + " nth=" + IntToString(nNth));
+    return "";
+}
+
+// TRUE for the seven verbs this file owns. Actor bypass is exactly
+// inspect/spawn/give/freeze/jump/area_objects/pcattack: DM verbs never need a stand-in. The poller branches on this
 // before the stand-in actor gate.
 int IsDmVerb(string sAction)
 {
-    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect" || sAction == "give" || sAction == "area_objects";
+    return sAction == "jump" || sAction == "spawn" || sAction == "freeze" || sAction == "inspect" || sAction == "give" || sAction == "area_objects" || sAction == "pcattack";
 }
 
 // Dispatches one DM row. Returns "" on success (detail set), or the
@@ -547,5 +595,6 @@ string DoDmAction(int nRowId, string sAction, string sActorTag, string sTargetTa
     if (sAction == "inspect") return DoDmInspect(sTargetTag, sParam);
     if (sAction == "give") return DoDmGive(nRowId, sTargetTag, sMessage, sParam);
     if (sAction == "area_objects") return DoDmAreaObjects(sTargetTag, sMessage, sParam);
+    if (sAction == "pcattack") return DoDmPcAttack(sActorTag, sTargetTag, sParam);
     return "unknown action: " + sAction;
 }

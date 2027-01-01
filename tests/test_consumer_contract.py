@@ -45,7 +45,7 @@ SCRIPTS = os.path.join(ROOT, "module-scripts")
 SERVER_PY = os.path.join(ROOT, "src", "nwn_dm_mcp", "server.py")
 
 DM_VERBS = ["jump", "spawn", "freeze", "inspect", "give",
-            "area_objects"]
+            "area_objects", "pcattack"]
 INHABITANT_VERBS = ["move", "speak", "follow", "wait", "attack"]
 
 # §3 refusal strings, verbatim as they must appear in rgx_bridge_dm.nss
@@ -80,6 +80,14 @@ DM_REFUSALS = [
     "bad offset: ",
     "area_objects offset must be >= 0",
     "no such area: ",
+    "pcattack needs actor_tag",
+    "pcattack needs target_tag",
+    "pcattack nth must be >= 0",
+    "pcattack actor is not a player character: ",
+    "pcattack target is not a creature: ",
+    "pcattack target is the actor",
+    "pcattack target is in another area: ",
+    "pcattack target is dead: ",
 ]
 
 # Success-detail fragments the verdict text is composed from.
@@ -105,6 +113,9 @@ DM_DETAIL_FRAGMENTS = [
     " scan_truncated=",
     " trap=",
     "GetFirstObjectInArea(oArea)",
+    "pcattack script-forced actor=",
+    "ActionAttack(oTarget)",
+    "ClearAllActions()",
 ]
 
 
@@ -125,7 +136,7 @@ def handled_verbs():
 
 
 def handler_actions():
-    """Action strings + field keys the six MCP handlers enqueue.
+    """Action strings + field keys the seven MCP handlers enqueue.
 
     The first enqueue call per handler is its primary action:
     tool_jump also queues a follow-up inspect row (the landing
@@ -140,7 +151,8 @@ def handler_actions():
             continue
         if node.name not in ("tool_jump", "tool_spawn",
                              "tool_freeze", "tool_inspect",
-                             "tool_give", "tool_area_objects"):
+                             "tool_give", "tool_area_objects",
+                             "tool_pcattack"):
             continue
         for sub in ast.walk(node):
             if node.name in out:
@@ -163,13 +175,15 @@ def check_enqueue_shape():
     assert set(handlers) == {"tool_jump", "tool_spawn",
                              "tool_freeze", "tool_inspect",
                              "tool_give",
-                             "tool_area_objects"}, handlers
+                             "tool_area_objects",
+                             "tool_pcattack"}, handlers
     actions = {name: a for name, (a, _) in handlers.items()}
     assert actions == {"tool_jump": "jump", "tool_spawn": "spawn",
                        "tool_freeze": "freeze",
                        "tool_inspect": "inspect",
                        "tool_give": "give",
-                       "tool_area_objects": "area_objects"}, actions
+                       "tool_area_objects": "area_objects",
+                       "tool_pcattack": "pcattack"}, actions
 
     # Column mapping pinned on the handler AST: spawn's resref and
     # freeze's duration ride in `param`.
@@ -180,6 +194,11 @@ def check_enqueue_shape():
     assert "target_tag" in handlers["tool_jump"][1]
     assert "location" in handlers["tool_jump"][1]
     assert "target_tag" in handlers["tool_inspect"][1]
+    # pcattack: actor and target tags plus nth-in-param, the
+    # inspect carriage; actor_tag is required (no DM default).
+    assert "actor_tag" in handlers["tool_pcattack"][1]
+    assert "target_tag" in handlers["tool_pcattack"][1]
+    assert "param" in handlers["tool_pcattack"][1]
 
     # Every emitted action is in the consumer's handled set, parsed
     # from the NWScript sources, and every handled DM verb has an
@@ -224,7 +243,8 @@ def check_dispatch_coverage():
                      ("freeze", "DoDmFreeze"),
                      ("inspect", "DoDmInspect"),
                      ("give", "DoDmGive"),
-                     ("area_objects", "DoDmAreaObjects")]:
+                     ("area_objects", "DoDmAreaObjects"),
+                     ("pcattack", "DoDmPcAttack")]:
         assert f'sAction == "{verb}"' in dm, verb
         assert f"string {fn}(" in dm, fn
         assert f"return {fn}(" in dm, fn
@@ -255,9 +275,19 @@ def check_dispatch_coverage():
     # the row recipient (the item may have moved since first run).
     assert "GetItemPossessor(oExisting)" in dm
     assert '" held_by=" + sHeldBy' in dm
-    # Actor bypass set is exactly the six DM verbs.
+    # Actor bypass set is exactly the seven DM verbs.
     assert 'sAction == "give"' in dm
     assert 'sAction == "area_objects"' in dm
+    assert 'sAction == "pcattack"' in dm
+    # pcattack guards fire before the attack queues: empty
+    # actor (no DM-avatar default), non-PC actor, dead target
+    # all refuse before ClearAllActions/ActionAttack.
+    assert dm.index("pcattack needs actor_tag") < \
+        dm.index("ActionAttack(oTarget)")
+    assert dm.index("pcattack actor is not a player character") < \
+        dm.index("ActionAttack(oTarget)")
+    assert dm.index("ClearAllActions()") < \
+        dm.index("ActionAttack(oTarget)")
     # OBJECT_TYPE_SOUND is not an NWScript constant (compile
     # gate, Dec 27 2026); area_objects must not reference it
     # or offer a sound filter the consumer cannot honor.
@@ -265,13 +295,13 @@ def check_dispatch_coverage():
     assert "return OBJECT_TYPE_SOUND" not in dm
     assert 'sFilter == "sound"' not in dm
     # Duplicate-PC-tag guard (#27): ambiguity refusal lives in the
-    # include and fires before actor resolution at all three sites
-    # (jump, spawn explicit actor, inhabitant gate) - first-match
+    # include and fires before actor resolution at all four sites
+    # (jump, spawn explicit actor, pcattack, inhabitant gate) - first-match
     # resolution acted on the wrong seat and reported done.
     assert "string ActorTagAmbiguity(string sTag)" in inc
     assert '"ambiguous actor tag: " + sTag' in inc
     assert "if (nMatches > 1)" in inc
-    assert dm.count("ActorTagAmbiguity(sActorTag)") == 2
+    assert dm.count("ActorTagAmbiguity(sActorTag)") == 3
     assert dm.index("ActorTagAmbiguity(sActorTag)") < \
         dm.index("ResolveDmActor(sActorTag)"), \
         "jump ambiguity must refuse before resolution"
