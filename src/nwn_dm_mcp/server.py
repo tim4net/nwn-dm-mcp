@@ -22,7 +22,8 @@ Tools:
   wire-side (session core): dm_connect, dm_disconnect, dm_status,
                             dm_who, dm_roster, dm_say, dm_chat
   bridge-side (SQLite):     dm_jump, dm_spawn, dm_freeze,
-                            dm_inspect, dm_give
+                            dm_inspect, dm_give,
+                            dm_area_objects, dm_pcattack
   player (session core):    player_connect, player_disconnect,
                             player_status, player_say,
                             player_chat, player_invite,
@@ -5758,6 +5759,58 @@ def tool_area_objects(args):
     })
 
 
+def tool_pcattack(args):
+    """Queue a bridge pcattack row: script-forced ActionAttack
+    on a non-DM PC actor (actor_tag required, target_tag =
+    creature tag, optional nth among same-tag targets).
+
+    Witness bypass, not a wire verb: the consumer resolves
+    actor and target server-side by tag, so it proves
+    discharge (ammo stack delta / target hp / combat chat)
+    even when the target never streamed to the actor seat;
+    it proves nothing about gui-less parity and flips no
+    census row. Every record of it must say script-forced.
+    Tags and nth are validated here against the consumer
+    contract (DoDmPcAttack refuses anything else) so a doomed
+    row never queues (#90). The reply says queued, never
+    discharged: ActionAttack queues on the actor, discharge
+    is witnessed externally. Not idempotent."""
+    actor = _tag_arg(args, "actor_tag", "dm_pcattack")
+    target_tag = _tag_arg(args, "target_tag", "dm_pcattack")
+    if not actor:
+        raise ToolError("dm_pcattack needs 'actor_tag' (the "
+                        "non-DM PC who attacks; there is no "
+                        "DM-avatar default for this verb)")
+    if not target_tag:
+        raise ToolError("dm_pcattack needs 'target_tag' "
+                        "(the creature to attack)")
+    param = _check_nth_arg(args, "dm_pcattack")
+    db = _bridge_db()
+    if not db:
+        return _text(
+            "No bridge DB configured: set NWN_BRIDGE_DB or pass "
+            "bridge_db to dm_connect. Nothing was queued.",
+            is_error=True)
+    try:
+        row_id = _bridge_enqueue_id("pcattack", {
+            "actor_tag": actor,
+            "target_tag": target_tag,
+            "param": param,
+        })
+    except BridgeError as e:
+        return _text(str(e), is_error=True)
+    return _text(
+        f"Queued bridge action 'pcattack' as row #{row_id} "
+        f"(status 'pending') in {db}: script-forced "
+        f"ActionAttack by '{actor}' on '{target_tag}'. "
+        "Queued is not discharged - a server-side consumer "
+        "executes or refuses it on its heartbeat, and "
+        "discharge is witnessed externally (ammo stack "
+        "delta / target hp / combat chat), never from this "
+        "reply. Script-forced witness bypass: proves "
+        "discharge only, not gui-less parity.")
+
+
 def _static_tag_matches(tag, limit=8):
     """Authored instances of a tag in the static area
     directory (205 areas): [{area_resref, area_tag, kind,
@@ -6250,6 +6303,36 @@ TOOLS = [
             "required": ["resref", "target_tag"],
         },
         "handler": tool_give,
+    },
+    {
+        "name": "dm_pcattack",
+        "description": "Queue a server-side bridge action: "
+                       "script-forced ActionAttack by the "
+                       "non-DM PC named by actor_tag "
+                       "(required, no DM-avatar default) on "
+                       "the creature named by target_tag, "
+                       "optional nth among same-tag "
+                       "targets. Witness bypass, not a wire "
+                       "verb: actor and target resolve "
+                       "server-side by tag, so it proves "
+                       "discharge (ammo stack delta / "
+                       "target hp / combat chat) even when "
+                       "the target never streamed to the "
+                       "actor seat; it proves nothing about "
+                       "gui-less parity and flips no census "
+                       "row. Queued is not discharged. "
+                       "Writes one 'pending' row to "
+                       "bridge_action_queue.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "actor_tag": _STR, "target_tag": _STR,
+                "nth": {"type": "integer", "minimum": 0,
+                        "maximum": 999999999},
+            },
+            "required": ["actor_tag", "target_tag"],
+        },
+        "handler": tool_pcattack,
     },
     {
     "name": "dm_runscript",

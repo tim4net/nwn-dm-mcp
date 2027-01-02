@@ -6,7 +6,7 @@
 //     NPC tagged RGX_MOUTHPIECE - Célie, until more agent NPCs exist.
 //     Actions queue on the actor in order; the engine sequences them,
 //     so a wait issued after a move runs after the move finishes.
-//   DM verbs (jump/spawn/freeze/inspect/give) execute in-engine for the MCP
+//   DM verbs (jump/spawn/freeze/inspect/give/area_objects/pcattack) execute in-engine for the MCP
 //     DM client (rgx_bridge_dm.nss). They branch before the stand-in
 //     actor gate: spawn/freeze/inspect need no actor, and jump's
 //     default actor is the DM avatar, not the stand-in. give needs
