@@ -113,16 +113,19 @@ string DoDmSpawn(int nRowId, string sActorTag, string sTargetTag, string sLocati
     return "";
 }
 
-// freeze - hold a creature still. The one bridge-long-term verb
-// (COMMANDS.md §8 has no wire verb for it), so this is where the care
-// goes. Mechanism: the cutscene-immobilize effect - purpose-built
-// hold, not dispellable, no immunity gate, heartbeat and perception
-// continue, instantly reversible via RemoveEffect. (SetCommandable
-// would poison later verbs on the creature; EffectParalyze is
-// dispellable, immunity-gated, and makes the target helpless.)
-// State lives in the RGX_FROZEN local int for inspect; a generation
-// counter (RGX_FREEZE_GEN) guards the timed unfreeze so a stale
-// DelayCommand can never release a newer freeze.
+// freeze - hold a creature still AND stop it acting. The one
+// bridge-long-term verb (COMMANDS.md §8 has no wire verb for it), so
+// this is where the care goes. Mechanism: cutscene-immobilize +
+// cutscene-paralyze, both permanent - purpose-built holds, not
+// dispellable, no immunity gate, heartbeat and perception continue,
+// instantly reversible via RemoveEffect. Immobilize alone is
+// movement-only: a frozen creature in melee reach kept attacking
+// (Cal-AF, 2027-01-01: CW hp 45->29 while the gib showed frozen=1),
+// so freeze also clears the action queue and paralyzes. No
+// SetCommandable(FALSE): it would poison later verbs on the
+// creature. State lives in the RGX_FROZEN local int for inspect; a
+// generation counter (RGX_FREEZE_GEN) guards the timed unfreeze so
+// a stale DelayCommand can never release a newer freeze.
 
 void RemoveImmobilize(object oCreature)
 {
@@ -130,7 +133,9 @@ void RemoveImmobilize(object oCreature)
     while (GetIsEffectValid(e))
     {
         effect eNext = GetNextEffect(oCreature);
-        if (GetEffectType(e) == EFFECT_TYPE_CUTSCENEIMMOBILIZE)
+        int nType = GetEffectType(e);
+        if (nType == EFFECT_TYPE_CUTSCENEIMMOBILIZE
+            || nType == EFFECT_TYPE_CUTSCENE_PARALYZE)
             RemoveEffect(oCreature, e);
         e = eNext;
     }
@@ -139,7 +144,11 @@ void RemoveImmobilize(object oCreature)
 void ApplyFreeze(object oCreature)
 {
     RemoveImmobilize(oCreature);
+    // Drop any queued/in-progress attack before the hold lands.
+    // ClearAllActions acts on OBJECT_SELF, hence the AssignCommand.
+    AssignCommand(oCreature, ClearAllActions(TRUE));
     ApplyEffectToObject(DURATION_TYPE_PERMANENT, EffectCutsceneImmobilize(), oCreature);
+    ApplyEffectToObject(DURATION_TYPE_PERMANENT, EffectCutsceneParalyze(), oCreature);
     SetLocalInt(oCreature, "RGX_FROZEN", 1);
 }
 
