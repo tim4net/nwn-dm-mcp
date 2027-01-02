@@ -135,7 +135,7 @@ void RemoveImmobilize(object oCreature)
         effect eNext = GetNextEffect(oCreature);
         int nType = GetEffectType(e);
         if (nType == EFFECT_TYPE_CUTSCENEIMMOBILIZE
-            || nType == EFFECT_TYPE_CUTSCENEPARALYZE)
+            || nType == EFFECT_TYPE_CUTSCENE_PARALYZE)
             RemoveEffect(oCreature, e);
         e = eNext;
     }
